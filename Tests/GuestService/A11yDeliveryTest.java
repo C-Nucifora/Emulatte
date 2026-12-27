@@ -60,11 +60,15 @@ final class A11yDeliveryTest {
     }
 
     private void stream(ByteArrayOutputStream out) throws RequestException {
+        stream(out, GuestLimits.REPLY_BYTES);
+    }
+
+    private void stream(ByteArrayOutputStream out, int replyBytes) throws RequestException {
         SystemClock.now = 0;
         bridge.onServiceConnected();
         try {
             A11yWatch.stream(bridge, displays, new JSONObject(Map.of("display", 7, "grant", "test")),
-                    null, out);
+                    null, out, replyBytes);
         } finally {
             bridge.onDestroy();
             GuestApplication.onCheck = () -> {};
@@ -363,7 +367,7 @@ final class A11yDeliveryTest {
     }
 
     private enum Gap {
-        FOCUS, DISABLED, HIDDEN, SENSITIVE, PASSWORD, PARTIAL, MISSING, ROLE, READ_ONLY,
+        FOCUS, DISABLED, HIDDEN, SENSITIVE, PASSWORD, PARTIAL, FRAME, MISSING, ROLE, READ_ONLY,
         VIEW, CONNECTION, TASK, WINDOW_MOVED, EMBEDDED, TWO_WINDOWS, TWO_FIELDS, NO_INPUT,
         OTHER_DISPLAY, FINISH, RESTART, SAME_BYTES, SENSITIVE_SAME_BYTES, RECONNECT,
         REFUSED, DURING_CHECK, DURING_WRITE, FOCUSED_SIBLING
@@ -417,6 +421,19 @@ final class A11yDeliveryTest {
             }
             if (turns == 4) {
                 check(wire.contains("\"event\":\"snapshot\""));
+                if (gap == Gap.PARTIAL || gap == Gap.FRAME) {
+                    A11ySchedule schedule = bridge.watches.iterator().next().schedule;
+                    edit[0].confirmed();
+                    check(!schedule.actionPending());
+                    A11yWatch.Commit fresh = A11yWatch.committing(editor, 7);
+                    if (fresh == null) {
+                        throw new AssertionError("still waiting for focus after " + gap);
+                    }
+                    fresh.confirmed();
+                    check(schedule.actionPending());
+                } else if (gap == Gap.TWO_FIELDS || gap == Gap.WINDOW_MOVED || gap == Gap.VIEW) {
+                    check(A11yWatch.committing(editor, 7) == null);
+                }
                 return true;
             }
             if (turns == 3) {
@@ -426,7 +443,11 @@ final class A11yDeliveryTest {
                     case REFUSED, DURING_CHECK, SAME_BYTES, SENSITIVE_SAME_BYTES ->
                             check(wire.isEmpty() && id(view) > 0);
                     case DURING_WRITE -> check(wire.contains("previousField") && bridge.nodes.isEmpty());
-                    case PARTIAL -> check(wire.contains("\"truncated\":true"));
+                    case PARTIAL, FRAME -> {
+                        check(wire.contains("\"truncated\":true"));
+                        check(wire.contains("\"focus\":null") == (gap == Gap.FRAME));
+                        check(A11yWatch.committing(editor, 7) == null);
+                    }
                     default -> check(wire.contains("\"event\":\"snapshot\""));
                 }
                 if (edit[0] != null) {
@@ -458,6 +479,7 @@ final class A11yDeliveryTest {
                 case SENSITIVE -> middle.sensitive = true;
                 case PASSWORD -> middle.password = true;
                 case PARTIAL -> middle.text += "x".repeat(A11yTree.MAX_STRING_BYTES);
+                case FRAME -> middle.text += "x".repeat(4_096);
                 case MISSING -> bridge.windows.put(7, List.of());
                 case ROLE -> middle.multiLine = true;
                 case READ_ONLY -> middle.editable = false;
@@ -499,7 +521,7 @@ final class A11yDeliveryTest {
             next();
             return false;
         };
-        stream(out);
+        stream(out, gap == Gap.FRAME ? 2_048 : GuestLimits.REPLY_BYTES);
         check(turns == 4);
     }
 

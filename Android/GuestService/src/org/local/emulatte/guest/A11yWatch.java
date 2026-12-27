@@ -63,6 +63,10 @@ final class A11yWatch {
     private volatile Object mEditSession = new Object();
     /** This watch saw the field lose focus before the keyboard closed its connection. */
     private volatile Object mLostFocus;
+    // A walk can run out of room before it gets to the field. Keep a new
+    // identity after recovery so confirmations from before the gap stay expired.
+    private record FocusGap(Object input, boolean resolved) {}
+    private volatile FocusGap mGap;
 
     private A11yWatch(Context context, Displays displays, A11yBridge bridge, String grant,
             int display, FileDescriptor socket, OutputStream out, int replyBytes) {
@@ -242,7 +246,7 @@ final class A11yWatch {
     }
 
     /** Capture only identities. A late confirmation must never refresh a replacement watch. */
-    record Commit(int display, Object session, A11yEditor.Input input) {
+    record Commit(int display, Object session, A11yEditor.Input input, FocusGap gap) {
         void confirmed() {
             A11yBridge bridge = A11yBridge.current();
             if (bridge == null || input.requested) {
@@ -250,7 +254,7 @@ final class A11yWatch {
             }
             for (A11yWatch watch : bridge.watches) {
                 if (watch.display == display && watch.mEditSession == session) {
-                    watch.committed(session, input);
+                    watch.committed(this);
                     return;
                 }
             }
@@ -262,34 +266,43 @@ final class A11yWatch {
         A11yBridge bridge = A11yBridge.current();
         if (input != null && !input.requested && bridge != null) {
             for (A11yWatch watch : bridge.watches) {
-                Object session = watch.mEditSession;
-                if (watch.display == display && watch.acceptsCommit(session, input)) {
-                    return new Commit(display, session, input);
+                if (watch.display == display) {
+                    Commit edit = new Commit(display, watch.mEditSession, input, watch.gapFor(input));
+                    if (watch.acceptsCommit(edit)) {
+                        return edit;
+                    }
                 }
             }
         }
         return null;
     }
 
-    private void committed(Object session, A11yEditor.Input input) {
+    private void committed(Commit edit) {
         synchronized (A11yBudget.SHARED) {
-            if (input.requested || !acceptsCommit(session, input)) {
+            if (edit.input().requested || !acceptsCommit(edit)) {
                 return;
             }
-            input.requested = true;
+            edit.input().requested = true;
             A11yBudget.Read room = mRoom;
-            if (schedule.committed(() -> acceptsCommit(session, input))
+            if (schedule.committed(() -> acceptsCommit(edit))
                     && room != null && room.canPromote()) {
                 A11yBudget.SHARED.notifyAll();
             }
         }
     }
 
-    private boolean acceptsCommit(Object session, A11yEditor.Input input) {
-        return session != null && session == mEditSession && !mReplaced
+    private FocusGap gapFor(Object input) {
+        FocusGap gap = mGap;
+        return gap != null && gap.input() == input ? gap : null;
+    }
+
+    private boolean acceptsCommit(Commit edit) {
+        A11yEditor.Input input = edit.input();
+        return edit.session() != null && edit.session() == mEditSession && !mReplaced
                 && mBridge == A11yBridge.current() && mBridge.ids == mIds
                 && mBridge.watches.contains(this) && mDisplays.owns(display)
                 && A11ySession.holdsGrant(mGrant)
+                && edit.gap() == gapFor(input) && (edit.gap() == null || edit.gap().resolved())
                 && mLostFocus != input && A11yEditor.current().input(display) == input;
     }
 
@@ -377,6 +390,7 @@ final class A11yWatch {
 
     private void forget() {
         mEditSession = null;
+        mGap = null;
         mObserved = null;
         mField = null;
         mAnnouncements.reset();
@@ -395,7 +409,7 @@ final class A11yWatch {
         mKept = 0;
     }
 
-    /** One published focus, with no text, framework objects or chain of predecessors. */
+    /** One observed focus, with no text, framework objects or chain of predecessors. */
     private record Field(int id, A11yNode.Mark mark, int realWindow, int connection,
             String role, Object input) {
         // A changed link can renumber the same field. Masking marks alone survive
@@ -413,10 +427,24 @@ final class A11yWatch {
 
     // A commit can arrive on a restarted connection before its first published
     // field. Only rule out the input this read began with, never a later one.
-    private void noteFocusLoss(Object input, Field field) {
-        if (input != null && (field == null || (mObserved != null
-                && mObserved.input() == input && !mObserved.sameEditor(field)))) {
+    private void observe(Object input, Field field, A11yTree.Snapshot tree, boolean keepPending) {
+        if (input == null || mLostFocus == input) {
+            return;
+        }
+        boolean known = mObserved != null && mObserved.input() == input;
+        if (field != null) {
+            if (known && !mObserved.sameEditor(field)) {
+                mLostFocus = input;
+            }
+            mObserved = field;
+        } else if (!tree.truncated() || tree.focus() != null || (known && tree.nodes().stream()
+                .anyMatch(item -> mObserved.mark().equals(item.node.mark)))) {
+            // We reached the old field or saw a different focus. A retry
+            // cannot restore this input's claim even if focus moves back.
             mLostFocus = input;
+        }
+        if (tree.truncated() && !keepPending && mLostFocus != input) {
+            mGap = new FocusGap(input, false);
         }
     }
 
@@ -471,8 +499,7 @@ final class A11yWatch {
             }
             if (field != null || item.id != tree.focus() || !A11yRole.isField(item.role)
                     || !node.editable || !node.enabled || !node.visible || node.isSecret()
-                    || node.dataSensitive || node.partial || item.truncated
-                    || item.target.connection() < 0) {
+                    || node.dataSensitive || item.target.connection() < 0) {
                 return null;
             }
             field = item;
@@ -501,16 +528,24 @@ final class A11yWatch {
             schedule.rejected(SystemClock.elapsedRealtime());
             return null;
         }
-        // A retry can see a change before it runs out of room. Inspect the
-        // prefix only to retire old edits. Never publish a hint from it.
+        // Even if this walk cannot be published, remember which field we
+        // reached. A retry can preserve an edit only if it saw the whole field.
         boolean retry = reader.full() && room.retry();
-        A11yTree.Item focus = read.input() != null && (retry || !complete.truncated())
-                ? focused(complete) : null;
+        boolean connected = read.input() != null;
+        A11yTree.Item focus = connected ? focused(complete) : null;
+        boolean whole = focus != null && !focus.truncated && !focus.node.partial;
         Field field = focus == null ? null : new Field(focus.id, focus.node.mark,
                 focus.node.key.realWindow(), focus.target.connection(), focus.role, input);
-        noteFocusLoss(input, field);
+        if (input != null && !connected) {
+            mLostFocus = input;
+        } else {
+            observe(input, field, complete, retry && whole);
+        }
         if (retry) {
             return null;
+        }
+        if (!whole || complete.truncated()) {
+            field = null;
         }
         if (reader.full()) {
             room.clearForReply();
@@ -524,6 +559,9 @@ final class A11yWatch {
         mLastReadBytes = room.required();
         room.cached();
         A11yTree.Snapshot snapshot = encoded.snapshot();
+        if (input != null && snapshot.truncated() && !complete.truncated()) {
+            mGap = new FocusGap(input, false);
+        }
         A11yJson.Body body = encoded.data();
         if (body.hasPreviousField()) {
             read.requireInput();
@@ -608,13 +646,15 @@ final class A11yWatch {
             mIds.publish(display, mNodes);
             Object input = reply.read().input();
             Field observed = input == null ? null : reply.field();
-            // The input can change while the frame is being written.
-            noteFocusLoss(input, observed);
-            mObserved = observed;
+            // Only a published, complete read can end a gap on this input.
+            FocusGap gap = gapFor(input);
+            if (observed != null && gap != null && !gap.resolved() && mLostFocus != input) {
+                mGap = new FocusGap(input, true);
+            }
             // An identical reread may disqualify an old field, but cannot establish
             // a new editor behind bytes the Mac received for a different one.
             if (reply.body() != null) {
-                mField = mObserved;
+                mField = observed;
             } else if (mField != null && !mField.equals(reply.field())) {
                 mField = null;
             }

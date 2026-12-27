@@ -1164,6 +1164,11 @@ A read that sees the change cancels the old claim even if the guest needs
 to retry the read or cannot keep the new targets in memory. After a keyboard
 restart, the watch checks the input connection it saw at the start of the
 read. A late reply from an older connection cannot take a turn from a click.
+If the read stops before reaching the field, the watch drops pending edit
+confirmations and waits for a complete snapshot. Once it verifies the same
+field, a new commit can still request the first early read. A partial
+snapshot never supplies a typing hint.
+
 If the editor goes away while the read waits,
 the guest wakes the queue and drops the edit. A click from the current
 watch or an ordinary read already due keeps its place. If only the edit

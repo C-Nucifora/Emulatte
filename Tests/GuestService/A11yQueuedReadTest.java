@@ -37,6 +37,9 @@ final class A11yQueuedReadTest {
             new A11yQueuedReadTest().focusAfterFailedRefresh(change, false);
             new A11yQueuedReadTest().focusAfterFailedRefresh(change, true);
         }
+        for (Retry retry : Retry.values()) {
+            new A11yQueuedReadTest().commitAcrossRetry(retry);
+        }
         for (QueuedEdit work : QueuedEdit.values()) {
             new A11yQueuedReadTest().disconnectWhileWaiting(work);
         }
@@ -274,12 +277,16 @@ final class A11yQueuedReadTest {
     }
 
     private void watchField() throws Exception {
+        watchField(name);
+    }
+
+    private void watchField(AccessibilityNodeInfo root) throws Exception {
         long total = A11yBudget.SHARED.available();
         bridge.onServiceConnected();
         SystemClock.now = 0;
         A11yEditor.start(7, 1).connected(7);
         name.focused = name.editable = true;
-        bridge.windows.put(7, List.of(new AccessibilityWindowInfo(42, 7, name)));
+        bridge.windows.put(7, List.of(new AccessibilityWindowInfo(42, 7, root)));
         try {
             A11yWatch.stream(bridge, displays, new JSONObject(Map.of("display", 7, "grant", "test")),
                     null, frames);
@@ -406,7 +413,7 @@ final class A11yQueuedReadTest {
             }
             return false;
         };
-        watchWithoutRoomToGrow();
+        watchWithoutRoomToGrow(name, 2);
         check(polls == 4);
         if (!reads.equals(List.of("walk", "walk", "click", "click"))) {
             throw new AssertionError("settled=" + settled + " reads=" + reads);
@@ -440,7 +447,7 @@ final class A11yQueuedReadTest {
                     if (retry) {
                         // Three competing reads leave room for the field but not all its children.
                         fillBudget(A11yBudget.READ);
-                        largeRows(13);
+                        largeRows(name, 13);
                     } else {
                         name.children.add(new AccessibilityNodeInfo(42, 82, "Extra"));
                     }
@@ -490,14 +497,118 @@ final class A11yQueuedReadTest {
             }
             return;
         }
-        watchWithoutRoomToGrow();
+        watchWithoutRoomToGrow(name, 2);
         check(polls == 3);
     }
 
-    /** Other displays leave room for the window and field, but no extra targets. */
-    private void watchWithoutRoomToGrow() throws Exception {
+    private enum Retry {
+        RETAIN_SAME, RETAIN_MOVED, PARTIAL_SAME, PARTIAL_MOVED,
+        MISSED_PENDING, MISSED_NEW, MISSED_MOVED, MISSED_RESTART
+    }
+
+    private void checkFocus(AccessibilityNodeInfo field) {
+        int id = bridge.ids.of(new A11yNode.Key(42, field.id));
+        check(frames.toString(StandardCharsets.UTF_8).contains("\"focus\":" + id + ","));
+        frames.reset();
+    }
+
+    /** Confirm only after the retry publishes focus. A stale edit must let a click pass. */
+    private void commitAcrossRetry(Retry retry) throws Exception {
+        boolean retain = retry == Retry.RETAIN_SAME || retry == Retry.RETAIN_MOVED;
+        boolean moved = retry == Retry.RETAIN_MOVED || retry == Retry.PARTIAL_MOVED
+                || retry == Retry.MISSED_MOVED;
+        boolean missed = !retain && retry != Retry.PARTIAL_SAME && retry != Retry.PARTIAL_MOVED;
+        AccessibilityNodeInfo form = new AccessibilityNodeInfo(42, 80, "Form");
+        AccessibilityNodeInfo city = new AccessibilityNodeInfo(42, 99, "City");
+        city.editable = true;
+        form.children.addAll(List.of(name, city));
+        A11ySession.stop = () -> {
+            switch (++polls) {
+                case 2 -> {
+                    checkFocus(name);
+                    if (!missed) {
+                        // The watch still shows Name from the previous input connection.
+                        A11yEditor.start(7, 1).connected(7);
+                    }
+                    if (retry == Retry.MISSED_RESTART) {
+                        form.onRead = () -> {
+                            A11yEditor.start(7, 1).connected(7);
+                            edit = A11yWatch.committing(A11yEditor.current(), 7);
+                            check(edit != null);
+                        };
+                    } else if (retry != Retry.MISSED_NEW && retry != Retry.MISSED_MOVED) {
+                        edit = A11yWatch.committing(A11yEditor.current(), 7);
+                        check(edit != null);
+                    }
+                    name.onRead = () -> reads.add("Name");
+                    bridge.cache.clear(() -> true);
+                    if (retain) {
+                        form.children.add(new AccessibilityNodeInfo(42, 82, "Extra"));
+                    } else {
+                        fillBudget(A11yBudget.READ);
+                        if (missed) form.children.clear();
+                        largeRows(form, 13);
+                        if (missed) form.children.addAll(List.of(name, city));
+                    }
+                    // Leave a settled read due at 1,000 so the click can compete either way.
+                    schedule().changed(SystemClock.now = 500);
+                }
+                case 3 -> {
+                    check(frames.size() == 0 && reads.size() == (missed ? 0 : 1));
+                    name.onRead = () -> {};
+                    form.onRead = () -> {};
+                    if (missed && retry != Retry.MISSED_RESTART) {
+                        check(A11yWatch.committing(A11yEditor.current(), 7) == null);
+                    }
+                    check(schedule().next() == (retain ? 1_000 : 600));
+                    if (retain) {
+                        check(!A11yBudget.SHARED.canGrow(1));
+                        form.children.remove(2);
+                        schedule().request(600);
+                    }
+                    busy.forEach(A11yBudget.Read::close);
+                    busy.clear();
+                    form.text = "Updated";
+                    name.focused = !moved;
+                    city.focused = moved;
+                    SystemClock.now = 600;
+                }
+                case 4 -> {
+                    checkFocus(moved ? city : name);
+                    check(schedule().next() == 1_000);
+                    if (retry == Retry.MISSED_NEW || retry == Retry.MISSED_MOVED) {
+                        edit = A11yWatch.committing(A11yEditor.current(), 7);
+                        check((edit == null) == moved);
+                    }
+                    if (edit != null) edit.confirmed();
+                    reads.clear();
+                    if (schedule().actionPending()) reads.add("edit");
+                    bridge.cache.clear(() -> true);
+                    bridge.onClear = this::tryClick;
+                    SystemClock.now = schedule().next();
+                }
+                case 5 -> { return true; }
+            }
+            return false;
+        };
+        try {
+            if (retain) watchWithoutRoomToGrow(form, 4);
+            else watchField(form);
+        } finally {
+            busy.forEach(A11yBudget.Read::close);
+        }
+        boolean live = !moved && retry != Retry.MISSED_PENDING;
+        check(polls == 5 && bridge.clears == 2);
+        if (!reads.equals(List.of(live ? "edit" : "click"))
+                || SystemClock.now != (live ? 700 : 1_000)) {
+            throw new AssertionError(retry + " got " + reads + " at " + SystemClock.now);
+        }
+    }
+
+    /** Other displays leave room for the initial targets, but no extra ones. */
+    private void watchWithoutRoomToGrow(AccessibilityNodeInfo root, int targets) throws Exception {
         A11yBudget budget = A11yBudget.SHARED;
-        long others = budget.available() - A11yBudget.READ - (1024 + 320 * 2);
+        long others = budget.available() - A11yBudget.READ - (1024 + 320 * targets);
         long held = 0;
         try {
             while (held < others) {
@@ -507,7 +618,7 @@ final class A11yQueuedReadTest {
                     held += room.publish();
                 }
             }
-            watchField();
+            watchField(root);
         } finally {
             budget.forget(held);
         }
@@ -515,9 +626,9 @@ final class A11yQueuedReadTest {
 
     private enum QueuedEdit { ALONE, OTHER_CLICK, OWN_CLICK, REPLACED_CLICK, ORDINARY, RESTING, SETTLED }
 
-    private void largeRows(int count) {
+    private static void largeRows(AccessibilityNodeInfo parent, int count) {
         for (int i = 0; i < count; i++) {
-            name.children.add(new AccessibilityNodeInfo(42, 82 + i, "Row") {
+            parent.children.add(new AccessibilityNodeInfo(42, 82 + i, "Row") {
                 @Override public void writeToParcel(android.os.Parcel parcel, int flags) {
                     parcel.size = 500_000;
                 }
@@ -538,7 +649,7 @@ final class A11yQueuedReadTest {
                 SystemClock.now += 700;
             };
         }
-        largeRows(26);
+        largeRows(name, 26);
         bridge.onWindows = () -> reads.add(name.text);
         try (A11yBudget.Read held = budget.new Read()) {
             A11ySession.stop = () -> {
