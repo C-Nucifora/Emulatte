@@ -69,6 +69,29 @@ class EngineTests(unittest.TestCase):
                 avb = CONTRACT["features"][CONTRACT["exits"]["78"]["feature"]]
                 self.assertEqual("avb.rs" in files, avb["status"] in self.stages and binary in avb["variants"])
 
+    def test_avo_notice_lists_the_changes_to_each_variant(self):
+        if ENGINE != CONTRACT["activeEngine"]:
+            self.skipTest("The notice describes the current patches")
+        notice = (ROOT / "ThirdParty/AvoEngine/README.md").read_text(encoding="utf-8")
+        blocks = dict(re.findall(r"^### ([^\n]+)\n\n```text\n(.*?)^```$", notice, re.M | re.S))
+
+        def files(group):
+            self.assertIn(group, blocks)
+            return [tuple(line.split()) for line in blocks[group].splitlines()]
+
+        for variant, extra in (("release", "Release only"), ("developer", "Developer only")):
+            with self.subTest(variant=variant):
+                lines = git("diff", "--no-renames", "--name-status", "upstream", variant).splitlines()
+                expected = [tuple(line.split("\t")) for line in lines]
+                listed = files("Both engines") + files(extra)
+                self.assertCountEqual([(status, "engine/hvf/" + path) for status, path in listed], expected)
+
+        patch = ROOT / "Tools/Engine/avo-vmm-offline.patch"
+        paths = git("apply", "--numstat", str(patch)).splitlines()
+        listed = files("Offline builds")
+        self.assertCountEqual([(status, "engine/hvf/" + path) for status, path in listed],
+                              [("M", line.split("\t")[2]) for line in paths])
+
     def test_features_and_variant(self):
         for binary, files in self.builds.items():
             with self.subTest(binary=binary):

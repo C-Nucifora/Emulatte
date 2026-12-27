@@ -153,6 +153,7 @@ It applies the patches in [renderer-patches](renderer-patches) to gfxstream in o
 | 0005 | A decoder thread that waits for another thread's command sleeps. On arm64 it spun and held a core. |
 | 0006 | Draw counts. The renderer numbers every write to a color buffer, so the engine can tell a buffer that was drawn to from one that was only shown again. See [Draw counts](#draw-counts). |
 | 0007 | `draw_count_test`, which stands in for a guest's Vulkan driver to check 0006, and the count checks in `surface_copy_test`. |
+| 0008 | Lets guest threads compile graphics and compute pipelines concurrently when `--parallel-pipelines` is on. The default is off. |
 
 [MoltenVK patch 0001](moltenvk-patches/0001-omit-the-dxtn-fallback-on-apple-silicon.patch) excludes a DXTn CPU decoder and two Metal decompression kernels on Apple silicon running macOS 15 or later. MoltenVK already uses native 3D compressed textures on this target. Metal still determines which BC formats the GPU supports. See the [Wine credit](../../Docs/Licences.md) for the source history.
 

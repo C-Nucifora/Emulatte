@@ -48,12 +48,12 @@ The rules behind those words are as follows.
 
 ## Engine
 
-[build-avo-vmm.sh](../Tools/Engine/build-avo-vmm.sh) collects the licence texts into `build/Engine/licenses`. `package.sh` copies them into the app, and [check-licenses.py](../Tools/Release/check-licenses.py) stops the packaging if a text that the index names is missing.
+[build-avo-vmm.sh](../Tools/Engine/build-avo-vmm.sh) collects the licence texts into `build/Engine/licenses`. `package.sh` copies them into the app. During packaging and verification, [check-licenses.py](../Tools/Release/check-licenses.py) checks for the texts listed in the index and compares all four Avo files with [the repository copies](../ThirdParty/AvoEngine). Rebuild the engine after changing its patches or notices.
 
 | Component | Upstream | Version or pin | Licence | Our changes | Distributor must |
 | --- | --- | --- | --- | --- | --- |
 | `avo-vmm`, crates `avo-vmm`, `hvf` and `hvf-sys` | [nizwar/avo](https://github.com/nizwar/avo), `engine/hvf` | `8758854f168b`, hash in [avo-source.sh](../Tools/Engine/avo-source.sh) | BSD-3-Clause, as Avo's `NOTICE` and `Cargo.toml` declare. See the [attribution note](../ThirdParty/AvoEngine/README.md). | [Engine patches](../Tools/Engine/patches) under Apache-2.0 | Notice, BSD text, Apache text |
-| Vulkan layer inside the engine, C layer | Avo, `engine/hvf/vmm/layer` | Same | BSD-3-Clause, with the engine crates | None | Notice, Text |
+| Vulkan layer inside the engine, C layer | Avo, `engine/hvf/vmm/layer` | Same | BSD-3-Clause, with the engine crates | `native_astc.c` reports long runs of pipeline compilation. | Notice, Text |
 | Vulkan layer inside the engine, `frag_outputs.c` and `.h` | Avo, `guest/gfxsync/src` | Same | Apache-2.0. We apply Avo's root licence, since the files have no header. | None | Text, Notice |
 | smoltcp | [smoltcp-rs/smoltcp](https://github.com/smoltcp-rs/smoltcp) | 0.14.0 | 0BSD | None. The offline build edits its manifest. | Nothing |
 | managed | [smoltcp-rs/rust-managed](https://github.com/smoltcp-rs/rust-managed) | 0.8.0 | 0BSD | None | Nothing |
@@ -78,7 +78,7 @@ The three libraries built here are the gfxstream backend, Vulkan loader and Molt
 
 | Component | Upstream | Version or pin | Licence | Our changes | Distributor must |
 | --- | --- | --- | --- | --- | --- |
-| gfxstream | [google/gfxstream](https://github.com/google/gfxstream) | `ec3143b4ac34` | Apache-2.0 | 7 [patches](../Tools/Engine/renderer-patches). The first is Avo's. | Text, Notice, Mark |
+| gfxstream | [google/gfxstream](https://github.com/google/gfxstream) | `ec3143b4ac34` | Apache-2.0 | Eight [patches](../Tools/Engine/renderer-patches), including Avo's ASTC fix and optional parallel pipeline compilation. | Text, Notice, Mark |
 | ANGLE shader in gfxstream | [EtcToBc.comp](https://github.com/google/angle/blob/836cc5e2ce6926325f87bf609654f78ebfb8dcf4/src/libANGLE/renderer/vulkan/shaders/src/EtcToBc.comp) | `836cc5e2ce69` | [BSD-3-Clause](../ThirdParty/ANGLE/LICENSE) | gfxstream adapted it. We make no further changes. | [Notice](../ThirdParty/ANGLE/NOTICE), Text |
 | Avo's ASTC fix, renderer patch 0001 | [nizwar/avo](https://github.com/nizwar/avo) | `8758854f168b` | Apache-2.0 | None | Text, Notice, Avo's `NOTICE` |
 | GLM, inside gfxstream | gfxstream `third_party/glm` | Same as gfxstream | Happy Bunny or MIT | None | Notice, Text |
@@ -92,7 +92,7 @@ The three libraries built here are the gfxstream backend, Vulkan loader and Molt
 | Vulkan-Loader | [KhronosGroup/Vulkan-Loader](https://github.com/KhronosGroup/Vulkan-Loader) | `f866657ff687`, 1.4.365 | Apache-2.0 | None | Text, Notice |
 | cJSON, inside the loader | `loader/cJSON.c` | Same as loader | MIT | None | Notice, Text |
 | Loader JSON helpers | [`loader/loader_json.c`](https://github.com/KhronosGroup/Vulkan-Loader/blob/f866657ff687a36d767cd7783bab800e31ebafaa/loader/loader_json.c#L1-L23) and `loader_json.h` | Same as loader | MIT | None | Notice, Text |
-| MoltenVK | [KhronosGroup/MoltenVK](https://github.com/KhronosGroup/MoltenVK) | `458870543b9b`, 1.4.0 | Apache-2.0. See the Wine note below. | The build records the revision and [excludes the DXTn fallback](../Tools/Engine/moltenvk-patches) on Apple silicon. | Text, Notice, Mark |
+| MoltenVK | [KhronosGroup/MoltenVK](https://github.com/KhronosGroup/MoltenVK) | `458870543b9b`, 1.4.0 | Apache-2.0. See the Wine note below. | Two [patches](../Tools/Engine/moltenvk-patches) exclude the DXTn fallback on Apple silicon and synchronise access to shader variants and pipeline caches. | Text, Notice, Mark |
 | cereal | [USCiLab/cereal](https://github.com/USCiLab/cereal) | `51cbda5f30e5` | BSD-3-Clause | None | Notice, Text |
 | SPIRV-Cross | [KhronosGroup/SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross) | `0a88b2d5c087` | Apache-2.0 or MIT for the converter sources. MIT for `GLSL.std.450.h` and `spirv.hpp`. | None | Text, Notice |
 | SPIRV-Tools | [KhronosGroup/SPIRV-Tools](https://github.com/KhronosGroup/SPIRV-Tools) | `783d7033613c` | Apache-2.0 | None | Text, Notice |
