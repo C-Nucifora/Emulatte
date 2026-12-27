@@ -90,11 +90,6 @@
       "try await withCheckedThrowingContinuation { continuation in"
     ]
   },
-  "Tests/PlayerCoreTests/InstanceEngineTests.swift": {
-    "Thread.sleep": [
-      "Thread.sleep(forTimeInterval: 0.01)"
-    ]
-  },
   "Tests/PlayerCoreTests/InstanceStorageTests.swift": {
     "withCheckedContinuation": [
       "await withCheckedContinuation { continuation in"
