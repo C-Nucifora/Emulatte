@@ -41,6 +41,7 @@ final class A11yWatch {
     private volatile A11yBudget.Read mRoom;
     private boolean mRetry;
     private boolean mNeedsFresh;
+    private boolean mQueuedClick;
     private long mKept;
     private long mWaitingFor;
     private final String mGrant;
@@ -193,14 +194,13 @@ final class A11yWatch {
                     continue;
                 }
                 mNeedsFresh |= work == A11ySchedule.Work.REREAD;
-                // A confirmed edit can wake a resting screen before its ordinary read is due.
-                // If the editor goes away, requeue that work at the original deadline.
-                boolean actionOnly = schedule.resting(now)
-                        || (work == A11ySchedule.Work.EDIT && !mNeedsFresh);
+                // A failed read can leave the cache stale without another read being due.
+                // Only a live action can keep an edit or an early turn in the queue.
+                boolean actionOnly = schedule.resting(now) || work == A11ySchedule.Work.EDIT;
                 try (A11yBudget.Read room = A11yBudget.SHARED.new Read(actionOnly)) {
                     boolean entered = enter(room, in);
                     // A click picked up in the queue still needs its fresh read.
-                    if (work == A11ySchedule.Work.EDIT && !room.admittedAction() && !mNeedsFresh) {
+                    if (work == A11ySchedule.Work.EDIT && !room.admittedAction() && !mQueuedClick) {
                         continue;
                     }
                     if (!entered) {
@@ -306,6 +306,7 @@ final class A11yWatch {
 
     private boolean enter(A11yBudget.Read room, FileInputStream in)
             throws InterruptedException, IOException, ErrnoException {
+        mQueuedClick = false;
         mRoom = room;
         // One retry can use the entire space left after published screens. That
         // distinguishes contention from a screen that exceeds the budget by itself.
@@ -335,7 +336,8 @@ final class A11yWatch {
 
     /** A lock or a rejected read can intervene between claiming the click and publishing. */
     private boolean needsFresh() {
-        mNeedsFresh |= schedule.takeClick();
+        mQueuedClick |= schedule.takeClick();
+        mNeedsFresh |= mQueuedClick;
         return mNeedsFresh;
     }
 

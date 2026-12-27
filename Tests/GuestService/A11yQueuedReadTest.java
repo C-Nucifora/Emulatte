@@ -31,6 +31,8 @@ final class A11yQueuedReadTest {
         new A11yQueuedReadTest().slowScreen(true);
         new A11yQueuedReadTest().expiredEdit(false);
         new A11yQueuedReadTest().expiredEdit(true);
+        new A11yQueuedReadTest().expiredAfterFailedRefresh(false);
+        new A11yQueuedReadTest().expiredAfterFailedRefresh(true);
         for (QueuedEdit work : QueuedEdit.values()) {
             new A11yQueuedReadTest().disconnectWhileWaiting(work);
         }
@@ -362,7 +364,73 @@ final class A11yQueuedReadTest {
         check(polls == (afterClick ? 5 : 3));
     }
 
-    private enum QueuedEdit { ALONE, OTHER_CLICK, OWN_CLICK, ORDINARY, RESTING, SETTLED }
+    /** A failed settled read must not keep the next edit alive after disconnection. */
+    private void expiredAfterFailedRefresh(boolean settled) throws Exception {
+        A11yBudget budget = A11yBudget.SHARED;
+        bridge.onWindows = () -> reads.add("walk");
+        A11ySession.stop = () -> {
+            if (++polls == 1 && settled) {
+                schedule().changed(0);
+            } else if (polls == 2) {
+                bridge.cache.clear(() -> true);
+                name.children.add(new AccessibilityNodeInfo(42, 82, "Extra"));
+                SystemClock.now = 500;
+                if (!settled) {
+                    schedule().request(500);
+                }
+            } else if (polls == 3) {
+                check(bridge.nodes.get(7).size() == 2 && !budget.canGrow(1));
+                check(schedule().next() == Long.MAX_VALUE && bridge.clears == (settled ? 1 : 0));
+                bridge.cache.clear(() -> true);
+                SystemClock.now = 600;
+                A11yWatch.committing(A11yEditor.current(), 7).confirmed();
+                bridge.onClear = () -> {
+                    A11yEditor.current().disconnected();
+                    check(!schedule().actionPending() && schedule().next() == Long.MAX_VALUE);
+                    check(budget.available() == A11yBudget.READ);
+                    // Only the first click can pass a stale ordinary waiter.
+                    for (int i = 0; i < 2; i++) {
+                        A11ySchedule click = new A11ySchedule(SystemClock.now);
+                        click.clicked(SystemClock.now);
+                        try (A11yBudget.Read press = budget.new Read()) {
+                            if (press.enter(0, bridge.cache, () -> true,
+                                    click::takeClick, 0, click)) {
+                                check(press.admittedAction() && press.fresh());
+                                reads.add("click");
+                            }
+                        } catch (InterruptedException e) {
+                            throw new AssertionError(e);
+                        }
+                    }
+                };
+            } else if (polls == 4) {
+                check(!schedule().actionPending() && schedule().next() == Long.MAX_VALUE);
+                return true;
+            }
+            return false;
+        };
+        // Other displays leave room for the window and field, but no extra targets.
+        long others = budget.available() - A11yBudget.READ - (1024 + 320 * 2);
+        long held = 0;
+        try {
+            while (held < others) {
+                try (A11yBudget.Read room = budget.new Read()) {
+                    check(enter(room) && room.retain(Math.min(5_040_000, others - held), 0));
+                    room.sending(false);
+                    held += room.publish();
+                }
+            }
+            watchField();
+            check(polls == 4);
+            if (!reads.equals(List.of("walk", "walk", "click", "click"))) {
+                throw new AssertionError("settled=" + settled + " reads=" + reads);
+            }
+        } finally {
+            budget.forget(held);
+        }
+    }
+
+    private enum QueuedEdit { ALONE, OTHER_CLICK, OWN_CLICK, REPLACED_CLICK, ORDINARY, RESTING, SETTLED }
 
     /** A small read still fits while the editor waits for a larger second walk. */
     private void disconnectWhileWaiting(QueuedEdit work) throws Exception {
@@ -413,9 +481,15 @@ final class A11yQueuedReadTest {
                             }
                             return false;
                         }
-                        A11yEditor.current().disconnected();
-                        if (work == QueuedEdit.OWN_CLICK) {
-                            click();
+                        if (work == QueuedEdit.REPLACED_CLICK) {
+                            // This click needs fresh data, but cannot keep the edit's turn.
+                            schedule().clicked(SystemClock.now, false);
+                            bridge.onClear = A11yEditor.current()::disconnected;
+                        } else {
+                            A11yEditor.current().disconnected();
+                            if (work == QueuedEdit.OWN_CLICK) {
+                                click();
+                            }
                         }
                         held.cached(); // The watch can now fit by clearing the cache.
                     }
@@ -429,6 +503,12 @@ final class A11yQueuedReadTest {
                         if (work == QueuedEdit.OTHER_CLICK) {
                             return false;
                         }
+                        if (work == QueuedEdit.REPLACED_CLICK) {
+                            check(reads.size() == 1 && bridge.clears == 1);
+                            check(!schedule().actionPending() && schedule().next() == 100);
+                            held.sending(false);
+                            return false;
+                        }
                         check(!schedule().actionPending());
                         check(schedule().next() == (work == QueuedEdit.OWN_CLICK ? 600 : Long.MAX_VALUE));
                         held.sending(false);
@@ -439,11 +519,11 @@ final class A11yQueuedReadTest {
                 return false;
             };
             watchField();
-            check(polls == (resting || work == QueuedEdit.OTHER_CLICK ? 5 : 4));
+            check(polls == (resting || work == QueuedEdit.OTHER_CLICK || work == QueuedEdit.REPLACED_CLICK ? 5 : 4));
             check(reads.size() == (work == QueuedEdit.ALONE ? 1 : 2));
             int clears = switch (work) {
                 case ALONE -> 0;
-                case RESTING, SETTLED -> 2;
+                case RESTING, SETTLED, REPLACED_CLICK -> 2;
                 default -> 1;
             };
             check(bridge.clears == clears);

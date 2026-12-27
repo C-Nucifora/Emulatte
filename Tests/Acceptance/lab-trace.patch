@@ -87,7 +87,7 @@ index 9abbe25d..891f9e6a 100644
 +                    long queued = SystemClock.uptimeMillis();
                      boolean entered = enter(room, in);
                      // A click picked up in the queue still needs its fresh read.
-                     if (work == A11ySchedule.Work.EDIT && !room.admittedAction() && !mNeedsFresh) {
+                     if (work == A11ySchedule.Work.EDIT && !room.admittedAction() && !mQueuedClick) {
                          continue;
                      }
                      if (!entered) {
