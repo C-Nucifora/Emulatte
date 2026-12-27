@@ -25,6 +25,7 @@ final class A11yPlatformTest {
         try {
             readLimit();
             webFocus();
+            passwordBesideMissingView();
             metadata();
             headers();
             windows();
@@ -145,6 +146,52 @@ final class A11yPlatformTest {
             check(empty.editor() == null && empty.lostFocus(previous));
         } finally {
             editor.finish();
+        }
+    }
+
+    /** A missing sibling must not undo a password match when the field itself is present. */
+    private static void passwordBesideMissingView() {
+        for (String missing : List.of("neither", "first", "second", "both")) {
+            AccessibilityNodeInfo form = new AccessibilityNodeInfo(42, 710, "Form");
+            AccessibilityNodeInfo field = new AccessibilityNodeInfo(42, 711, "sample") {
+                @Override public int getInputType() { return 1; }
+            };
+            AccessibilityNodeInfo other = new AccessibilityNodeInfo(42, 712, "City");
+            field.editable = field.focused = other.editable = true;
+            form.children.addAll(List.of(field, other));
+            show(form);
+            A11yIds ids = new A11yIds();
+            A11ySchedule schedule = new A11ySchedule(0);
+            schedule.changed(0);
+            A11yEditor editor = A11yEditor.start(7, 0x81);
+            try {
+                for (int now : new int[] {0, 500, 600}) {
+                    boolean absent = now < 600 && (missing.equals("both")
+                            || missing.equals(now == 0 ? "first" : "second"));
+                    form.children.set(1, absent ? null : other);
+                    if (now == 600) {
+                        field.focused = false;
+                        other.focused = true;
+                        editor.finish();
+                        schedule.editorChanged(now);
+                    }
+                    A11ySchedule.Work work = schedule.take(now);
+                    check(work == (now == 500 ? A11ySchedule.Work.REREAD : A11ySchedule.Work.READ));
+                    A11yRead read = schedule.begin(7, now);
+                    A11yTree.Snapshot tree = new A11yReader(BRIDGE, ids, null, () -> false)
+                            .read(7, read);
+                    check(tree.truncated() == absent);
+                    String body = A11yJson.body(tree);
+                    if (body.contains("sample") || !body.contains("•".repeat(6))) {
+                        throw new AssertionError("unmasked at " + now + ", sibling missing on " + missing);
+                    }
+                    check(absent || body.contains("City"));
+                    check(read.accept(schedule, work, ids, now));
+                    schedule.finished(now, 0);
+                }
+            } finally {
+                editor.finish();
+            }
         }
     }
 

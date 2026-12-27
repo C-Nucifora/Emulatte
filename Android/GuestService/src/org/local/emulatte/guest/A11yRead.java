@@ -12,7 +12,6 @@ final class A11yRead {
     private final boolean mMaskAll;
     private A11yNode.Mark mMatch;
     private boolean mImmediate;
-    private boolean mCut;
 
     A11yRead(int display) {
         this(display, false);
@@ -61,7 +60,6 @@ final class A11yRead {
         A11yNode field = mEditor.mark(mDisplay, windows);
         mMatch = field == null ? null : field.mark;
         mImmediate = field != null && (field.compose || field.inputType == 0);
-        mCut = cut;
         return A11yTree.build(windows, ids, cut, number);
     }
 
@@ -86,7 +84,9 @@ final class A11yRead {
             schedule.request(now);
             return false;
         }
-        if (!schedule.confirm(mCut ? null : mMatch, mEditor.on(mDisplay), work, ids, now)) {
+        // A missing sibling disqualifies typing hints, but the keyboard can
+        // still identify the same password field on the settled read.
+        if (!schedule.confirm(mMatch, mEditor.on(mDisplay), work, ids, now)) {
             return false;
         }
         schedule.accepted(now, mMaskAll);
