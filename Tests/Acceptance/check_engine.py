@@ -27,10 +27,21 @@ def sources(revision):
         if name in ("main.rs", "control.rs", "features.rs", "cuttlefish.rs", "instance.rs",
                     "avb.rs", "stats.rs", "milestones.rs", "frames.rs", "camera.rs", "modem.rs", "sensors.rs",
                     "gnss.rs", "link.rs", "identity.rs", "virtio/gpu.rs", "virtio/gpu/render.rs",
-                    "virtio/gpu/surfaces.rs", "virtio/sound.rs", "virtio/sound/tap.rs"):
+                    "virtio/gpu/surfaces.rs", "virtio/sound.rs", "virtio/sound/tap.rs", "virtio/vsock.rs", "passed.rs"):
             source = git("show", f"{revision}:{path}")
             result[name] = without_comments(source.split("mod tests {")[0])
     return result
+
+
+def shipped(revision):
+    """Every file's code without what only the tests are built with."""
+    root = "engine/hvf/"
+    for path in git("ls-tree", "--name-only", "-r", revision, root).splitlines():
+        if not path.endswith(".rs") or path.endswith("tests.rs") or "/tests/" in path or path.endswith("surfaces/real.rs"):
+            continue
+        source = without_comments(git("show", f"{revision}:{path}"))
+        source = re.sub(r'^#\[cfg\(test\)\]\s*(?:pub )?(?:mod|fn) \w+.*?^\}', "", source, flags=re.M | re.S)
+        yield path[len(root):], re.sub(r'#\[cfg\(test\)\]\s*use [^;]*;', "", source)
 
 
 def parser_flags(body):
@@ -98,6 +109,8 @@ class EngineTests(unittest.TestCase):
                 names.update(re.findall(r'words.first\(\) == Some\(&"(\w+)"\)', control))
                 surfaces = files["virtio/gpu/surfaces.rs"]
                 names.update(re.findall(r'(?:words\[0\] == |\()"(surface-[a-z-]+)"', surfaces))
+                # A command that waits for a surface matches its arguments before taking the gate.
+                names.update(re.findall(r'if let \["(surface-[a-z-]+)", [^]]+\] = words\b', surfaces))
                 self.assertEqual(names, {name for name, _ in self.entries("commands")})
                 self.assertIn('word.starts_with("surface-")', control)
 
@@ -458,9 +471,13 @@ class EngineTests(unittest.TestCase):
         self.assertIn("if runtime == options.instance {", engine)
         self.assertEqual(engine.count("instance.holds(sockets).unwrap_or(true)") + engine.count("instance.folder().holds(sockets).unwrap_or(true)"), 2)
         self.assertIn("Some(found) if found.kind == libc::S_IFSOCK => self.remove(name),", source)
-        for module in ("control.rs", "modem.rs"):
+        # With `admission` the modem is inside the engine and listens nowhere.
+        listeners = ("control.rs", "virtio/vsock.rs") if "admission" in self.stages else ("control.rs", "modem.rs")
+        for module in listeners:
             self.assertIn("crate::instance::stale_socket(path)", files[module])
             self.assertNotIn("remove_file(path)", files[module])
+        if "admission" in self.stages:
+            self.assertNotRegex(files["modem.rs"], r"UnixListener|stale_socket|\.bind\(")
         self.assertEqual(CONTRACT["flags"]["--runtime"]["required"], "locked")
         # A snapshot has a name that the engine uses for nothing.
         self.assertIn('if !crate::instance::is_label(name) || name.starts_with(\'.\') || !name.ends_with(".bmp") '
@@ -667,12 +684,22 @@ class EngineTests(unittest.TestCase):
         self.assertIn('eprintln!("[vmm] instance: identity: replaced: ', told)
         self.assertIn('events.emit_sticky("identity replaced".into());', told)
         self.assertIn('eprintln!("[vmm] instance: identity: new: ', told)
-        # A reboot has a fresh event stream before the control socket opens. On the
-        # first boot a replacement is reported even if begin returns an error.
+        # On reboot, existing connections can reach the new stream as soon as
+        # attach publishes its controls. Prime it before that or any new listener.
         boot = engine.split("\nfn boot(")[1].split("\n}")[0]
         order = ["let frame_handle = frames.handle()", "if instance.seed_replaced()",
-                 'frame_handle.emit_sticky("identity replaced".into())', "control::serve(",
-                 "let begun = instance.begin("]
+                 'frame_handle.emit_sticky("identity replaced".into())']
+        if "admission" in self.stages:
+            order.extend(["let controls = Controls::new(", "control::attach(controls);"])
+            self.assertEqual(boot.count("control::attach("), 1)
+            if files is self.builds["avo-vmm-dev"]:
+                order.append('control::listen(&runtime.join("control.sock"))?')
+            else:
+                self.assertNotIn("control::listen(", boot)
+            order.append("channel.serve(|| app_gone())?")
+        else:
+            order.append("control::serve(")
+        order.append("let begun = instance.begin(")
         self.assertEqual(sorted(order, key=boot.index), order)
         self.assertIn("libc::getentropy(bytes.as_mut_ptr().cast(), bytes.len())", source.split("\nfn new_seed(")[1].split("\n}")[0])
         # `state` and the manifest say nothing of it.
@@ -693,6 +720,86 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(len(re.findall(r'\.(?:put|create|kept|fresh)\("bootconfig\.txt"', engine)), 1)
         # The modem's IMEI is Cuttlefish's and the same everywhere. The README says why.
         self.assertIn('const IMEI: &str = "867400022047199";', files["modem.rs"])
+
+    def test_connections(self):
+        if "admission" not in self.stages:
+            self.skipTest("before --connections-stdin")
+        passed = CONTRACT["connections"]
+        for binary, files in self.builds.items():
+            with self.subTest(binary=binary):
+                source, vsock, control = files["passed.rs"], files["virtio/vsock.rs"], files["control.rs"]
+                numbers = {name: int(value) for text in (source, vsock)
+                           for name, value in re.findall(r'const (\w+): \w+ = (\d+);', text)}
+                self.assertEqual((numbers["RECORD"], numbers["VERSION"], numbers["NO_DISPLAY"]),
+                                 (passed["bytes"], passed["version"], passed["noDisplay"]))
+                self.assertEqual([numbers[name] for name in ("ACCEPTED", "BAD_VERSION", "BAD_FIELDS", "BAD_DESCRIPTOR",
+                                                             "NO_RESOURCES", "LEASE_OVER")], list(passed["results"].values()))
+                self.assertEqual((numbers["SERVICE"], numbers["WINDOW_SERVICE"]),
+                                 (passed["guestPorts"]["manager"], passed["guestPorts"]["window"]))
+                self.assertIn("To::Window(display) => (WINDOW_SERVICE, Some(display))", vsock)
+                self.assertIn("To::Port(port) => (port, None)", vsock)
+                purpose = source.split("fn request(")[1].split("\n}")[0]
+                arms = re.findall(r'\((\d), (\d), ([^)]*)\) => Purpose::(\w+)\((\w+)::(\w+)', purpose)
+                kinds, roles = passed["kinds"], passed["roles"]
+                shown = {"NO_DISPLAY": (None, None, True), "1..DISPLAYS": (1, 15, False)}
+                self.assertEqual({(int(kind), int(role)): shown[display] for kind, role, display, *_ in arms},
+                                 {(kinds[kind], roles[role]): (entry.get("first"), entry.get("last"), entry["none"])
+                                  for name, entry in passed["displays"].items() for kind, role in [name.split()]})
+                end = passed["leaseEnd"]
+                self.assertIn(f'({end["kind"]}, {roles[end["role"]]}, 1..DISPLAYS) => return Some(Request::End(display))', purpose)
+                self.assertIn("Request::End(_) if !parcel.descriptors.is_empty() => return Err(BAD_DESCRIPTOR)", source)
+                self.assertRegex(source.split("fn finish(")[1].split("\n}")[0], r"(?s)gate\.shut\(\);.*shutdown\(.*vsock::cut\(\);")
+                self.assertIn("window.is_some() != (lease != 0) || id == [0; 8]", source)
+                self.assertIn("if leases.is_over(display, lease) { return Err(LEASE_OVER); }", " ".join(source.split()))
+                self.assertIn("finish(picked)", source.split("fn end(&self, which")[1].split("\n    }")[0])
+                may = source.split("pub fn may(")[1].split("\n    }")[0]
+                self.assertIn("_ => false", may)
+                reach = {}
+                for pattern, allowed in re.findall(r'^\s+(\[.*\]) => (true|own\(display\)),', may, re.M):
+                    for word in quoted(pattern):
+                        if word != "none":
+                            reach.setdefault(word, set()).add("any" if allowed == "true" else "own")
+                self.assertIn('["subscribe", "none"] => true', may)
+                self.assertEqual(reach.pop("subscribe"), {"any", "own"})
+                self.assertEqual(reach, {name: {value} for name, value in passed["windowCommands"].items() if name != "subscribe"})
+                hears = source.split("pub fn hears(")[1].split("\n    }")[0]
+                self.assertEqual(quoted(hears), passed["windowEvents"])
+                self.assertIn("self.role.hears(line) && ", control.split("fn takes(")[1].split("\n    }")[0])
+                self.assertIn("subscriber.role = role;", control)
+                # The role is asked before anything runs, also before the camera feed.
+                converse = control.split("fn converse(")[1].split("\n}")[0]
+                self.assertLess(converse.index("if !role.may(&words)"), converse.index('"camera feed"'))
+                for example in passed["errorExamples"]:
+                    self.assertIn(f'b"{example}\\n"', converse)
+                limits = passed["limits"]
+                self.assertEqual(numbers["WINDOW_GUESTS"], limits["windowGuestConnections"])
+                self.assertEqual(limits["windowLineBytes"], 64 * 1024)
+                self.assertIn("const WINDOW_LINE: u64 = 64 * 1024;", control)
+                self.assertIn(f'clone.take({limits["connectLineBytes"]})', vsock)
+                self.assertIn(f'set_read_timeout(Some(Duration::from_secs({limits["connectSeconds"]})))', vsock)
+                self.assertIn(f'(files / {limits["filesPerConnection"]}).min(threads / {limits["threadsPerConnection"]})', source)
+
+    def test_only_the_developer_engine_listens(self):
+        if "admission" not in self.stages:
+            self.skipTest("before --connections-stdin")
+        listening = {}
+        for binary, revision in self.revisions.items():
+            listening[binary] = {path for path, source in shipped(revision)
+                                 if re.search(r'Listener::bind|libc::listen\b|libc::bind\b', source)}
+        src = "vmm/src/"
+        # Bluetooth's controller is the one TCP user, and the release engine refuses its flag.
+        self.assertEqual(listening["avo-vmm"], {src + "bluetooth.rs"})
+        self.assertEqual(listening["avo-vmm-dev"], {src + name for name in ("bluetooth.rs", "control.rs", "cuttlefish.rs",
+                                                                            "virtio/vsock.rs")})
+        release, developer = (self.builds[binary] for binary in ("avo-vmm", "avo-vmm-dev"))
+        self.assertIn('"--bluetooth" => return Err(', release["main.rs"])
+        self.assertIn("bluetooth: None,", release["main.rs"])
+        for name in ("control.sock", "vsock.sock", "console.sock"):
+            self.assertIn(f'"{name}"', developer["cuttlefish.rs"])
+            for path, source in shipped(self.revisions["avo-vmm"]):
+                self.assertNotIn(name, source, path)
+        self.assertRegex(release["cuttlefish.rs"], r'if !options\.connections_stdin \{\s*return Err\(')
+        self.assertIn("Vsock::new(3, None)", release["cuttlefish.rs"])
 
     def test_exits(self):
         for binary, files in self.builds.items():

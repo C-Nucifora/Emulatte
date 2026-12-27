@@ -1,7 +1,7 @@
 {
   "version": 2,
   "engineStages": ["main", "instances", "updates", "extended", "guarded", "measured", "audio", "outside", "locked", "admission"],
-  "activeEngine": "locked",
+  "activeEngine": "admission",
   "variants": {"avo-vmm": "release", "avo-vmm-dev": "developer"},
   "features": {
     "camera-facing": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "main"},
@@ -103,6 +103,7 @@
       "guest window": {"first": 1, "last": 15, "none": false}
     },
     "results": {"accepted": 0, "bad-version": 1, "bad-fields": 2, "bad-descriptor": 3, "no-resources": 4, "lease-over": 5},
+    "resultsBelow": 16,
     "guestPorts": {"manager": 5701, "window": 5702},
     "firstGuestByte": {"window": "display"},
     "windowCommands": {

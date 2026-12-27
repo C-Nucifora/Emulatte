@@ -9,10 +9,10 @@ This engine has every hardening patch. The developer engine stops before them.
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/engine/hvf/vmm/src/main.rs b/engine/hvf/vmm/src/main.rs
-index 1043be1fd59adc37bcad810f41cb88be2ba6bd8e..a1e1b564658a45d501298c87c2d6b471d2eb46a6 100644
+index 2db01b2172c761cdf858c57bdb83f88feff92177..b9d9c271fe40c9ac04842cd1bb39ea26f9671658 100644
 --- a/engine/hvf/vmm/src/main.rs
 +++ b/engine/hvf/vmm/src/main.rs
-@@ -188,7 +188,7 @@ use std::time::Duration;
+@@ -193,7 +193,7 @@ use std::time::Duration;
  use virtio::gpu::{GpuMode, Hwc};
  
  /// Which patches this engine has: a release one has the hardening too.

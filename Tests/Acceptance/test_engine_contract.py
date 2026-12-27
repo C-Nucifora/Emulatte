@@ -118,28 +118,6 @@ class SchemaTests(unittest.TestCase):
             for example in commands[name]["errorExamples"]:
                 self.assertTrue(example.startswith(commands[name]["errorPrefix"]))
 
-    def test_connections(self):
-        passed = CONTRACT["connections"]
-        self.assertEqual(CONTRACT["flags"][passed["flag"]]["feature"], passed["feature"])
-        self.assertCountEqual(CONTRACT["features"][passed["feature"]]["variants"], CONTRACT["variants"])
-        for name in ("record", "answer"):
-            end = 0
-            for offset, size in passed[name].values():
-                self.assertEqual(offset, end)
-                end += size
-            self.assertEqual(end, passed["bytes"])
-        self.assertCountEqual(passed["displays"], [f"{kind} {role}" for kind in passed["kinds"] for role in passed["roles"]])
-        self.assertNotIn(passed["leaseEnd"]["kind"], passed["kinds"].values())
-        self.assertEqual(passed["guestPorts"].keys(), passed["roles"].keys())
-        self.assertLessEqual(passed["windowCommands"].keys(), CONTRACT["commands"].keys())
-        self.assertLessEqual(set(passed["windowEvents"]), CONTRACT["events"].keys())
-        for name, reach in passed["windowCommands"].items():
-            forms = CONTRACT["commands"][name]["args"]
-            # A command that names a display is never open to every window.
-            self.assertEqual("own" in reach, any("<display>" in form for form in forms), name)
-        for example in passed["errorExamples"]:
-            self.assertTrue(example.startswith(passed["errorPrefix"]))
-
     def test_adopt_forms(self):
         """`adopt`, and with `--copy` for an instance that is a copy of another one."""
         forms = [copy + "--instance <dir> --avb-key <file>" + floor
@@ -159,6 +137,31 @@ class SchemaTests(unittest.TestCase):
                                         cwd=folder, capture_output=True, text=True)
                 self.assertEqual(result.returncode, code, result.stderr)
                 self.assertEqual(list(Path(folder).iterdir()), [])
+
+    def test_connections(self):
+        passed = CONTRACT["connections"]
+        self.assertEqual(CONTRACT["flags"][passed["flag"]]["feature"], passed["feature"])
+        self.assertCountEqual(CONTRACT["features"][passed["feature"]]["variants"], CONTRACT["variants"])
+        for name in ("record", "answer"):
+            end = 0
+            for offset, size in passed[name].values():
+                self.assertEqual(offset, end)
+                end += size
+            self.assertEqual(end, passed["bytes"])
+        self.assertCountEqual(passed["displays"], [f"{kind} {role}" for kind in passed["kinds"] for role in passed["roles"]])
+        self.assertNotIn(passed["leaseEnd"]["kind"], passed["kinds"].values())
+        # The app answers its launchers in the same byte, with reasons of its own from 16 on.
+        self.assertEqual(passed["resultsBelow"], 16)
+        self.assertTrue(all(0 <= result < passed["resultsBelow"] for result in passed["results"].values()))
+        self.assertEqual(passed["guestPorts"].keys(), passed["roles"].keys())
+        self.assertLessEqual(passed["windowCommands"].keys(), CONTRACT["commands"].keys())
+        self.assertLessEqual(set(passed["windowEvents"]), CONTRACT["events"].keys())
+        for name, reach in passed["windowCommands"].items():
+            forms = CONTRACT["commands"][name]["args"]
+            # A command that names a display is never open to every window.
+            self.assertEqual("own" in reach, any("<display>" in form for form in forms), name)
+        for example in passed["errorExamples"]:
+            self.assertTrue(example.startswith(passed["errorPrefix"]))
 
     def test_guarded_revert(self):
         guard = CONTRACT["flags"]["--if-unstarted"]
