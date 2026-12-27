@@ -226,9 +226,12 @@ func pressOnce(_ button: AXUIElement, command: String, pid: pid_t, title: String
   FileHandle.standardError.write(Data((detail + "\n").utf8))
   switch result {
   case .success: return
+  case .invalidUIElement where command == "click" && title == "Stop Sharing Android Text and Controls":
+    // SwiftUI removes this button on withdrawal. The walk must see the
+    // saved decision change for the same instance before it can continue.
+    fallthrough
   case .cannotComplete, .attributeUnsupported:
-    // AppKit can report cannotComplete (-25204) or attributeUnsupported
-    // (-25205) after acting. Only these replies allow confirmation by effect.
+    // AppKit can report an error after acting. Never press again.
     print(detail)
     exit(2)
   default: exit(1)

@@ -367,9 +367,11 @@ sends Command-Delete.
   configuration and sharing choices in that copy's domain. Only the first
   instance offers Stop Sharing Android Text and Controls. The driver switches
   to the second and back, presses the button, then repeats the switch. The
-  button stays hidden. The driver checks for
-  `denied` on the first instance and `revoked` on the second. They have the
-  same guest UUID. No guest starts during withdrawal.
+  button stays hidden. If macOS reports an invalid button during the press,
+  the driver still checks for `denied` on the first instance, `revoked` on
+  the second and no change on the attached guest. It never presses twice.
+  Both stopped instances have the same guest UUID. No guest starts during
+  withdrawal.
 * **Sharing disabled in Android.** The driver reopens the same copy and
   connects to a separate simulated guest through Android Runtime. The first
   status check fails. Settings keeps the approval and shows it after a retry.

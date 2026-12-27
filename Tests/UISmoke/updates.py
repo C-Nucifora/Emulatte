@@ -776,7 +776,8 @@ def walk(driver, program, output, home, stack, *, hosted=False):
     select(other, "revoked")
     select(first, revision)
     with click(STOP_SHARING):
-        wait("Withdrew permission while stopped", lambda: sharing(first, "denied"))
+        wait("Withdrew permission while stopped",
+             lambda: sharing(first, "denied") and decisions(attached_revision))
     select(other, "revoked")
     select(first, "denied")
     wait("Saved separate offline permissions", lambda: decisions(attached_revision))
