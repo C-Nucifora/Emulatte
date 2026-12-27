@@ -23,7 +23,7 @@ import sim
 
 
 class UploadSelectionTests(unittest.TestCase):
-    def test_switch_views_once_and_select_only_the_confirmed_row(self):
+    def test_switch_views_once_and_select_only_the_confirmed_file(self):
         def wait(description, read):
             self.assertIsNone(read())
             self.assertIsNone(read())
@@ -39,14 +39,14 @@ class UploadSelectionTests(unittest.TestCase):
         with patch.object(walk.subprocess, "run") as driver:
             driver.return_value.stdout = "release-ack 19 command\n"
             selected = []
-            for end in ("ready", "row"):
+            for end in ("ready", "row", "icon"):
                 states = iter([None, "columns", end])
                 walk.select_upload("driver", "columns", current, lambda: selected.append(end), wait)
                 driver.assert_called_once_with(["driver", "hid", "events"],
                                                input="press 19 command\nrelease-ack 19 command\n",
                                                text=True, check=True, stdout=walk.subprocess.PIPE)
                 driver.reset_mock()
-            self.assertEqual(selected, ["row"])
+            self.assertEqual(selected, ["row", "icon"])
             driver.return_value.stdout = "release-ack 20 command\n"
             with self.assertRaisesRegex(RuntimeError, "shortcut"):
                 walk.select_upload("driver", "columns", current, self.fail, wait)
@@ -63,11 +63,11 @@ class UploadSelectionTests(unittest.TestCase):
 
         with patch.object(walk.subprocess, "run") as driver:
             driver.return_value.stdout = "release-ack 19 command\n"
-            with self.assertRaisesRegex(TimeoutError, "Upload row"):
+            with self.assertRaisesRegex(TimeoutError, "Upload selection"):
                 walk.select_upload("driver", "columns", current, self.fail, wait)
             driver.assert_called_once()
 
-    def test_a_writable_row_needs_no_shortcut_or_second_attempt(self):
+    def test_direct_selection_needs_no_shortcut_or_second_attempt(self):
         with patch.object(walk.subprocess, "run") as driver:
             selected = []
             walk.select_upload("driver", "ready", self.fail, self.fail, self.fail)
@@ -75,12 +75,13 @@ class UploadSelectionTests(unittest.TestCase):
                 walk.select_upload("driver", "unknown", self.fail, self.fail, self.fail)
 
             def rejected():
-                selected.append("row")
+                selected.append(target)
                 raise walk.obs.Unavailable()
 
-            with self.assertRaises(walk.obs.Unavailable):
-                walk.select_upload("driver", "row", self.fail, rejected, self.fail)
-            self.assertEqual(selected, ["row"])
+            for target in ("row", "icon"):
+                with self.assertRaises(walk.obs.Unavailable):
+                    walk.select_upload("driver", target, self.fail, rejected, self.fail)
+            self.assertEqual(selected, ["row", "icon"])
             driver.assert_not_called()
 
 

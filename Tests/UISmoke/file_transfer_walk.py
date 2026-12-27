@@ -66,10 +66,10 @@ def select_upload(driver, state, current, select, wait):
         result = subprocess.run([driver, "hid", "events"], input="press 19 command\n" + release,
                                 text=True, check=True, stdout=subprocess.PIPE)
         check(result.stdout == release, "Could not post the list view shortcut")
-        state = obs.observe(wait, "Upload row in the open panel", lambda: current("list"),
-                            lambda value: value in ("row", "ready"))
-    check(state in ("row", "ready"), f"Unexpected upload state {state!r}")
-    if state == "row":
+        state = obs.observe(wait, "Upload selection in the open panel", lambda: current("list"),
+                            lambda value: value in ("row", "icon", "ready"))
+    check(state in ("row", "icon", "ready"), f"Unexpected upload state {state!r}")
+    if state != "ready":
         select()
 
 

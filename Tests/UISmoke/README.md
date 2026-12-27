@@ -176,9 +176,10 @@ sends Command-Delete.
   the URL AppKit returns. The driver checks the location menu and the
   contents of the one-file folder. It searches the focused panel for
   the file, since another column can have keyboard focus. It selects the
-  matching row through Accessibility in the current view. If column view
-  has no writable row, the driver presses Command-2 once and waits for a
-  writable row or an existing selection. It checks the exact URL AppKit
+  matching row through Accessibility. If no row is writable, the driver
+  can select a unique file icon with AXSelected or AXPick. If column
+  view offers neither, it presses Command-2 once to request list view.
+  It never repeats a selection. It checks the exact URL AppKit
   reports before pressing **Send**.
   The simulator returns its own names and checksums.
   Only the picture carries its original date.
