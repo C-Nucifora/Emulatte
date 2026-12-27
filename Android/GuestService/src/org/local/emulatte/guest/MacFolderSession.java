@@ -16,7 +16,6 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -43,10 +42,11 @@ final class MacFolderSession {
     /** New contents that the Mac keeps beside the original until this handle ends the save. */
     private record Save(String handle, int uid, CompletableFuture<Void> ended) {}
 
-    /** By document. The Mac allows one for each. The session monitor protects all but the end. */
+    /** By document. The Mac allows one for each. Changed only under the session monitor. */
     private final Map<String, Save> mSaves = new ConcurrentHashMap<>();
     /** Saves that went on for longer than an open waits. Their app has not closed them. */
-    private final Set<Save> mLongSaves = new HashSet<>();
+    private final Set<Save> mLongSaves = ConcurrentHashMap.newKeySet();
+    private final MacFolderWaits mWaits = new MacFolderWaits();
 
     // Provider callers hold the session monitor across an operation. The connection thread
     // must always be able to finish that operation, even when the Mac disconnects mid-write.
@@ -338,15 +338,14 @@ final class MacFolderSession {
 
     /**
      * Waits for a save by this app that has just made the Mac refuse an open. Returns whether to
-     * try again. A cancelled open stops waiting at once.
+     * try again. A cancelled open stops waiting at once, so this never takes the session monitor.
      */
     boolean awaitSave(CompletableFuture<Void> ended, int uid, long nanos,
             CancellationSignal signal) {
-        synchronized (this) {
-            if (!mUsage.startWait(uid)) {
-                return false;
-            }
+        if (!mWaits.start(uid)) {
+            return false;
         }
+        List<Save> own = mSaves.values().stream().filter(save -> save.uid() == uid).toList();
         CompletableFuture<Void> cancelled = new CompletableFuture<>();
         try {
             if (signal != null) {
@@ -355,12 +354,12 @@ final class MacFolderSession {
             CompletableFuture.anyOf(ended, cancelled).get(nanos, TimeUnit.NANOSECONDS);
             return true;
         } catch (TimeoutException e) {
-            // The app holds this file open itself, and so may its others. Its next open of any of
-            // them fails at once, or a few in a row would make Android call it unresponsive.
-            synchronized (this) {
-                mSaves.values().stream().filter(save -> save.uid() == uid)
-                        .forEach(mLongSaves::add);
-            }
+            // The app holds this file open itself. If none of its saves has ended, it may hold
+            // them all. Its next open of any of them then fails at once, or a few in a row would
+            // make Android call it unresponsive. If one has ended, the Mac is only slow.
+            boolean closing = own.stream().anyMatch(save -> save.ended().isDone());
+            own.stream().filter(save -> !closing || save.ended() == ended)
+                    .forEach(mLongSaves::add);
             return false;
         } catch (ExecutionException e) {
             return false;
@@ -371,9 +370,7 @@ final class MacFolderSession {
             if (signal != null) {
                 signal.setOnCancelListener(null);
             }
-            synchronized (this) {
-                mUsage.endWait(uid);
-            }
+            mWaits.end(uid);
         }
     }
 

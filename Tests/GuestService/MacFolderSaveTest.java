@@ -167,6 +167,39 @@ final class MacFolderSaveTest {
             again.open().get(30, TimeUnit.SECONDS);
             STORAGE.files.get(STORAGE.files.size() - 1).onRelease();
         });
+        test("a slow Mac does not end the wait for the app's other saves", mac -> {
+            PROVIDER.saveWaitMillis = 50;
+            ProxyFileDescriptorCallback file = opened("wt");
+            ProxyFileDescriptorCallback other = opened("other", "wt");
+            ProxyFileDescriptorCallback third = opened("third", "wt");
+            CancellationSignal signal = new CancellationSignal();
+            // One close arrives while the open waits for another.
+            signal.onListen = other::onRelease;
+            busy(reopen("file", "rw", signal));
+            PROVIDER.saveWaitMillis = LONG;
+            busy(reopen("file", "rw", null));
+            Waiting again = waiting("third", "rw");
+            third.onRelease();
+            again.open().get(30, TimeUnit.SECONDS);
+            STORAGE.files.get(STORAGE.files.size() - 1).onRelease();
+            file.onRelease();
+        });
+        test("a cancelled open does not stand behind a slow request", mac -> {
+            PROVIDER.saveWaitMillis = LONG;
+            ProxyFileDescriptorCallback file = opened("wt");
+            Waiting open = waiting("file", "rw");
+            // A request holds this until the Mac answers.
+            synchronized (MacFolderSession.current()) {
+                open.signal().cancel();
+                try {
+                    open.open().get(30, TimeUnit.SECONDS);
+                    throw new AssertionError("opened a cancelled file");
+                } catch (ExecutionException expected) {
+                    check(expected.getCause() instanceof IllegalStateException, "" + expected);
+                }
+            }
+            file.onRelease();
+        });
         test("a cancelled open stops waiting at once", mac -> {
             PROVIDER.saveWaitMillis = LONG;
             ProxyFileDescriptorCallback file = opened("wt");

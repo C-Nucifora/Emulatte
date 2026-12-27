@@ -26,17 +26,18 @@ final class MacFolderUsageTest {
         }
         check(!usage.mayCreate(APP) && usage.mayCreate(OTHER), "created files are limited per app");
 
+        MacFolderWaits waits = new MacFolderWaits();
         for (int i = 0; i < GuestLimits.FOLDER_SAVE_WAITS_PER_APP; i++) {
-            check(usage.startWait(APP), "waits under the app limit");
+            check(waits.start(APP), "waits under the app limit");
         }
-        check(!usage.startWait(APP), "one app is stopped at its share of the waits");
+        check(!waits.start(APP), "one app is stopped at its share of the waits");
         int total = GuestLimits.FOLDER_SAVE_WAITS_PER_APP;
-        for (int i = 0; usage.startWait(OTHER + i); i++) {
+        for (int i = 0; waits.start(OTHER + i); i++) {
             total++;
         }
         check(total == GuestLimits.FOLDER_SAVE_WAITS, "the total of waits is limited too");
-        usage.endWait(APP);
-        check(usage.startWait(APP) && !usage.startWait(APP), "one end makes room for one wait");
+        waits.end(APP);
+        check(waits.start(APP) && !waits.start(APP), "one end makes room for one wait");
         System.out.println("ok   Mac folder limits");
     }
 

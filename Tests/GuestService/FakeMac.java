@@ -159,6 +159,7 @@ final class FakeMac {
     FakeMac(Context context, String document) throws Exception {
         mFiles.put("file", document.getBytes(StandardCharsets.UTF_8));
         mFiles.put("other", document.getBytes(StandardCharsets.UTF_8));
+        mFiles.put("third", document.getBytes(StandardCharsets.UTF_8));
         Pipe replies = new Pipe();
         Pipe requests = new Pipe();
         Input input = new Input(replies);
