@@ -192,7 +192,8 @@ public struct GuestClient: Sendable {
 
   /// A paused Android can't shut down, so resume it first. Resuming also queues
   /// behind a pause that is under way, and does nothing to an Android that runs.
-  /// An engine that no longer answers may still carry the request.
+  /// An engine that no longer answers may still carry the request. So it can't
+  /// block a shutdown for longer than this. The 5 s is a guess.
   public func shutdown(
     resuming engine: EngineControl?, within timeout: Duration = .seconds(5)
   ) async throws {
