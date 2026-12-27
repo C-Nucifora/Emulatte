@@ -411,6 +411,14 @@ final class A11yWatch {
             A11yAnnouncements.Update announcements, Map<Integer, A11yActions.Target> nodes,
             Field field) {}
 
+    // A read that cannot be published can still rule out the previous editor.
+    // Only send() can establish a new one.
+    private void noteFocusLoss(Field field) {
+        if (mObserved != null && !mObserved.sameEditor(field)) {
+            mLostFocus = mObserved.input();
+        }
+    }
+
     /** The Mac queues a link by node number and position. Never reuse that pair for a new link. */
     private int number(A11yTree.Item item, A11yRead read) {
         A11yNode node = item.node;
@@ -501,6 +509,7 @@ final class A11yWatch {
         A11yTree.Item focus = input == null ? null : focused(complete);
         Field field = focus == null ? null : new Field(focus.id, focus.node.mark,
                 focus.node.key.realWindow(), focus.target.connection(), focus.role, input);
+        noteFocusLoss(field);
         int previous = field != null && mField != null && mField.id() == focus.replacedLink
                 && mField.sameEditor(field) ? mField.id() : 0;
         A11yJson.Encoded encoded = A11yJson.encode(complete, mReplyBytes, room, previous);
@@ -593,11 +602,8 @@ final class A11yWatch {
             }
             mIds.publish(display, mNodes);
             Field observed = reply.read().input() == null ? null : reply.field();
-            if (mObserved != null && !mObserved.sameEditor(observed)) {
-                // A window moving off this display discards the new read's input.
-                // The previous input can still get a late keyboard confirmation.
-                mLostFocus = mObserved.input();
-            }
+            // The input can change while the frame is being written.
+            noteFocusLoss(observed);
             mObserved = observed;
             // An identical reread may disqualify an old field, but cannot establish
             // a new editor behind bytes the Mac received for a different one.

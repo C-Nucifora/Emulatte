@@ -1160,7 +1160,8 @@ The guest checks that the same editor, display, watch and grant still apply
 before claiming the turn. A new field role, embedded window or accessibility
 connection ends the old editor’s claim. Moving its window to another display
 also ends the claim, even if the keyboard still reports the old connection.
-If the editor goes away while the read waits,
+A read that sees the change cancels the old claim even when the new targets
+do not fit in memory. If the editor goes away while the read waits,
 the guest wakes the queue and drops the edit. A click from the current
 watch or an ordinary read already due keeps its place. If only the edit
 cut short a slow screen's rest, other work waits until that rest ends.

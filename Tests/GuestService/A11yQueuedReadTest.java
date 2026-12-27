@@ -33,6 +33,9 @@ final class A11yQueuedReadTest {
         new A11yQueuedReadTest().expiredEdit(true);
         new A11yQueuedReadTest().expiredAfterFailedRefresh(false);
         new A11yQueuedReadTest().expiredAfterFailedRefresh(true);
+        for (FocusChange change : FocusChange.values()) {
+            new A11yQueuedReadTest().focusAfterFailedRefresh(change);
+        }
         for (QueuedEdit work : QueuedEdit.values()) {
             new A11yQueuedReadTest().disconnectWhileWaiting(work);
         }
@@ -409,7 +412,53 @@ final class A11yQueuedReadTest {
             }
             return false;
         };
-        // Other displays leave room for the window and field, but no extra targets.
+        watchWithoutRoomToGrow();
+        check(polls == 4);
+        if (!reads.equals(List.of("walk", "walk", "click", "click"))) {
+            throw new AssertionError("settled=" + settled + " reads=" + reads);
+        }
+    }
+
+    private enum FocusChange { NONE, DISPLAY, CONNECTION, BLUR, READ_ONLY }
+
+    /** Losing focus invalidates a late confirmation even if the new targets don't fit. */
+    private void focusAfterFailedRefresh(FocusChange change) throws Exception {
+        A11ySession.stop = () -> {
+            switch (++polls) {
+                case 2 -> {
+                    edit = A11yWatch.committing(A11yEditor.current(), 7);
+                    check(edit != null);
+                    bridge.cache.clear(() -> true);
+                    name.children.add(new AccessibilityNodeInfo(42, 82, "Extra"));
+                    switch (change) {
+                        case DISPLAY -> bridge.windows.put(7,
+                                List.of(new AccessibilityWindowInfo(42, 8, name)));
+                        case CONNECTION -> name.connectionId++;
+                        case BLUR -> name.focused = false;
+                        case READ_ONLY -> name.editable = false;
+                        case NONE -> {}
+                    }
+                    schedule().request(SystemClock.now = 500);
+                }
+                case 3 -> {
+                    check(bridge.nodes.get(7).size() == 2 && !A11yBudget.SHARED.canGrow(1));
+                    check(schedule().next() == Long.MAX_VALUE);
+                    edit.confirmed();
+                    if (schedule().actionPending() != (change == FocusChange.NONE)) {
+                        throw new AssertionError("late confirmation after " + change);
+                    }
+                    return true;
+                }
+            }
+            return false;
+        };
+        watchWithoutRoomToGrow();
+        check(polls == 3);
+    }
+
+    /** Other displays leave room for the window and field, but no extra targets. */
+    private void watchWithoutRoomToGrow() throws Exception {
+        A11yBudget budget = A11yBudget.SHARED;
         long others = budget.available() - A11yBudget.READ - (1024 + 320 * 2);
         long held = 0;
         try {
@@ -421,10 +470,6 @@ final class A11yQueuedReadTest {
                 }
             }
             watchField();
-            check(polls == 4);
-            if (!reads.equals(List.of("walk", "walk", "click", "click"))) {
-                throw new AssertionError("settled=" + settled + " reads=" + reads);
-            }
         } finally {
             budget.forget(held);
         }
