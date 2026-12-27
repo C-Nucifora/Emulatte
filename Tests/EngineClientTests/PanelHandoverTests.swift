@@ -69,7 +69,7 @@ struct PanelHandoverTests {
       try engine.answerNext()
       try engine.answerNext()
     }
-    await closing.value
+    try await unlessCancelled { await closing.value }
     #expect(await panels.unavailable.isEmpty)
     #expect(try await panels.fix(3, for: "b", within: .seconds(1000)).number == 2)
     engine.log.withLock { $0.append("window b opens") }
@@ -89,7 +89,7 @@ struct PanelHandoverTests {
     }
     // The end of the session ends the wait too.
     engine.stop()
-    await closing.value
+    try await unlessCancelled { await closing.value }
   }
 
   /// The reviewer's run: one unplug stalls, and the other fourteen windows close.
@@ -128,7 +128,7 @@ struct PanelHandoverTests {
     #expect(news.withLock { $0 } == [true])
     // The engine catches up.
     try await onOwnThread(endedBy: engine.socket) { for _ in 0..<30 { try engine.answerNext() } }
-    for task in closing { await task.value }
+    for task in closing { try await unlessCancelled { await task.value } }
     #expect(await panels.unavailable.isEmpty)
     #expect(!watch.isStalled)
     #expect(news.withLock { $0 } == [true, false])

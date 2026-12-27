@@ -19,6 +19,11 @@ struct WindowPanelsTests {
 
     init() { atTimeLimit { self.allow() } }
 
+    /// Once the panel's release has begun.
+    func waitForRelease() async throws {
+      while released.isEmpty { try await Task.sleep(for: .milliseconds(1)) }
+    }
+
     func allow() { state.withLock { $0.open = true } }
 
     @Sendable func release(_ lease: WindowLease) async {
@@ -54,14 +59,14 @@ struct WindowPanelsTests {
     }
     atTimeLimit { next.cancel() }
     // The new one waits now, because its request is what began this.
-    while engine.released.isEmpty { await Task.yield() }
+    try await engine.waitForRelease()
     #expect(await panels.lease(of: "old") == nil)
     let closing = Task { await panels.close("old") }
     #expect(await panels.unavailable == [1])
     events.withLock { $0.append("ended") }
     engine.allow()
-    await closing.value
-    #expect(await next.value == WindowLease(display: 1, number: 2))
+    try await unlessCancelled { await closing.value }
+    #expect(try await unlessCancelled { await next.value } == WindowLease(display: 1, number: 2))
     #expect(events.withLock { $0 } == ["ended", "got"])
     #expect(engine.released == [old])
   }
@@ -81,17 +86,17 @@ struct WindowPanelsTests {
     #expect(held.first?.number == leases.map(\.number).max())
   }
 
-  @Test func aLinkThatClosedWhileItWaitedGetsNothing() async {
+  @Test func aLinkThatClosedWhileItWaitedGetsNothing() async throws {
     let engine = Engine()
     let panels = WindowPanels<String>(release: engine.release)
     for link in ["a", "b", "old", "new", "one", "two", "later"] { await panels.add(link) }
     _ = await panels.take(1, for: "old")
     let next = Task { await panels.take(1, for: "new") }
     atTimeLimit { next.cancel() }
-    while engine.released.isEmpty { await Task.yield() }
-    await panels.close("new")
+    try await engine.waitForRelease()
+    try await unlessCancelled { await panels.close("new") }
     engine.allow()
-    #expect(await next.value == nil)
+    #expect(try await unlessCancelled { await next.value } == nil)
     #expect(await panels.take(1, for: "later")?.display == 1)
   }
 
@@ -99,6 +104,9 @@ struct WindowPanelsTests {
   private final class Lookup: Sendable {
     let started = Mutex(false)
     let answer = Pending<Int>()
+
+    /// Cancelling whoever waits for this isn't enough, because some don't listen.
+    init() { atTimeLimit { [answer] in answer.cancel() } }
 
     func find() async throws -> Int {
       started.withLock { $0 = true }
@@ -142,7 +150,7 @@ struct WindowPanelsTests {
     }
     lookup.answer.finish(.success(98))
     await #expect(throws: (any Error).self) { try await launch.value }
-    await closing.value
+    try await unlessCancelled { await closing.value }
     #expect(launched.withLock { $0 }.isEmpty)
     // B's own launch works.
     #expect(await panels.take(3, for: "b")?.number == 2)
@@ -176,7 +184,7 @@ struct WindowPanelsTests {
     }
     #expect(events.withLock { $0 }.isEmpty)
     android.answer.finish(.success(0))
-    await closing.value
+    try await unlessCancelled { await closing.value }
     _ = try? await launch.value
     #expect(await panels.take(3, for: "b")?.number == 2)
     #expect(events.withLock { $0 } == ["a launched", "released"])
@@ -218,13 +226,13 @@ struct WindowPanelsTests {
     #expect(await panels.lease(of: "a") != nil)
   }
 
-  @Test func aClosedLinkIsForgotten() async {
+  @Test func aClosedLinkIsForgotten() async throws {
     let panels = WindowPanels<Int> { _ in }
     #expect(await panels.take(1, for: 0) == nil)
     for link in 1...100 {
       await panels.add(link)
       #expect(await panels.take(1, for: link)?.number == UInt32(link))
-      await panels.close(link)
+      try await unlessCancelled { await panels.close(link) }
       #expect(await panels.take(1, for: link) == nil)
     }
     #expect(await panels.linkCount == 0)

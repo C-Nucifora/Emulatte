@@ -16,13 +16,22 @@ import Testing
 /// Name every socket that `work` can block on. Cancelling the test shuts them down,
 /// which ends the call. Nothing else would, and the test's time limit would report
 /// a failure and then wait for ever.
+///
+/// They must stay open until this returns, so `work` can't close them. The number of
+/// a closed one can belong to another test's socket by then. To end a message, use
+/// `shutdown` with `SHUT_WR`.
+///
+/// A cancelled test gets an error, whatever `work` found. The end of a connection
+/// that this caused must not look like one that the test expects.
 func onOwnThread<Value: Sendable>(
   endedBy sockets: Int32..., work: @escaping @Sendable () throws -> Value
 ) async throws -> Value {
   try await withTaskCancellationHandler {
-    try await withCheckedThrowingContinuation { continuation in
+    let value = try await withCheckedThrowingContinuation { continuation in
       Thread.detachNewThread { continuation.resume(with: Result { try work() }) }
     }
+    try Task.checkCancellation()
+    return value
   } onCancel: {
     for socket in sockets { _ = shutdown(socket, Int32(SHUT_RDWR)) }
   }
@@ -84,4 +93,18 @@ func atTimeLimit(_ end: @escaping @Sendable () -> Void) {
     return
   }
   endings.add(end)
+}
+
+/// Waits for something that can't be cancelled, such as a panel that has to be free
+/// before it returns. If this test is cancelled first, it leaves that behind.
+func unlessCancelled<Value: Sendable>(
+  _ work: @escaping @Sendable () async -> Value
+) async throws -> Value {
+  let (values, sink) = AsyncStream.makeStream(of: Value.self)
+  Task {
+    sink.yield(await work())
+    sink.finish()
+  }
+  for await value in values { return value }
+  throw CancellationError()
 }
