@@ -8,6 +8,7 @@ import re
 import socket
 import stat
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -232,7 +233,24 @@ class Engine:
         if hasattr(socket, "SO_PEERCRED"):
             return struct.unpack("3i", self.control.getsockopt(socket.SOL_SOCKET,
                                                                socket.SO_PEERCRED, 12))[0]
-        raise Unavailable("Specify --pid for this host")
+        raise Unavailable("Control peer PID unavailable on this host")
+
+    def vmm_pid(self, pid=None, *, timeout=None):
+        # A passed connection can identify the starter. On macOS this
+        # can change after a reply, and on Linux the starter stays the peer.
+        try:
+            if pid is None:
+                pid = self.pid()
+            if pid <= 1 or pid == os.getpid():
+                raise Unavailable(f"Invalid VMM PID {pid}")
+            process = subprocess.run(["ps", "-p", str(pid), "-o", "comm="], capture_output=True,
+                                     text=True, timeout=timeout, check=True)
+        except (OSError, struct.error, subprocess.SubprocessError, UnicodeError) as error:
+            raise Unavailable(f"Cannot identify the VMM ({error})") from error
+        names = process.stdout.splitlines()
+        if len(names) != 1 or os.path.basename(names[0]) not in ("avo-vmm", "avo-vmm-dev"):
+            raise Unavailable(f"PID {pid} is not a known VMM executable")
+        return pid
 
     def send(self, line):
         return command(self.control, self.replies, line)

@@ -3,11 +3,13 @@
 from contextlib import ExitStack, redirect_stdout
 import io
 import json
+import os
 from pathlib import Path
 import re
+import signal
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from device_common import OPERATIONS, SAFE
 from device_state import SETTINGS
@@ -216,6 +218,43 @@ class DeviceTests(unittest.TestCase):
         args = parse_args(["--runtime", str(self.root / "other")])
         with self.assertRaisesRegex(ValueError, "Simulator and runtime must match"):
             Suite(args, self.sim)
+
+    def test_shutdown_skips_a_bridge_before_any_action(self):
+        self.start()
+        suite = Suite(parse_args(["--runtime", str(self.root), "--interactive"]))
+        with ExitStack() as stack, redirect_stdout(self.output), patch("subprocess.run") as ps, \
+                patch("builtins.input") as prompt, patch("os.kill") as kill, patch.object(suite, "call") as rpc:
+            suite.connect(stack)
+            stack.enter_context(patch.object(suite.engine, "pid", return_value=os.getpid() + 1))
+            control = stack.enter_context(patch.object(suite.engine, "control"))
+            ps.return_value.stdout = "/usr/bin/python3\n"
+            for path in ("guest", "locked", "sigterm", "parent"):
+                suite.args.shutdown = path
+                with self.subTest(path=path), self.assertRaisesRegex(Unavailable, "VMM"):
+                    suite.shutdown(path)
+            ps.side_effect = OSError("ps unavailable")
+            suite.args.shutdown = "sigterm"
+            with self.assertRaises(Unavailable):
+                suite.shutdown("sigterm")
+            prompt.assert_not_called()
+            rpc.assert_not_called()
+            kill.assert_not_called()
+            self.assertFalse(control.mock_calls)
+            self.assertEqual(self.output.getvalue(), "")
+
+    def test_direct_engine_sigterm_and_exit_check(self):
+        self.start()
+        suite = Suite(parse_args(["--runtime", str(self.root), "--shutdown", "sigterm"]))
+        pid = os.getpid() + 1
+        with ExitStack() as stack, patch("subprocess.run") as ps, \
+                patch("os.kill", side_effect=[None, ProcessLookupError]) as kill:
+            suite.connect(stack)
+            stack.enter_context(patch.object(suite.engine, "pid", return_value=pid))
+            control = stack.enter_context(patch.object(suite.engine, "control"))
+            control.recv.return_value = b""
+            ps.return_value.stdout = "/some folder/avo-vmm-dev\n"
+            suite.shutdown("sigterm")
+            self.assertEqual(kill.call_args_list, [call(pid, signal.SIGTERM), call(pid, 0)])
 
     def test_filtered_subscription_sees_first_publication_at_launch(self):
         self.start(faults={"idle"})

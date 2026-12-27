@@ -93,6 +93,43 @@ class AcceptanceTests(unittest.TestCase):
         self.assertNotEqual((self.output / "picture.png").read_bytes(),
                             (self.output / "tap.png").read_bytes())
 
+    def test_usage_measures_the_private_simulator(self):
+        args = parse_args(["--simulate", "usage"])
+        run = Run(args, self.sim)
+        run.check_engine()
+        self.addCleanup(run.engine.close)
+        run.check_usage()
+        self.assertEqual(run.metrics["pid"], os.getpid())
+        self.assertGreater(run.metrics["rss_kib"], 0)
+        self.assertGreaterEqual(run.metrics["cpu_percent"], 0)
+
+    def test_usage_checks_the_peer_or_explicit_pid_before_sampling(self):
+        run = Run(parse_args(["--runtime", str(self.runtime), "usage"]))
+        run.check_engine()
+        self.addCleanup(run.engine.close)
+        peer = os.getpid() + 1
+        with patch.object(run.engine, "pid", return_value=peer) as lookup, \
+                patch("subprocess.run") as ps, patch("subprocess.check_output") as sample:
+            sample.return_value = "2.5 512\n"
+            ps.return_value.stdout = "/usr/bin/python3\n"
+            for explicit in (None, peer):
+                run.args.pid = explicit
+                with self.subTest(pid=explicit), self.assertRaisesRegex(Unavailable, "--pid"):
+                    run.check_usage()
+            sample.assert_not_called()
+            self.assertEqual(run.metrics, {})
+
+            for explicit, name in ((None, "avo-vmm-dev"), (peer + 1, "avo-vmm")):
+                run.args.pid = explicit
+                lookup.reset_mock()
+                ps.return_value.stdout = f"/some folder/{name}\n"
+                run.check_usage()
+                pid = explicit or peer
+                self.assertEqual(lookup.called, explicit is None)
+                self.assertEqual(ps.call_args.args[0], ["ps", "-p", str(pid), "-o", "comm="])
+                self.assertEqual(sample.call_args.args[0][2], str(pid))
+                self.assertEqual(run.metrics, dict(pid=pid, cpu_percent=2.5, rss_kib=512))
+
     def test_all_and_measurements(self):
         self.need_ring()
         # In this process, so that the launch timings come from stepped frames. On a live
@@ -108,8 +145,9 @@ class AcceptanceTests(unittest.TestCase):
         report = json.loads((self.output / "report.json").read_text())
         cases = report["checks"]
         self.assertEqual(set(cases), set(CHECKS) | {"cleanup"})
-        self.assertEqual({name for name, row in cases.items()
-                          if name != "usage" and row["status"] == "skip"}, {"install", "export"})
+        # An external --runtime has to identify a real VMM. This one is our own process.
+        self.assertEqual({name for name, row in cases.items() if row["status"] == "skip"},
+                         {"install", "export", "usage"})
         self.assertIsNone(self.sim.paused)
         self.assertFalse(self.sim.locked)
         self.assertEqual(self.sim.screens, {})
@@ -120,10 +158,7 @@ class AcceptanceTests(unittest.TestCase):
         self.assertEqual(self.sim.commands[index+1:index+6],
                          ["touch 3", "key 42 1", "key 30 1", "key 30 0", "key 42 0"])
         metrics = report["measurements"]
-        if cases["usage"]["status"] == "pass":
-            self.assertEqual(metrics["pid"], os.getpid())
-            self.assertGreater(metrics["rss_kib"], 0)
-            self.assertGreaterEqual(metrics["cpu_percent"], 0)
+        self.assertTrue(metrics.keys().isdisjoint({"pid", "rss_kib", "cpu_percent"}))
         for key in ("first_list_ms", "cold_draw_ms", "warm_draw_ms", "fps"):
             self.assertGreater(metrics[key], 0)
         for prefix in ("cold_", "warm_"):

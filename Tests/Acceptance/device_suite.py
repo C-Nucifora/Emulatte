@@ -12,7 +12,6 @@ from pathlib import Path
 import secrets
 import signal
 import struct
-import subprocess
 import tempfile
 import time
 import uuid
@@ -693,8 +692,7 @@ class Suite(StateChecks, AccessibilityChecks):
         need(path == self.args.shutdown, f"selected {self.args.shutdown}")
         engine = need(self.engine, "no control connection")
         if not self.sim:
-            pid = engine.pid()
-            require(pid > 1 and pid != os.getpid(), f"Invalid peer PID {pid}")
+            pid = engine.vmm_pid(timeout=self.args.timeout)
         if path == "locked":
             if self.sim:
                 self.sim.locked = True
@@ -706,10 +704,6 @@ class Suite(StateChecks, AccessibilityChecks):
         elif self.sim:
             self.sim.shutdown = path
         elif path == "sigterm":
-            process = subprocess.run(["ps", "-p", str(pid), "-o", "comm="], capture_output=True,
-                                     text=True, timeout=self.args.timeout, check=True)
-            need(Path(process.stdout.strip()).name in ("avo-vmm", "avo-vmm-dev"),
-                 "control peer is not a known VMM executable")
             os.kill(pid, signal.SIGTERM)
         else:
             print("Exit the engine's parent process now.", flush=True)

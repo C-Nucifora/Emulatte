@@ -358,11 +358,14 @@ class Run:
 
     def check_usage(self):
         try:
-            pid = self.args.pid or self.engine.pid()
+            if self.args.simulate and self.args.pid is None:
+                pid = os.getpid()
+            else:
+                pid = self.engine.vmm_pid(self.args.pid)
             sample = subprocess.check_output(["ps", "-p", str(pid), "-o", "%cpu=", "-o", "rss="],
                                              env=dict(os.environ, LC_ALL="C"), text=True)
-        except (OSError, subprocess.CalledProcessError) as error:
-            raise Unavailable(f"Cannot sample engine with ps ({error}), try --pid") from error
+        except (OSError, subprocess.CalledProcessError, Unavailable) as error:
+            raise Unavailable(f"Cannot sample engine ({error}), specify the engine PID with --pid") from error
         cpu, rss = sample.split()
         self.metrics.update(pid=pid, cpu_percent=float(cpu), rss_kib=int(rss))
         return f"PID {pid}, {cpu}% CPU, {rss} KiB RSS"

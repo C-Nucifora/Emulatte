@@ -69,6 +69,14 @@ python3 -B Tests/Acceptance/engine_starter.py --window 3 -- \
 - Ctrl-C or `SIGTERM` closes the channel. The engine then shuts Android down,
   and the starter exits with the engine's status.
 
+The system can report the starter as the process at the other end of a
+connection. On macOS the reported process can change after the engine
+replies. On Linux the starter remains the peer. The device suite skips
+live shutdown checks when it cannot identify the engine. For CPU and
+memory measurements you can pass the engine's PID to
+`emulatte_acceptance.py --pid`. Check that it belongs to the intended
+instance. The runner checks the executable name only.
+
 Three checks of the window route need a running guest that lists `window-port`:
 
 1. Send `CONNECT 5701` on `window-3-vsock.sock` and then `install`. The guest
@@ -464,8 +472,9 @@ locale property and checks the result. A denied restoration fails the row.
   leftover installs and files after a disconnect.
 - `--shutdown guest` requests Android shutdown last. `--shutdown locked` also
   needs `--interactive` and asks you to lock first. `--shutdown sigterm` signals
-  the control peer after checking its executable. With `--shutdown parent`,
-  exit the engine's parent when prompted. Each path needs its own boot.
+  the control peer. With `--shutdown parent`, exit the engine's parent
+  when prompted. Each path needs its own boot. All four require the
+  control peer to be named `avo-vmm` or `avo-vmm-dev` on a live run.
   The runner checks socket closure and process exit. It cannot observe exit
   status or prove that the engine reached Android before it exited.
 - `--timeout` defaults to 10 seconds per socket, event, observation or adb
@@ -727,7 +736,7 @@ A failure skips dependent checks and leaves independent ones running.
 | `tap` | The engine accepted a press and release and a subsequent picture differed. Animation alone can cause a change. Choose a still screen. |
 | `type` | The same focused field contains exactly the requested text after the raw US key events. The runner skips typing without `--allow-accessibility`, a matching editor and an empty, non-password field. |
 | `fps` | The runner counted the selected port's frame events over `--seconds`. A static display can produce zero. |
-| `usage` | `ps` reported CPU percent and resident KiB for the engine socket peer. Supply `--pid` if peer lookup fails. |
+| `usage` | `ps` reported CPU percent and resident KiB for `avo-vmm` or `avo-vmm-dev`. Supply the engine's `--pid` if peer lookup fails. With `--simulate` the runner measures its own process. |
 | `resize` | The guest reported the new mode and a new layout event, validated ring header and fresh frame agreed with it. |
 | `replug` | The port disappeared and returned at the original size. The engine sent `frames-off` if it had published a layout. For an idle display, removal waits out `--timeout` to catch delayed layouts. |
 | `warm` | The same activity launched again on the reattached display. A fresh frame at the original size met the same rule as the cold launch. |
