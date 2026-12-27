@@ -353,12 +353,18 @@ class SwiftSourceTests(unittest.TestCase):
         def calls(name):
             return re.findall(r'\bstart\(mayAsk: (.+?)\)$', self.files[name], re.M)
 
-        self.assertIn("func start(mayAsk: Bool = false)", self.files["RuntimeManager"])
-        self.assertIn("ask: mayAsk ? ask : nil", self.files["RuntimeManager"])
+        manager = self.files["RuntimeManager"]
+        signature = "func start(mayAsk: Bool = false)"
+        self.assertIn(signature, manager)
+        start = manager.split(signature, 1)[1].split("\n  }", 1)[0]
+        # Follow the origin question, independently of the local callback's name.
+        question = re.search(r'let (\w+): @MainActor \(InstanceOrigin\.Refused\)', start)
+        self.assertIsNotNone(question)
+        self.assertIn(f"ask: mayAsk ? {question[1]} : nil", start)
         # Starting, choosing and switching all stop at the refusal and go on with the answer.
         self.assertIn("try tools.checkOrigin(of: selected.id, snapshot.state)", self.files["RuntimeConfiguration"])
-        self.assertEqual(self.files["RuntimeManager"].count("InstanceOrigin.settle"), 3)
-        self.assertEqual(self.files["RuntimeManager"].count("if let answered { try requested.adopt(answered) }"), 3)
+        self.assertEqual(manager.count("InstanceOrigin.settle"), 3)
+        self.assertEqual(manager.count("if let answered { try requested.adopt(answered) }"), 3)
         self.assertEqual({name: calls(name) for name in self.files if calls(name)},
                          {"LibraryModel": ["true"], "RuntimeView": ["true"], "BackgroundActivity": ["event == .openApp"]})
         # A bare reference would drop the argument.
