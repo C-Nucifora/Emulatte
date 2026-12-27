@@ -49,6 +49,12 @@ final class A11yBudgetTest {
         displaced(192L << 20, Long.MAX_VALUE, true);
         afterEdit(false);
         afterEdit(true);
+        afterPublish(true, false);
+        afterPublish(false, false);
+        afterPublish(false, true);
+        afterPublish(true, true);
+        displacedAfterEdit(false);
+        displacedAfterEdit(true);
         afterGrowth(false);
         afterGrowth(true);
         protectedClick();
@@ -466,6 +472,81 @@ final class A11yBudgetTest {
             check(next.enter(0, cache, () -> true, CACHED, demand));
         }
         check(budget.available() == 2 * A11yBudget.READ);
+    }
+
+    /** Only a changed reply still holds memory after publishing its targets. */
+    private static void afterPublish(boolean closeFirst, boolean changed) throws Exception {
+        A11yBudget budget = new A11yBudget(192L << 20);
+        A11yBudget.Cache cache = budget.new Cache();
+        A11ySchedule edit = new A11ySchedule(0);
+        A11ySchedule click = new A11ySchedule(0);
+        try (A11yBudget.Read large = budget.new Read();
+                A11yBudget.Read press = budget.new Read()) {
+            try (A11yBudget.Read first = budget.new Read();
+                    A11yBudget.Read typing = budget.new Read()) {
+                try (A11yBudget.Read small = budget.new Read()) {
+                    try (A11yBudget.Read busy = budget.new Read()) {
+                        check(busy.enter(0, cache, () -> true, CACHED, 70L << 20));
+                        check(!first.enter(0, cache, () -> true, CACHED, 30L << 20));
+                        check(!large.enter(0, cache, () -> true, CACHED, 55L << 20));
+                        check(small.enter(0));
+                    }
+                    check(edit.committed(() -> true));
+                    check(typing.enter(0, cache, () -> true, CACHED, 0, edit));
+                    check(first.enter(0, cache, () -> true, CACHED, 30L << 20));
+                    check(small.retain(1_024, 0));
+                    small.sending(changed);
+                    check(small.publish() == 1_024);
+                    if (!closeFirst) {
+                        check(!large.enter(0, cache, () -> true, CACHED, 55L << 20));
+                    }
+                }
+                if (closeFirst) {
+                    check(!large.enter(0, cache, () -> true, CACHED, 55L << 20));
+                }
+            }
+            click.clicked(1);
+            boolean admitted = press.enter(0, cache, () -> true, click::takeClick, 50L << 20, click);
+            check(admitted == (closeFirst || !changed));
+        }
+        budget.forget(1_024);
+        check(budget.available() == 96L << 20);
+    }
+
+    /** Yielding to a compatible edit must not give a later click a second idle interval. */
+    private static void displacedAfterEdit(boolean yieldToEdit) throws Exception {
+        A11yBudget budget = new A11yBudget(192L << 20);
+        A11yBudget.Cache cache = budget.new Cache();
+        A11ySchedule edit = new A11ySchedule(0);
+        A11ySchedule one = new A11ySchedule(0);
+        A11ySchedule two = new A11ySchedule(0);
+        try (A11yBudget.Read large = budget.new Read();
+                A11yBudget.Read press = budget.new Read();
+                A11yBudget.Read second = budget.new Read()) {
+            try (A11yBudget.Read first = budget.new Read();
+                    A11yBudget.Read typing = budget.new Read()) {
+                try (A11yBudget.Read busy = budget.new Read()) {
+                    check(busy.enter(0, cache, () -> true, CACHED, 70L << 20));
+                    check(!first.enter(0, cache, () -> true, CACHED, 30L << 20));
+                    check(!large.enter(0, cache, () -> true, CACHED, 55L << 20));
+                }
+                check(edit.committed(() -> true));
+                check(typing.enter(0, cache, () -> true, CACHED, 0, edit));
+                check(first.enter(0, cache, () -> true, CACHED, 30L << 20));
+                if (yieldToEdit) {
+                    check(!large.enter(0, cache, () -> true, CACHED, 55L << 20));
+                }
+            }
+            one.clicked(1);
+            check(press.enter(0, cache, () -> true, one::takeClick, 50L << 20, one));
+            check(budget.available() == 46L << 20);
+            two.clicked(2);
+            check(!large.enter(0, cache, () -> true, CACHED, 55L << 20));
+            check(!second.enter(0, cache, () -> true, two::takeClick, 0, two));
+            check(!large.enter(0, cache, () -> true, CACHED, 55L << 20));
+            check(second.enter(0, cache, () -> true, two::takeClick, 0, two));
+        }
+        check(budget.available() == 96L << 20);
     }
 
     /** Publishing another screen can make a once-compatible pair too large. */

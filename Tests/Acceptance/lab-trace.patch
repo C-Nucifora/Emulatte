@@ -28,15 +28,15 @@ diff --git a/Android/GuestService/src/org/local/emulatte/guest/A11yReader.java b
 +        boolean labClick;
 +        int labDrain, labDisplaced;
          private long mReserved;
-@@ -388,2 +392,3 @@
+@@ -392,2 +396,3 @@
                              first.mProtected = true;
 +                            first.mLabDisplaced = true; // mDisplacedAt expires before protection does.
                              first.mDisplacedAt = System.nanoTime();
-@@ -392,2 +397,3 @@
+@@ -396,2 +401,3 @@
                          mAdmittedAction = mAction != null;
 +                        labClick = mAdmittedAction && mWaitingSchedule.labClick(true);
                          leaveQueue();
-@@ -397,2 +403,10 @@
+@@ -401,2 +407,10 @@
                          mFullReservation = need == mLimit - mKept;
 +                        // Count only clicks that lose room across this reservation.
 +                        boolean protectedRead = mProtected && !mAdmittedAction;
@@ -47,7 +47,7 @@ diff --git a/Android/GuestService/src/org/local/emulatte/guest/A11yReader.java b
 +                            }
 +                        }
                          mUsed += need;
-@@ -404,2 +418,13 @@
+@@ -408,2 +422,13 @@
                              mEpoch = cache.mEpoch;
 +                        }
 +                        if (protectedRead) {

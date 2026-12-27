@@ -1148,7 +1148,8 @@ A click or custom action that succeeds while its window waits makes the queued
 read clear the cache on admission. That read can go first if it fits. The
 window whose turn it took gets the next turn it can use. If the click leaves
 too little room for that window, other reads give it one idle interval (one
-second) to finish. Notifications do not restart the wait. If the click stalls,
+second) to finish. Notifications do not restart the wait, and yielding to
+an earlier edit does not lengthen it. If the click stalls,
 smaller reads can use the remaining space. A replacement watch refreshes
 without inheriting priority. The later settled read still runs.
 
@@ -1167,7 +1168,8 @@ started gets priority automatically. Another window that could have started
 can yield once without gaining priority if its reservation and the action
 still fit together and no other newer read is using the space. The guest
 checks the space again when the window yields, since other windows may
-have saved new controls in the meantime. A second wait protects its turn.
+have saved new controls in the meantime. An unchanged read stops competing
+as soon as it releases its temporary memory. A second wait protects its turn.
 A read that needs the entire budget keeps its place from the first wait.
 
 A click during an admitted clear, walk or write requests a new read.

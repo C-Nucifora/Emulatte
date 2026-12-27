@@ -211,7 +211,9 @@ final class A11yBudget {
             }
             boolean compatible = false;
             for (Read active : mActive) {
-                if (active.mPlace <= mPlace) {
+                // An unchanged reply can release its last temporary byte before close().
+                long borrowed = active.mReserved - active.mGrowth;
+                if (active.mPlace <= mPlace || borrowed == 0) {
                     continue;
                 }
                 if (active.mPlace != mPassedBy) {
@@ -219,7 +221,6 @@ final class A11yBudget {
                 }
                 // Either reservation or the retained targets can change after promotion.
                 // Growth is already in mKept, so count only the rest of this reservation.
-                long borrowed = active.mReserved - active.mGrowth;
                 compatible = need() <= mLimit - mKept - borrowed;
             }
             return compatible;
@@ -385,6 +386,9 @@ final class A11yBudget {
                                     waiting.mPassedBy = mPlace;
                                 }
                             }
+                            // A prior yield to a compatible edit must not extend the click's
+                            // grace period. The first check after that interval can yield.
+                            first.mDrainChecks = first.mHandoffs;
                             first.mProtected = true;
                             first.mDisplacedAt = System.nanoTime();
                         }
