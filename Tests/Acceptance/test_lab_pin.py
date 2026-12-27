@@ -36,6 +36,10 @@ wm() { echo "$*" >> events; }
 """
 
 
+def formatted(error):
+    return "".join(traceback.format_exception(type(error), error, error.__traceback__))
+
+
 class PinTest(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -116,7 +120,7 @@ class PinTest(unittest.TestCase):
                 self.assertIsNone(failure.__context__)
                 self.assertIn("PIN shell input failed", str(caught.exception))
                 self.assertIn("Discard this instance", str(caught.exception))
-                self.assertNotIn("input bytes", "".join(traceback.format_exception(caught.exception)))
+                self.assertNotIn("input bytes", formatted(caught.exception))
                 proc.wait.assert_called_once_with(timeout=self.args.timeout)
 
     def assert_warned(self, problem):
@@ -131,7 +135,7 @@ class PinTest(unittest.TestCase):
                          "Discard this instance.")
         pin = self.pin.read_text().strip()
         self.assertTrue(pin.isdigit())
-        self.assertNotIn(pin, "".join(traceback.format_exception(caught.exception)))
+        self.assertNotIn(pin, formatted(caught.exception))
 
     def during_setup(self, result):
         """Replace the wait for ready once the held setup has set the PIN."""
