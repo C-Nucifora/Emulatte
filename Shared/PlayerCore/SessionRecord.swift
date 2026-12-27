@@ -176,8 +176,68 @@ public final class DisplayLease: Sendable {
         throw PlayerError("Could not reserve a display. \(String(cString: strerror(code)))")
       }
     }
-    throw PlayerError(
-      "All 15 secondary displays are in use. Close an Android window and try again.")
+    throw Self.noneFree
+  }
+
+  static let noneFree = PlayerError(
+    "All 15 secondary displays are in use. Close an Android window and try again.")
+
+  /// How long a new window waits for one that has just closed. Its lock is free as
+  /// soon as the engine has let go, but Android can list the display for a moment
+  /// longer. The 5 s is a guess, and the same as in `UnheldPanels`.
+  static let turnover = Duration.seconds(5)
+
+  /// Takes a free display. If all are taken but one of them has no window, that one
+  /// is on its way out, so this asks for `ports` again.
+  public static func take(
+    session: UUID, support: URL = PlayerPaths.support, patience: Duration = turnover,
+    isolation: isolated (any Actor)? = #isolation, ports: () async throws -> Set<Int>
+  ) async throws -> DisplayLease {
+    let deadline = SuspendingClock.now + patience
+    while true {
+      let occupied = try await ports()
+      try Task.checkCancellation()
+      do {
+        return try DisplayLease(session: session, occupiedPorts: occupied, support: support)
+      } catch let error as PlayerError where error.message == noneFree.message {
+        guard .now < deadline, (1..<16).contains(where: { !isHeld($0, support: support) })
+        else { throw error }
+      }
+      try await Task.sleep(for: .milliseconds(150))
+    }
+  }
+
+  private static func isHeld(_ index: Int, support: URL) -> Bool {
+    let fd = LockFile.open(PlayerData.displayLock(index, in: support).path, O_RDONLY | O_NOFOLLOW)
+    guard fd >= 0 else { return false }
+    defer { close(fd) }
+    return LockFile.isLocked(fd)
+  }
+
+  /// For the manager, to switch off a display that nobody has. Nil if somebody does,
+  /// and also if the lock is free but still names a launcher that runs. That one had
+  /// no answer to its last command, and the manager follows it up when it exits.
+  /// Leaves the name alone, which `abandoned` may still need.
+  public static func claim(
+    _ index: Int, session: UUID, support: URL = PlayerPaths.support
+  ) -> DisplayLease? {
+    let path = PlayerData.displayLock(index, in: support).path
+    let fd = LockFile.open(path, O_CREAT | O_RDWR | O_NOFOLLOW, 0o600)
+    guard fd >= 0 else { return nil }
+    guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+      close(fd)
+      return nil
+    }
+    let lease = DisplayLease(index: index, descriptor: fd)
+    var bytes = [UInt8](repeating: 0, count: 64)
+    let count = bytes.withUnsafeMutableBytes { pread(fd, $0.baseAddress, $0.count, 0) }
+    let name = String(decoding: bytes.prefix(max(count, 0)), as: UTF8.self).split(separator: ":")
+    if name.count == 2, name[0] == session.uuidString, let pid = pid_t(name[1]), pid > 0,
+      kill(pid, 0) == 0
+    {
+      return nil
+    }
+    return lease
   }
 
   private init(index: Int, descriptor: Int32) {
