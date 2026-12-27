@@ -168,6 +168,9 @@ The [format](../../Tools/Release/image-package.md) uses xz with LZMA2.
 The maker uses preset 6, an 8 MiB dictionary and CRC64. Compression has no
 memory limit parameter. Before decoding, the reader checks each block's
 dictionary. The largest size below the 128 MiB decoder budget is 96 MiB.
-The next size alone fills the budget. I/O uses 64 KiB buffers so memory use
-does not grow with image size. The reader checks stream end, input consumption,
-output length and the final file hashes.
+The next size alone fills the budget. Verification and decoding read up to
+64 KiB at a time. Each read drains its own autorelease pool so Foundation
+can release the buffer before the next read. Keeping those buffers until the
+worker returned once cost [over 16 GiB during an update](../../Docs/FirstRun.md#install-and-update-from-signed-packages).
+The reader checks stream end, input consumption, output length and the
+final file hashes.

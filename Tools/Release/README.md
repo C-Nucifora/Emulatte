@@ -299,7 +299,7 @@ An ad hoc test bundle passed verification with a signed Android public key, imag
 
 On 26 December 2026 a test run [started Android through the packaged app's windows](../../Docs/FirstRun.md#results-from-26-december-2026). It selected the developer engine, renderer and development image folder in file panels and created a 64 GiB instance.
 
-On 27 December the [Mac library started the bundled release engine](../../Docs/FirstRun.md#verified-starts-on-27-december-2026) with the GPU renderer. A test entry point supplied a local image folder on the first start and just the saved instance on the second. Both boots passed verification. The download and the first run through the release app's own setup screens remain untested.
+On 27 December the [Mac library started the bundled release engine](../../Docs/FirstRun.md#verified-starts-on-27-december-2026) with the GPU renderer. A test entry point supplied a local image folder on the first start and just the saved instance on the second. Both boots passed verification. A [second test](../../Docs/FirstRun.md#install-and-update-from-signed-packages) installed two signed local packages, went back before booting the update, applied it again and restarted. The HTTPS download and the first run through the release app's own setup screens remain untested.
 
 Waiting for the certificate.
 

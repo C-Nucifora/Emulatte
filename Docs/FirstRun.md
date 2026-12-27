@@ -332,7 +332,36 @@ We checked every 100 ms for the library to report the app list. Each time below 
 
 Both runs returned 11 apps on the first query and again on a second query. The boot configuration reported green verified boot, a locked device and enforcing SELinux. The second run reused all 12 disk files and kept all seven rollback indexes. Android powered off both times. The engine exited with status 0 and the Mac app removed the session files.
 
-The test ended at the app list. We still need to download Android through the unmodified release app, complete setup and open an app from a launcher it creates.
+### Install and update from signed packages
+
+On the same Mac, a second test used two local packages signed with test keys.
+The test program called the app's setup and update code in a private home
+folder. It used the same engine, renderer and VM settings as above.
+
+| Action | Time from starting Android to the app list |
+| --- | ---: |
+| Install build `17174557.1` in a new instance | 16.7 seconds |
+| Stage `17174557.2`, then go back before booting it | 5.0 seconds |
+| Apply the update again and boot `17174557.2` | 5.4 seconds |
+| Restart without supplying the original image folder | 4.1 seconds |
+
+These times exclude installation. The first package took 37.5 seconds to
+install from disk. The update used 363,083,712 bytes of changed chunks and
+took 27.3 seconds to stage. Going back restored the original 12 disk files.
+The next attempt reused the package already on the Mac. After Android
+reported the expected build fingerprint, the app confirmed the update and
+removed the old disks. All seven rollback indexes advanced from 1796428801
+to 1796428802. The restart reused the updated disks and offered no duplicate
+update. All four boots passed verification, listed 11 apps twice and shut
+down cleanly.
+
+We sampled the Mac manager's physical footprint about every 200 ms while
+it staged the same update on two fresh instances. The highest sample fell
+from 16.9 GiB to 22 MiB after we released temporary buffers on each read.
+Each build ran once. The VM was off during installation.
+
+We still need to download Android over HTTPS through the unmodified release
+app, complete setup and open an app from a launcher it creates.
 
 ## Record each run
 
