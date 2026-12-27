@@ -34,11 +34,26 @@ public final class EngineEvents: AsyncSequence, Sendable {
   public convenience init(
     route: EngineRoute, frames: FrameSubscription = .all
   ) throws(EngineError) {
-    try self.init(try route.open(.control), frames: frames)
+    // Checked before there is a connection that somebody would have to close.
+    let command = try frames.encoded()
+    self.init(try route.open(.control), command: command)
   }
 
-  public init(_ connection: EngineConnection, frames: FrameSubscription = .all) throws(EngineError) {
-    let command = try frames.encoded()
+  /// Takes over the connection, and closes it if this throws.
+  public convenience init(
+    _ connection: EngineConnection, frames: FrameSubscription = .all
+  ) throws(EngineError) {
+    let command: String
+    do throws(EngineError) {
+      command = try frames.encoded()
+    } catch {
+      connection.close()
+      throw error
+    }
+    self.init(connection, command: command)
+  }
+
+  private init(_ connection: EngineConnection, command: String) {
     let mailbox = EventMailbox(command: command)
     self.mailbox = mailbox
     socket = LineSocket(
