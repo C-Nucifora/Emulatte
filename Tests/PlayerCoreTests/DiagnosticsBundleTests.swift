@@ -139,6 +139,23 @@ struct DiagnosticsBundleTests {
     }
   }
 
+  @Test func aReportThatIsTooLongOrTooDeepIsRefused() async throws {
+    try await withTemporaryFolder { root in
+      let limit = DiagnosticsBundle.EngineReport.maximumBytes
+      func read(_ text: String, paddedTo size: Int) throws -> DiagnosticsBundle.EngineReport {
+        let file = root.appending(path: "report.json")
+        var data = Data(text.utf8)
+        data.append(Data(repeating: 0x20, count: max(0, size - data.count)))
+        try data.write(to: file)
+        return try .init(reading: FileHandle(forReadingFrom: file))
+      }
+      #expect(try read(#"{"stats":"a"}"#, paddedTo: limit).stats == "a")
+      #expect(throws: (any Error).self) { try read(#"{"stats":"a"}"#, paddedTo: limit + 1) }
+      let deep = String(repeating: "[", count: 65) + String(repeating: "]", count: 65)
+      #expect(throws: (any Error).self) { try read(#"{"other":"# + deep + "}", paddedTo: 0) }
+    }
+  }
+
   @Test func aReportFromTheAppStandsInForTheEngine() async throws {
     try await withTemporaryFolder { root in
       var report = DiagnosticsBundle.EngineReport()
@@ -150,8 +167,9 @@ struct DiagnosticsBundleTests {
       bundle.support = root
       bundle.includeApps = true
       // As it arrives from the other process.
-      bundle.report = try JSONDecoder().decode(
-        DiagnosticsBundle.EngineReport.self, from: JSONEncoder().encode(report))
+      let sent = root.appending(path: "sent.json")
+      try JSONEncoder().encode(report).write(to: sent)
+      bundle.report = try .init(reading: FileHandle(forReadingFrom: sent))
       let folder = root.appending(path: "report")
       try await bundle.collect(in: folder)
       #expect(try contents(folder, "session.json").contains("640x480"))
