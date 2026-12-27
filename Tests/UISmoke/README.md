@@ -163,13 +163,10 @@ sends Command-Delete.
   sets each panel's starting directory to a fresh test folder and checks
   the URL AppKit returns. The driver checks the location menu and the
   contents of the one-file folder. It searches the focused panel for
-  the file, since another column can have keyboard focus. If AppKit puts
-  the whole column outside the panel, the driver presses Command-2 once
-  for list view and locates the file again. It moves the pointer to the
-  label and asks AppKit which window would receive a click. If a separate
-  process hosts the panel, its window number and bounds must match the
-  open panel. The driver clicks once and checks the URL AppKit reports
-  before pressing **Send**.
+  the file, since another column can have keyboard focus. In column view
+  the driver presses Command-2 once and waits to find the file in list view.
+  It selects the matching row through Accessibility and checks the exact
+  URL AppKit reports before pressing **Send**.
   The simulator returns its own names and checksums.
   Only the picture carries its original date.
   The driver saves a note from Android, cancels a partial transfer and

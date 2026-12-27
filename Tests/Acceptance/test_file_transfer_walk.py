@@ -23,7 +23,7 @@ import sim
 
 
 class UploadSelectionTests(unittest.TestCase):
-    def test_switch_views_once_and_wait_for_the_label(self):
+    def test_switch_views_once_and_select_only_the_confirmed_row(self):
         def wait(description, read):
             self.assertIsNone(read())
             self.assertIsNone(read())
@@ -38,36 +38,34 @@ class UploadSelectionTests(unittest.TestCase):
 
         with patch.object(walk.subprocess, "run") as driver:
             driver.return_value.stdout = "release-ack 19 command\n"
-            states = iter([None, "offscreen column", "112 97"])
-            self.assertEqual(walk.show_list("driver", current, wait), "112 97")
-            driver.assert_called_once_with(["driver", "hid", "events"],
-                                           input="press 19 command\nrelease-ack 19 command\n",
-                                           text=True, check=True, stdout=walk.subprocess.PIPE)
+            selected = []
+            for end in ("ready", "row"):
+                states = iter([None, "columns", end])
+                walk.select_upload("driver", "columns", current, lambda: selected.append(end), wait)
+                driver.assert_called_once_with(["driver", "hid", "events"],
+                                               input="press 19 command\nrelease-ack 19 command\n",
+                                               text=True, check=True, stdout=walk.subprocess.PIPE)
+                driver.reset_mock()
+            self.assertEqual(selected, ["row"])
             driver.return_value.stdout = "release-ack 20 command\n"
             with self.assertRaisesRegex(RuntimeError, "shortcut"):
-                walk.show_list("driver", current, wait)
+                walk.select_upload("driver", "columns", current, self.fail, wait)
 
-    def test_only_click_when_the_label_and_pointer_still_match(self):
-        def wait(description, ready):
-            if not ready():
-                raise TimeoutError(description)
-
+    def test_an_already_open_list_needs_no_shortcut_or_second_attempt(self):
         with patch.object(walk.subprocess, "run") as driver:
-            def select(point, label, pointer):
-                driver.reset_mock()
-                walk.select_upload("driver", point, lambda: label, lambda *_: pointer, wait)
-
+            selected = []
+            walk.select_upload("driver", "ready", self.fail, self.fail, self.fail)
             with self.assertRaises(RuntimeError):
-                select("10 12\ndown 4 6", "10 12", "10 12")
+                walk.select_upload("driver", "unknown", self.fail, self.fail, self.fail)
+
+            def rejected():
+                selected.append("row")
+                raise walk.obs.Unavailable()
+
+            with self.assertRaises(walk.obs.Unavailable):
+                walk.select_upload("driver", "row", self.fail, rejected, self.fail)
+            self.assertEqual(selected, ["row"])
             driver.assert_not_called()
-            for label, pointer in [("11 12", "10 12"), ("10 12", "8 12")]:
-                with self.assertRaises(TimeoutError):
-                    select("10 12", label, pointer)
-                driver.assert_called_once_with(["driver", "hid", "events"], input="move 10 12\n",
-                                               text=True, check=True)
-            select("10 12", "10 12", "10 12")
-            self.assertEqual([call.kwargs["input"] for call in driver.call_args_list],
-                             ["move 10 12\n", "down 10 12\nup 10 12\n"])
 
 
 class FileTransferTests(unittest.TestCase):

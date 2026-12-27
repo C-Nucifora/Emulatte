@@ -61,44 +61,42 @@ func button(_ root: AXUIElement, _ label: String) -> AXUIElement? {
   find(root, kAXButtonRole) { labelled($0, label) && value($0, kAXEnabledAttribute) as? Bool == true }
 }
 
-// A different column can have keyboard focus. Find the file and its
-// enclosing list in the focused panel, in a single walk.
-func fileLabel(_ item: AXUIElement, in list: AXUIElement? = nil) -> (AXUIElement, AXUIElement)? {
+// AppKit can leave keyboard focus in another column. Use the row
+// containing the exact filename in list view, without a screen click.
+struct Upload {
+  let list: AXUIElement
+  let row: AXUIElement?
+  let role: String
+}
+
+func upload(_ item: AXUIElement, in list: Upload? = nil) -> Upload? {
   let role = value(item, kAXRoleAttribute) as? String ?? ""
-  if let list, [kAXTextFieldRole, kAXStaticTextRole, kAXCellRole].contains(role),
+  var parent = list
+  if [kAXListRole, kAXOutlineRole, kAXTableRole, kAXBrowserRole].contains(role) {
+    parent = Upload(list: item, row: nil, role: role)
+  } else if let list, role == kAXRowRole {
+    parent = Upload(list: list.list, row: item, role: list.role)
+  } else if let list, [kAXTextFieldRole, kAXStaticTextRole, kAXCellRole].contains(role),
     labelled(item, path.lastPathComponent)
       || labelled(item, path.deletingPathExtension().lastPathComponent)
   {
-    return (item, list)
+    return list
   }
-  let isList = [kAXListRole, kAXOutlineRole, kAXTableRole, kAXBrowserRole].contains(role)
   for child in value(item, kAXChildrenAttribute) as? [AXUIElement] ?? [] {
-    if let match = fileLabel(child, in: isList ? item : list) { return match }
+    if let match = upload(child, in: parent) { return match }
   }
   return nil
 }
 
-func frame(_ item: AXUIElement) -> CGRect {
-  var origin = CGPoint.zero
-  var size = CGSize.zero
-  guard let position = value(item, kAXPositionAttribute),
-    let bounds = value(item, kAXSizeAttribute),
-    AXValueGetValue(position as! AXValue, .cgPoint, &origin),
-    AXValueGetValue(bounds as! AXValue, .cgSize, &size),
-    size.width > 0, size.height > 0
-  else { stop("Missing file panel bounds") }
-  return CGRect(origin: origin, size: size)
+func writable(_ item: AXUIElement, _ key: String) -> Bool {
+  var result = DarwinBoolean(false)
+  let status = AXUIElementIsAttributeSettable(item, key as CFString, &result)
+  if status == .attributeUnsupported { return false }
+  guard status == .success else { stop("Cannot check \(key), AX error \(status.rawValue)") }
+  return result.boolValue
 }
 
-func windowFrame(_ row: [String: Any]) -> CGRect? {
-  guard let box = row["kCGWindowBounds"] as? [String: CGFloat],
-    let x = box["X"], let y = box["Y"], let w = box["Width"], let h = box["Height"]
-  else { return nil }
-  return CGRect(x: x, y: y, width: w, height: h)
-}
-
-func filePoint(_ panel: AXUIElement, selection: String?) -> Never {
-  guard reading else { stop("No file selected") }
+func selectUpload(_ panel: AXUIElement, selection: String?) -> Never {
   if args.last == "selected" {
     let count = selection.flatMap { $0.hasPrefix("count ") ? $0 : nil } ?? "no match"
     stop("Waiting for selection, \(count)")
@@ -108,54 +106,36 @@ func filePoint(_ panel: AXUIElement, selection: String?) -> Never {
     (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) == [path.lastPathComponent],
     lstat(path.path, &file) == 0, file.st_mode & S_IFMT == S_IFREG
   else { stop("Expected a single test file") }
-  guard let (label, list) = fileLabel(panel) else {
+  guard let target = upload(panel) else {
     stop("Waiting for \(path.lastPathComponent) in the open panel")
   }
-  let bounds = frame(label)
-  let listFrame = frame(list)
-  let panelFrame = frame(panel)
-  let group = value(list, kAXRoleAttribute) as? String ?? "unknown"
-  if args.last == "list" && ![kAXOutlineRole, kAXTableRole].contains(group) {
-    stop("Waiting for list view, file in \(group) \(listFrame)")
-  }
-  let visible = bounds.intersection(listFrame).intersection(panelFrame)
-  guard !visible.isEmpty else {
-    let role = value(label, kAXRoleAttribute) as? String ?? "unknown"
-    // In column view AppKit can report the unscrolled position of a
-    // whole column. Never turn that position into a screen coordinate.
-    if group == kAXListRole, !listFrame.intersects(panelFrame), args.count == 5 {
-      print("offscreen column")
+  if [kAXListRole, kAXBrowserRole].contains(target.role) {
+    if reading, args.count == 5 {
+      print("columns")
       exit(0)
     }
-    stop("No visible file label. \(role) \(bounds), \(group) \(listFrame), panel \(panelFrame)")
+    stop("Waiting for list view, file in \(target.role)")
   }
-  let point = CGPoint(x: visible.midX.rounded(), y: visible.midY.rounded())
-  guard visible.contains(point) else { stop("Clipped file label \(visible)") }
-  // A window can cover this point and ignore mouse events. Ask AppKit
-  // which window would receive the click, using its bottom-left origin.
-  guard let screen = NSScreen.screens.first else { stop("Missing primary screen") }
-  let location = NSPoint(x: point.x, y: screen.frame.maxY - point.y)
-  let hit = NSWindow.windowNumber(at: location, belowWindowWithWindowNumber: 0)
-  guard let number = CGWindowID(exactly: hit), number != kCGNullWindowID,
-    let windows = CGWindowListCopyWindowInfo(.optionIncludingWindow, number) as? [[String: Any]],
-    let front = windows.first, front["kCGWindowNumber"] as? Int == hit,
-    let owner = front["kCGWindowOwnerPID"] as? pid_t,
-    let box = windowFrame(front), box.contains(point)
-  else { stop("Cannot identify window \(hit) at \(point), panel \(panelFrame)") }
-  // The open panel can belong to a view service. Match the window
-  // number reported by the live NSOpenPanel in the hosted app.
-  let record = URL(fileURLWithPath: home).appendingPathComponent("transfer-window")
-  let expected = (try? String(contentsOf: record, encoding: .utf8)).flatMap(Int.init)
-  let name = front["kCGWindowName"] as? String ?? ""
-  guard let expected, expected > 0 ? expected == hit : owner == pid,
-    name.isEmpty || name == title,
-    box == panelFrame || (name == title && owner == pid)
-  else {
-    let app = NSRunningApplication(processIdentifier: owner)?.bundleIdentifier ?? "unknown"
-    stop("Hit window \(hit) of PID \(owner) (\(app)) at \(point), bounds \(box), "
-      + "expected \(expected ?? -1) for PID \(pid), panel \(panelFrame)")
+  guard let row = target.row else { stop("Waiting for the upload row in \(target.role)") }
+  let useList = writable(target.list, kAXSelectedRowsAttribute)
+  guard useList || writable(row, kAXSelectedAttribute) else {
+    stop("No writable selection in \(target.role)")
   }
-  print(Int(point.x), Int(point.y))
+  if reading {
+    print("row")
+    exit(0)
+  }
+  guard args[1] == "select" else { stop("No file selected") }
+  let result: AXError
+  if useList {
+    result = AXUIElementSetAttributeValue(target.list, kAXSelectedRowsAttribute as CFString, [row] as CFArray)
+  } else {
+    result = AXUIElementSetAttributeValue(row, kAXSelectedAttribute as CFString, kCFBooleanTrue)
+  }
+  // Even a successful setter must be confirmed by the open panel delegate.
+  guard result == .success || result == .cannotComplete else {
+    stop("Cannot select upload row, AX error \(result.rawValue)")
+  }
   exit(0)
 }
 
@@ -218,6 +198,7 @@ if !selected {
     stop("Waiting for the test folder, selection \(count), \(prompt) enabled \(send)")
   }
 }
-if prompt == "Send" && !selected { filePoint(panel, selection: selection) }
+if prompt == "Send" && !selected { selectUpload(panel, selection: selection) }
+if selected && args[1] == "select" { exit(0) }
 guard button(panel, prompt) != nil else { stop("Waiting for \(prompt)") }
 report("ready", panel, allowing: [prompt, "Cancel"])

@@ -58,25 +58,19 @@ def check_import(rows, name, data, *, image):
     check(rows == [dict(fileImport=request, receipt=receipt)], f"Wrong import for {name}: {rows}")
 
 
-def show_list(driver, current, wait):
-    """Switch views once. Read the file's new position from the focused panel."""
-    # The panel runs in a view service. The manager's event tap can miss
-    # this shortcut. Verify the effect in the panel before any click.
-    release = "release-ack 19 command\n"  # Command-2
-    result = subprocess.run([driver, "hid", "events"], input="press 19 command\n" + release,
-                            text=True, check=True, stdout=subprocess.PIPE)
-    check(result.stdout == release, "Could not post the list view shortcut")
-    return obs.observe(wait, "Upload visible in the open panel", lambda: current("list"),
-                       lambda value: value == "ready" or re.fullmatch(r"-?\d+ -?\d+", value))
-
-
-def select_upload(driver, point, current, tool, wait):
-    """Click once, after the pointer and the visible file label agree."""
-    check(re.fullmatch(r"-?\d+ -?\d+", point), f"Invalid file position {point!r}")
-    subprocess.run([driver, "hid", "events"], input=f"move {point}\n", text=True, check=True)
-    wait("Pointer on the upload", lambda: tool("hid", "pointer") == point and current() == point)
-    subprocess.run([driver, "hid", "events"], input=f"down {point}\nup {point}\n",
-                   text=True, check=True)
+def select_upload(driver, state, current, select, wait):
+    """Change view at most once. Only an observation can be retried."""
+    if state == "columns":
+        # The panel runs in a view service. Verify the effect there.
+        release = "release-ack 19 command\n"  # Command-2
+        result = subprocess.run([driver, "hid", "events"], input="press 19 command\n" + release,
+                                text=True, check=True, stdout=subprocess.PIPE)
+        check(result.stdout == release, "Could not post the list view shortcut")
+        state = obs.observe(wait, "Upload row in the open panel", lambda: current("list"),
+                            lambda value: value in ("row", "ready"))
+    check(state in ("row", "ready"), f"Unexpected upload state {state!r}")
+    if state == "row":
+        select()
 
 
 def walk(driver, manager, tool, wait, events, guest, env, reads):
@@ -111,10 +105,8 @@ def walk(driver, manager, tool, wait, events, guest, env, reads):
             state = obs.observe(wait, f"{label} opened in {path.parent.name}", current,
                                 lambda value: not ticket.exists() and
                                 (prompt == "Send" or value == "ready" and "Android System" in titles()))
-        if state == "offscreen column":
-            state = show_list(driver, current, wait)
-        if state != "ready":
-            select_upload(driver, state, current, tool, wait)
+        if prompt == "Send":
+            select_upload(driver, state, current, lambda: panel("select", manager, prompt, path), wait)
         wait(f"{prompt} ready for {path}", lambda: current("selected") == "ready")
 
     def send(name, data, *, image):
