@@ -123,12 +123,24 @@
 
     @Test func oneAtATimeChangesADisplay() throws {
       try withDisplayLocks { locks in
+        // One who waits hears the same holder for as long as nothing moves.
+        func holder() -> String? {
+          guard case .taken(let holder) = DisplayLease.turn(support: locks.support) else {
+            return nil
+          }
+          return holder
+        }
         try withExtendedLifetime(try locks.lease()) { _ in
-          var turn = DisplayLease.turn(support: locks.support)
-          #expect(turn != nil)
-          #expect(DisplayLease.turn(support: locks.support) == nil)
-          turn = nil
-          #expect(turn == nil && DisplayLease.turn(support: locks.support) != nil)
+          var seen: [String?] = []
+          for _ in 0..<2 {
+            let turn = DisplayLease.turn(support: locks.support)
+            guard case .turn = turn else { throw PlayerError("The turn is not free.") }
+            seen += [holder(), holder()]
+            withExtendedLifetime(turn) {}
+          }
+          #expect(seen[0]?.count == 36 && seen[0] == seen[1])
+          #expect(seen[2]?.count == 36 && seen[2] == seen[3])
+          #expect(seen[0] != seen[2])
         }
       }
     }

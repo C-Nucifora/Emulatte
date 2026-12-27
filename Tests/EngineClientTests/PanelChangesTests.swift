@@ -23,6 +23,11 @@ struct PanelChangesTests {
       var listed: [Int: (size: Size, token: Int)] = [:]
       var dropped = 0
       var steps = 0
+      /// How many work at the same time, and when those who wait want to go on. Time
+      /// passes only while all of them wait, however busy the machine is.
+      var active = 1
+      var wakes: [Int: Int] = [:]
+      var lastSleeper = 0
       /// Steps that the system server needs for one event.
       var slowness = 1
       var isDeaf = false
@@ -31,6 +36,7 @@ struct PanelChangesTests {
       /// The guest service doesn't answer.
       var isSilent = false
       var turnIsTaken = false
+      var turns = 0
       var sent: [EngineCommand] = []
 
       mutating func post(_ port: Int, _ connected: Bool) {
@@ -56,6 +62,13 @@ struct PanelChangesTests {
           // One that it has already keeps its token.
           listed[port] = (size, listed[port]?.token ?? token)
         }
+      }
+      mutating func isAwake(_ sleeper: Int) -> Bool {
+        guard !stands, let wake = wakes[sleeper] else { return false }
+        if steps < wake, wakes.count == active, !wakes.values.contains(where: { $0 <= steps }) {
+          step()
+        }
+        return steps >= wake
       }
       func showsPicture(_ port: Int) -> Bool {
         tokens[port] != nil && listed[port]?.token == tokens[port]
@@ -83,17 +96,26 @@ struct PanelChangesTests {
           self.send($0)
         },
         enter: {
-          let isFree = self.state.withLock { state in
-            defer { state.turnIsTaken = true }
-            return !state.turnIsTaken
+          let holder = self.state.withLock { state -> Int? in
+            if state.turnIsTaken { return state.turns }
+            state.turnIsTaken = true
+            state.turns += 1
+            return nil
           }
-          return isFree ? Turn(self) : nil
+          return holder.map { .taken(holder: "\($0)") } ?? .turn(Turn(self))
         },
         pause: { _ in
-          while self.state.withLock({ $0.stands }), !Task.isCancelled { await Task.yield() }
+          let sleeper = self.state.withLock { state in
+            state.lastSleeper += 1
+            state.wakes[state.lastSleeper] = state.steps + 1
+            return state.lastSleeper
+          }
+          defer { self.state.withLock { _ = $0.wakes.removeValue(forKey: sleeper) } }
+          while !self.state.withLock({ $0.isAwake(sleeper) }) {
+            // Not a yield, or fifteen of them keep all processors busy.
+            try await Task.sleep(for: .microseconds(100))
+          }
           try Task.checkCancellation()
-          self.state.withLock { $0.step() }
-          await Task.yield()
         }, now: { self.state.withLock { PanelChanges.interval * $0.steps } })
     }
 
@@ -106,6 +128,20 @@ struct PanelChangesTests {
         case .displayOff(let port): state.engine[port] = nil
         default: break
         }
+      }
+    }
+    /// Does this for all panels at the same time.
+    func forAll(_ change: @escaping @Sendable (Int) async throws -> Void) async throws {
+      state.withLock { $0.active = 15 }
+      defer { state.withLock { $0.active = 1 } }
+      try await withThrowingTaskGroup(of: Void.self) { group in
+        for port in 1...15 {
+          group.addTask {
+            defer { self.state.withLock { $0.active -= 1 } }
+            try await change(port)
+          }
+        }
+        try await group.waitForAll()
       }
     }
     func settle() { state.withLock { for _ in 0..<1000 { $0.step() } } }
@@ -131,23 +167,17 @@ struct PanelChangesTests {
     #expect(android.listed.count == 8)
   }
 
-  @Test func fifteenInTurnLoseNothing() async throws {
+  /// Half a second for each display, and a full one on a busy Mac. The last in the
+  /// queue then waits for longer than anybody may keep the turn.
+  @Test(arguments: [10, 20])
+  func fifteenInTurnLoseNothing(slowness: Int) async throws {
     let android = Android()
-    // Half a second for each display. Without turns, all fifteen come during the first.
-    android.state.withLock { $0.slowness = 10 }
+    android.state.withLock { $0.slowness = slowness }
     let changes = android.changes()
-    try await withThrowingTaskGroup(of: Void.self) { group in
-      for port in 1...15 {
-        group.addTask { _ = try await changes.plug(port, size, rate: 60) }
-      }
-      try await group.waitForAll()
-    }
+    try await android.forAll { port in _ = try await changes.plug(port, size, rate: 60) }
     android.settle()
     #expect(android.pictures == Array(1...15))
-    try await withThrowingTaskGroup(of: Void.self) { group in
-      for port in 1...15 { group.addTask { try await changes.unplug(port) } }
-      try await group.waitForAll()
-    }
+    try await android.forAll { port in try await changes.unplug(port) }
     android.settle()
     #expect(android.listed.isEmpty)
     #expect(android.state.withLock { $0.dropped } == 0)
