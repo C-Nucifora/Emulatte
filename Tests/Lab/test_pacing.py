@@ -135,7 +135,7 @@ class Pacing(unittest.TestCase):
     def test_missing_display_event_cancels_engine_request(self):
         self.args.timeout = 0.5
         with patch.object(self.sim, "display_event"), redirect_stdout(self.output):
-            with self.assertRaises(TimeoutError):
+            with self.assertRaisesRegex(TimeoutError, "Waiting for Android on port 2$"):
                 pacing.run(self.args)
         self.assertEqual(list(self.sim.screens), [1])
         self.assert_cleaned()

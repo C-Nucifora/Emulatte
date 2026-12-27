@@ -6,6 +6,7 @@ import math
 import os
 from pathlib import Path
 import selectors
+import socket
 import subprocess
 import sys
 import time
@@ -239,10 +240,13 @@ def create_panel(stack, lab, args, port):
         deadline = time.monotonic() + args.timeout
         while screen is None:
             left = deadline - time.monotonic()
-            if left <= 0:
-                raise TimeoutError(f"Waiting for Android on port {port}")
-            sock.settimeout(left)
-            screen = displays(receive(stream)).get(port)
+            try:
+                if left <= 0:
+                    raise TimeoutError
+                sock.settimeout(left)
+                screen = displays(receive(stream)).get(port)
+            except (TimeoutError, socket.timeout) as error:
+                raise TimeoutError(f"Waiting for Android on port {port}") from error
         require(lab.screens().get(port) == screen, "Stale display event")
         emit(port=port, display=screen)
         return screen
