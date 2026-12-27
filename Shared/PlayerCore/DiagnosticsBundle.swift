@@ -60,7 +60,12 @@ public struct DiagnosticsBundle: Sendable {
   public var reportProblem: EngineReport.Problem?
   /// Whether Android keeps each app window to its own display. Nil if unknown.
   public var isolatesWindows: Bool?
-  private var route: EngineRoute? { passedRoute ?? runtime.map { .runtime($0.path) } }
+  /// Nil if this may only read files, and also if the running app didn't answer. It can
+  /// have refused, and then nobody else may be asked in its place.
+  private var route: EngineRoute? {
+    guard !filesOnly, reportProblem == nil else { return nil }
+    return passedRoute ?? runtime.map { .runtime($0.path) }
+  }
   private let settings: RuntimeConfiguration
   private let dataSize: Int64?
   private let setup = SetupDiagnostics.snapshot
@@ -88,7 +93,7 @@ public struct DiagnosticsBundle: Sendable {
     bundle.requestedAndroidLog = true
     bundle.androidLog = nil
     bundle.androidLogError = nil
-    guard !filesOnly, let route else { return bundle }
+    guard let route else { return bundle }
     let files = GuestFiles(route: route)
     let reply: Result<String, GuestError>? = await sample(timeout: Self.androidLogTimeout) { output in
       do {
@@ -743,7 +748,7 @@ extension DiagnosticsBundle {
 
   private func statsBody() async -> String? {
     if let report { return report.stats }
-    guard !filesOnly, let route else { return nil }
+    guard let route else { return nil }
     return await sample { output in
       guard let control = try? EngineControl(route: route)
       else { return }
@@ -754,7 +759,7 @@ extension DiagnosticsBundle {
 
   private func runtimeState() async -> Control? {
     if let report { return report.control }
-    guard !filesOnly, let route else { return nil }
+    guard let route else { return nil }
     return await sample { output in
       do {
         let events = try EngineEvents(route: route)
@@ -784,7 +789,7 @@ extension DiagnosticsBundle {
   private func appList() async -> [GuestApp]? {
     if let apps { return apps }
     if let report { return report.apps }
-    guard !filesOnly, let route else { return nil }
+    guard let route else { return nil }
     return await sample { output in
       if let list = try? await GuestClient(route: route).list() { output.yield(list.apps) }
     }
