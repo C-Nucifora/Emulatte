@@ -72,9 +72,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   /// Fields left empty, which follow this Mac and show its number as a placeholder.
   @Published var emptiedNumbers: Set<RuntimeLabels.Field> = []
   let imageSetup = ImageSourceModel.configured()
-  /// A new download or a confirmed selection covers one manual start in
-  /// this session. Saved settings alone never authorise a replacement disk.
-  private var confirmedSetup: InstanceFolder?
+  private let diskSetup = DiskSetup<InstanceFolder>()
   @Published var settings: RuntimeConfiguration {
     didSet {
       RecoveredSettings.withUserAction { settings.save(testing: imageSetup?.testHost != nil) }
@@ -83,7 +81,7 @@ final class RuntimeManager: NSObject, ObservableObject {
       {
         damagedInstance = nil
         damagedInstanceIsRemovable = false
-        confirmedSetup = nil
+        diskSetup.approvedFolder = nil
       }
       selectHostState()
       if settings.selection != oldValue.selection || settings.mode != oldValue.mode,
@@ -878,12 +876,12 @@ final class RuntimeManager: NSObject, ObservableObject {
 
   func select(_ chosen: RuntimeConfiguration, confirmedSetup: InstanceFolder?) {
     settings = chosen
-    self.confirmedSetup = confirmedSetup
+    diskSetup.approvedFolder = confirmedSetup
   }
 
   /// Keep Android Ready must leave first setup to the next manual start.
   var canPrepareInBackground: Bool {
-    settings.selection != nil && confirmedSetup == nil
+    settings.selection != nil && diskSetup.approvedFolder == nil
   }
 
   func chooseImages(_ images: URL?) {
@@ -943,11 +941,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     let cameraAuthorized = camera.authorized
     let source = imageSetup?.source
     let requested = settings
-    let manual = mayAsk && waiting.isEmpty
-    let firstSetup = manual ? confirmedSetup : nil
-    // A launcher can quit before its question reaches the screen. Only a
-    // manual start can use the confirmation from the download or selection.
-    if manual { confirmedSetup = nil }
+    let (manual, firstSetup) = diskSetup.begin(mayAsk: mayAsk, hasLauncher: !waiting.isEmpty)
     func prepare(
       _ answered: InstanceOrigin.Answered? = nil, confirmed: InstanceFolder? = nil
     ) -> Task<RuntimePlan, Error> {
@@ -975,14 +969,10 @@ final class RuntimeManager: NSObject, ObservableObject {
               return try await worker.value
             }, ask: mayAsk ? askOrigin : nil))
       } catch let question as InstanceTools.NeedsDiskConfirmation {
-        let agreed = await SwitchPreflight.confirmSetup(
+        let agreed = await diskSetup.confirm(
           requested: { current() && (manual || self.waiting.values.contains(where: \.isRunning)) },
           enqueue: { await self.ask($0) },
-          confirm: {
-            // Even Cancel replaces an earlier decision about this folder.
-            self.confirmedSetup = nil
-            return self.confirmNewInstance(storageGB: requested.storageGB)
-          })
+          show: { self.confirmNewInstance(storageGB: requested.storageGB) })
         if agreed, current() {
           // Take the instance lock again and recheck the files after the question.
           let retry = prepare(confirmed: question.folder)
@@ -1004,7 +994,7 @@ final class RuntimeManager: NSObject, ObservableObject {
       }
       switch result {
       case .success(let plan?):
-        confirmedSetup = nil
+        diskSetup.approvedFolder = nil
         launch(.success(plan), token: token)
       case .failure(let error): launch(.failure(error), token: token)
       case .success(nil):
