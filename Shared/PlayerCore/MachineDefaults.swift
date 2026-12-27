@@ -43,6 +43,14 @@ package enum NumberEntry: Equatable, Sendable {
     return .accepted
   }
 
+  /// A field can write its own text back, which is not a person setting the number. Nil then, and
+  /// nothing changes, so a choice that equals this Mac's number stays a choice.
+  package static func enter(
+    _ text: String, shown: String, mac: Int?, to value: inout Int
+  ) -> Self? {
+    text == shown ? nil : apply(text, mac: mac, to: &value)
+  }
+
   /// What the field shows. One that was emptied stays empty only while its number is still this
   /// Mac's. A number that changed somewhere else is never hidden behind the placeholder.
   package static func text(

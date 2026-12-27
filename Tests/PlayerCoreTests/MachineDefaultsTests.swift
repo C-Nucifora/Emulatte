@@ -77,6 +77,19 @@ struct MachineDefaultsTests {
     #expect(text == shown)
   }
 
+  /// A field writes its own text back at times. Nothing is assigned then, so a choice that equals
+  /// this Mac's number, as after a move from another Mac, keeps its mark.
+  @Test func aFieldWritingItsOwnTextBackChangesNothing() {
+    var value = 8
+    #expect(NumberEntry.enter("8", shown: "8", mac: 8, to: &value) == nil)
+    #expect(NumberEntry.enter("", shown: "", mac: 8, to: &value) == nil)
+    #expect(value == 8)
+    // Typed over another number, this Mac's own number is a new entry.
+    var other = 6
+    #expect(NumberEntry.enter("8", shown: "6", mac: 8, to: &other) == .accepted)
+    #expect(other == 8)
+  }
+
   @Test func aFieldThatCannotFollowIsNeverShownEmpty() {
     let text = NumberEntry.text(emptied: true, unfinished: nil, value: 60, mac: nil) { "\($0)" }
     #expect(text == "60")

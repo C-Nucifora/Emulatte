@@ -546,7 +546,12 @@ struct RuntimeView: View {
       set: { input in
         guard session.phase == .stopped else { return }
         var number = value.wrappedValue
-        let entry = NumberEntry.apply(input, mac: mac, to: &number)
+        let shown = NumberEntry.text(
+          emptied: session.emptiedNumbers.contains(field),
+          unfinished: session.invalidNumbers[field], value: number, mac: mac
+        ) { RuntimeLabels.number($0) }
+        guard let entry = NumberEntry.enter(input, shown: shown, mac: mac, to: &number)
+        else { return }
         session.invalidNumbers[field] = entry == .invalid ? input : nil
         if entry == .emptied {
           session.emptiedNumbers.insert(field)
