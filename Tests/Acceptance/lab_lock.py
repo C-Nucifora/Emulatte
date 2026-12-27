@@ -58,7 +58,7 @@ def pending_write(pair, root, size, automatic=False):
             count = min(req["size"], max(0, size - req["offset"]))
             answer(sock, size=count)
             sock.sendall(bytes(count))
-        elif op == "close":
+        elif op in ("close", "abandon"):
             del handles[req["handle"]]
             answer(sock)
         elif op == "write":
