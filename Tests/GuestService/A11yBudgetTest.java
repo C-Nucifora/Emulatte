@@ -45,8 +45,14 @@ final class A11yBudgetTest {
         pressureClick(false);
         pressureClick(true);
         for (Blocker blocker : Blocker.values()) {
-            stalledPeer(blocker);
+            stalledPeer(blocker, Arrival.FIRST);
+            if (blocker == Blocker.WRITER || blocker == Blocker.WALK) {
+                stalledPeer(blocker, Arrival.LATER);
+                stalledPeer(blocker, Arrival.LATER_WITH_DEBT);
+            }
         }
+        continuousTraffic(1);
+        continuousTraffic(4);
         cancelWait();
         retryScreen(false);
         retryScreen(true);
@@ -368,33 +374,58 @@ final class A11yBudgetTest {
     }
 
     private enum Blocker { WRITER, WALK, REVOKED, DISCONNECTED }
+    private enum Arrival { FIRST, LATER, LATER_WITH_DEBT }
 
     /** Thirteen screens and a late arrival can pass a demand the stalled peer rules out. */
-    private static void stalledPeer(Blocker blocker) throws Exception {
+    private static void stalledPeer(Blocker blocker, Arrival arrival) throws Exception {
         A11yBudget budget = new A11yBudget(192L << 20);
         long total = budget.available();
         A11yBudget.Cache cache = budget.new Cache();
         A11yBudget.Cache old = blocker == Blocker.DISCONNECTED ? budget.new Cache() : cache;
-        long demand = blocker == Blocker.WRITER ? Long.MAX_VALUE : 80L << 20;
+        boolean younger = arrival != Arrival.FIRST;
+        long demand = younger || blocker == Blocker.WRITER ? Long.MAX_VALUE : 80L << 20;
         try (A11yBudget.Read large = budget.new Read();
                 A11yBudget.Read overlap = budget.new Read();
                 A11yBudget.Read later = budget.new Read()) {
             try (A11yBudget.Read held = budget.new Read()) {
-                check(held.enter(0, old, () -> true, CACHED, 0));
-                switch (blocker) {
-                    case WRITER -> {
-                        check(held.frame(1_450_000) && held.retain(0, 0));
-                        held.cached();
-                        held.sending(true);
+                try (A11yBudget.Read original = budget.new Read()) {
+                    if (younger) {
+                        check(original.enter(0, cache, () -> true, CACHED, 0));
+                        check(!large.enter(0, cache, () -> true, CACHED, demand));
+                        if (arrival == Arrival.LATER_WITH_DEBT) {
+                            check(original.view(534));
+                        }
                     }
-                    case WALK -> {}
-                    case REVOKED -> held.cancel();
-                    case DISCONNECTED -> {
-                        held.cancel();
-                        old.disconnect();
+                    check(held.enter(0, old, () -> true, CACHED, 0));
+                    switch (blocker) {
+                        case WRITER -> {
+                            check(held.frame(1_450_000));
+                            held.cached();
+                            check(held.retain(1_024, 0));
+                            held.sending(true);
+                        }
+                        case WALK -> {}
+                        case REVOKED -> held.cancel();
+                        case DISCONNECTED -> {
+                            held.cancel();
+                            old.disconnect();
+                        }
                     }
                 }
-                check(!large.enter(0, cache, () -> true, CACHED, demand));
+                try (A11yBudget.Read first = budget.new Read()) {
+                    if (younger) {
+                        // The original reservation drained. Only the stalled borrower remains.
+                        check(!first.enter(0));
+                        check(!overlap.enter(0, cache, () -> true, CACHED, 0));
+                    }
+                    check(!large.enter(0, cache, () -> true, CACHED, demand));
+                    if (younger) {
+                        check(!overlap.enter(0, cache, () -> true, CACHED, 0));
+                        first.cancel();
+                        check(!first.enter(0));
+                    }
+                    check(overlap.enter(0, cache, () -> true, CACHED, 0));
+                }
                 for (int i = 0; i < 13; i++) {
                     try (A11yBudget.Read healthy = budget.new Read()) {
                         check(healthy.enter(0, cache, () -> true, CACHED, 0));
@@ -405,10 +436,9 @@ final class A11yBudgetTest {
                         budget.forget(healthy.publish());
                     }
                 }
-                check(overlap.enter(0, cache, () -> true, CACHED, 0));
                 check(!large.enter(0, cache, () -> true, CACHED, demand));
             }
-            // The original blocker returned. A stream of new reads cannot keep
+            // The stalled peer returned. A stream of new reads cannot keep
             // replacing the last borrower and starve the large screen.
             check(!later.enter(0, cache, () -> true, CACHED, 0));
             check(!large.enter(0, cache, () -> true, CACHED, demand));
@@ -422,6 +452,43 @@ final class A11yBudgetTest {
             check(later.enter(0, cache, () -> true, CACHED, 0));
         }
         cache.disconnect();
+        check(budget.available() == total);
+    }
+
+    /** Offer a replacement before each borrower releases its reservation. */
+    private static void continuousTraffic(int checks) throws Exception {
+        A11yBudget budget = new A11yBudget(192L << 20);
+        A11yBudget.Cache cache = budget.new Cache();
+        long total = budget.available();
+        A11yBudget.Read active = budget.new Read();
+        try (A11yBudget.Read large = budget.new Read()) {
+            try (A11yBudget.Read original = budget.new Read()) {
+                check(original.enter(0));
+                check(!large.enter(0, cache, () -> true, CACHED, Long.MAX_VALUE));
+                check(active.enter(0));
+            }
+            // Each borrower holds on for at most this many checks. After that many
+            // handoffs the next borrower must drain before its replacement can start.
+            for (int round = 0; round <= checks; round++) {
+                A11yBudget.Read next = budget.new Read();
+                check(!next.enter(0));
+                boolean passed = false;
+                for (int poll = 0; poll < checks && !passed; poll++) {
+                    check(!large.enter(0, cache, () -> true, CACHED, Long.MAX_VALUE));
+                    passed = next.enter(0);
+                }
+                active.close();
+                active = next;
+                check(passed == (round < checks));
+            }
+            check(large.enter(0, cache, () -> true, CACHED, Long.MAX_VALUE));
+            check(budget.available() == 0);
+            large.cached();
+            large.sending(false);
+            check(active.enter(0));
+        } finally {
+            active.close();
+        }
         check(budget.available() == total);
     }
 

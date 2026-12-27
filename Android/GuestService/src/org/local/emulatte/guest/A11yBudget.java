@@ -78,6 +78,10 @@ final class A11yBudget {
     /** One reservation from the first Android call until the last write, including failures. */
     final class Read implements AutoCloseable {
         private long mPlace;
+        private long mAdmitted;
+        private long mLastHandoff;
+        private long mHandoffs;
+        private long mDrainChecks;
         private long mDemand;
         private Cache mWaitingCache;
         private long mReserved;
@@ -124,7 +128,7 @@ final class A11yBudget {
             return Math.min(mDemand, mLimit - mKept);
         }
 
-        /** Can this waiter start now, or after only the reads that passed it finish? */
+        /** Can this waiter start now, or once the current borrowers finish? */
         private boolean fits(boolean includeBorrowers) {
             Cache cache = mWaitingCache;
             if (cache != null && cache.mReclaiming) {
@@ -134,7 +138,8 @@ final class A11yBudget {
             int walking = cache == null ? 0 : cache.mWalking;
             if (includeBorrowers) {
                 for (Read active : mActive) {
-                    if (active.mPlace > mPlace) {
+                    // A read queued before a handoff may have started after it.
+                    if (active.mPlace > mPlace && active.mAdmitted > mLastHandoff) {
                         // Growth already counts against the capacity in need().
                         free += active.mReserved - active.mGrowth;
                         if (cache != null && active.mOwner == cache) {
@@ -147,12 +152,28 @@ final class A11yBudget {
                     && free + cache.mBytes >= need());
         }
 
-        /** Let smaller reads pass only while an older charge prevents admission.
-         * Once that charge drains, let existing borrowers finish without replacing them. */
+        /**
+         * Stop replacing borrowers as soon as their return would let us start. A borrower
+         * can itself stall in Android or a write. Only this waiter can let others pass
+         * again, and only while reads already admitted at that handoff still block it.
+         *
+         * Give each successive group one more check to drain. If groups eventually
+         * finish within a bounded number of our checks, one will finish before we yield
+         * again, even with a replacement waiting at every release.
+         */
         private boolean turn() {
             for (Read waiting : mWaiting) {
                 if (waiting == this) {
-                    return fits(false);
+                    if (fits(false)) {
+                        return true;
+                    }
+                    if (fits(true) && ++mDrainChecks > mHandoffs) {
+                        mDrainChecks = 0;
+                        mHandoffs++;
+                        mLastHandoff = mOrder;
+                        A11yBudget.this.notifyAll();
+                    }
+                    return false;
                 }
                 if (waiting.fits(true)) {
                     return false;
@@ -192,6 +213,7 @@ final class A11yBudget {
                     long need = need();
                     if (available() >= need && (!mReread || mFresh)) {
                         mWaiting.remove(this);
+                        mAdmitted = ++mOrder;
                         mActive.addLast(this);
                         mWaitingCache = null;
                         mFullReservation = need == mLimit - mKept;
