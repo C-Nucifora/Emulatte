@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PUBLIC = {
     ("Shared/PlayerCore/SetupDiagnostics.swift", "detail"),
     ("macOS/Player/DisplayWindow.swift", "gap.reason.rawValue"),
+    ("macOS/Player/LauncherHost.swift", "reason.rawValue"),
     ("macOS/Player/LibraryLaunchers.swift", "sweep.left.count"),
 }
 

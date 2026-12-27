@@ -2,6 +2,7 @@ import AppKit
 import AppLaunchers
 import EngineClient
 import Foundation
+import OSLog
 import PlayerCore
 import Synchronization
 
@@ -80,7 +81,12 @@ final class LauncherHost: Sendable {
   private let own: GuestClient
   private let watch: AnswerWatch
   private let panels: WindowPanels<UUID>
-  private let launchers = LauncherLinks<Launcher>()
+  /// Why somebody has no link. The words are fixed and name nobody.
+  private static let onFault: @Sendable (LinkFault) -> Void = { reason in
+    Logger(subsystem: PlayerPaths.identifier, category: "launchers")
+      .notice("Refused or ended a launcher's connection: \(reason.rawValue, privacy: .public)")
+  }
+  private let launchers = LauncherLinks<Launcher>(onFault: LauncherHost.onFault)
   private let service = Mutex<ConnectionService?>(nil)
   private let windowPort = Mutex<Bool?>(nil)
 
@@ -119,7 +125,7 @@ final class LauncherHost: Sendable {
       // switch its panel on before this returns. A second "off" does no harm.
       try? await changes.unplug(lease.display)
     }
-    let service = try ConnectionService { [weak self] request in
+    let service = try ConnectionService(onRefusal: Self.onFault) { [weak self] request in
       guard let self else { return }
       let number = launchers.next()
       // Reads whole files, so one launcher must not hold up the others.
@@ -142,7 +148,6 @@ final class LauncherHost: Sendable {
 
   // MARK: Admission
 
-  /// Dropping the request refuses it.
   private func check(_ request: ConnectionService.Request, _ number: Int) {
     switch request.kind {
     case .link: admit(request, number)
@@ -157,14 +162,15 @@ final class LauncherHost: Sendable {
       CommandLineDiagnostics.managerAnswers(
         isDevelopmentBuild: SystemSignatures().isDevelopmentBuild),
       EngineTrust.isSameProgram(request.peer)
-    else { return }
+    else { return request.refuse(.notAnswered) }
     Task {
       var bundle = DiagnosticsBundle(settings: RuntimeConfiguration())
       bundle.passedRoute = .passed(channel)
       bundle.isolatesWindows = isolatesWindows
       guard let data = try? JSONEncoder().encode(await bundle.engineReport()),
-        let (own, other) = try? OwnedDescriptor.socketPair(), request.accept(other)
-      else { return }
+        let (own, other) = try? OwnedDescriptor.socketPair()
+      else { return request.refuse(.noSocket) }
+      guard request.accept(other) else { return }
       // The reader may be slow or stuck, so not on Swift's own threads.
       DispatchQueue.global(qos: .utility).async {
         try? own.write(Array(data), within: LinkLimits.reportTransfer)
@@ -175,34 +181,44 @@ final class LauncherHost: Sendable {
 
   private func admit(_ request: ConnectionService.Request, _ number: Int) {
     let process = request.peer.process
-    guard let bundle = NSRunningApplication(processIdentifier: process)?.bundleURL,
-      let program = try? AppLauncher.program,
+    guard let bundle = NSRunningApplication(processIdentifier: process)?.bundleURL else {
+      return request.refuse(.noBundle)
+    }
+    guard let program = try? AppLauncher.program,
       let app = AppLauncher.app(
-        ofProcess: request.peer, launcher: bundle, in: PlayerPaths.launchers, executable: program),
-      app.owner == owner, let (own, other) = try? OwnedDescriptor.socketPair()
-    else { return }
+        ofProcess: request.peer, launcher: bundle, in: PlayerPaths.launchers, executable: program)
+    else { return request.refuse(.notOurs) }
+    guard app.owner == owner else { return request.refuse(.otherAndroid) }
+    guard let (own, other) = try? OwnedDescriptor.socketPair() else {
+      return request.refuse(.noSocket)
+    }
     let launcher = Launcher(process: process, app: app)
     let id = launcher.id
-    guard launchers.open(launcher, number: number) else { return }
+    guard launchers.open(launcher, number: number) else { return request.refuse(.newerLink) }
     launcher.opened(
       LauncherConnection(
         own, onRequest: { [weak self] in self?.receive($0, from: launcher, reply: $1) },
-        onEnd: { [weak self] in self?.ended(launcher) }))
+        onEnd: { [weak self] in self?.ended(launcher, $0) }))
     Task {
       await panels.add(id)
       // The host may have stopped meanwhile, or the launcher may have a newer link.
       // Then nobody else would close this.
       let isOpen = service.withLock { $0 != nil }
-      if !isOpen || launcher.isOver || !request.accept(other) {
+      if !isOpen {
+        request.refuse(.androidStopped)
+      } else if launcher.isOver {
+        request.refuse(.linkEnded)
+      }
+      if !request.accept(other) {
         launcher.close()
         await panels.close(id)
       }
     }
   }
 
-  private func ended(_ launcher: Launcher) {
+  private func ended(_ launcher: Launcher, _ reason: EngineError) {
     launcher.close()
-    launchers.ended(launcher)
+    launchers.ended(launcher, reason)
     Task { await panels.close(launcher.id) }
   }
 

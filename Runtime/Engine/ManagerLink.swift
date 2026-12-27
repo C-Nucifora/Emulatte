@@ -268,7 +268,8 @@ public final class LauncherConnection: Sendable {
   private let socket: RecordSocket
 
   /// `onRequest` runs on a private queue, in the order of the requests. Answers
-  /// can go out in another order. `onEnd` is called once, after the last request.
+  /// can go out in another order. `onEnd` is called once, after the last request, with
+  /// the reason.
   ///
   /// A request whose launcher is about to give up is refused `margin` before that,
   /// so the person gets a reason. One that has no time left when it arrives never
@@ -277,7 +278,7 @@ public final class LauncherConnection: Sendable {
   public convenience init(
     _ descriptor: OwnedDescriptor, margin: Duration = LinkLimits.margin,
     onRequest: @escaping @Sendable (LinkRequest, Reply) -> Void,
-    onEnd: @escaping @Sendable () -> Void
+    onEnd: @escaping @Sendable (EngineError) -> Void
   ) {
     self.init(descriptor, margin: margin, later: runLater, onRequest: onRequest, onEnd: onEnd)
   }
@@ -287,7 +288,7 @@ public final class LauncherConnection: Sendable {
     _ descriptor: OwnedDescriptor, margin: Duration = LinkLimits.margin, later: @escaping Later,
     onAnswer: @escaping @Sendable (LinkAnswer) -> Void = { _ in },
     onRequest: @escaping @Sendable (LinkRequest, Reply) -> Void,
-    onEnd: @escaping @Sendable () -> Void
+    onEnd: @escaping @Sendable (EngineError) -> Void
   ) {
     let waiting = Waiting()
     socket = RecordSocket(
@@ -328,9 +329,9 @@ public final class LauncherConnection: Sendable {
         if case .cancelDrop = request { starts = true }
         if starts { onRequest(request, reply) }
       },
-      onEnd: { _ in
+      onEnd: { reason in
         waiting.end()
-        onEnd()
+        onEnd(reason)
       })
   }
 

@@ -34,7 +34,7 @@ struct HandOverTests {
           guard let (near, there) = try? OwnedDescriptor.socketPair() else { return }
           far.all.withLock { $0.append(there) }
           reply(.connection(near))
-        }, onEnd: { [ends] in ends.continuation.finish() })
+        }, onEnd: { [ends] _ in ends.continuation.finish() })
       socket = RecordSocket(
         other, onRecord: { [answers] _, record in answers.continuation.yield(record) },
         onEnd: { [answers] _ in answers.continuation.finish() })
@@ -98,7 +98,7 @@ struct HandOverTests {
         guard let (near, there) = try? OwnedDescriptor.socketPair() else { return }
         far.withLock { $0 = there }
         reply(.connection(near))
-      }, onEnd: {})
+      }, onEnd: { _ in })
     let link = ManagerLink(other, later: time.later) { _ in }
     atTimeLimit { link.close() }
     let own = try await link.begin(ConnectionKind.guest).value()
@@ -172,7 +172,7 @@ struct HandOverTests {
     let (answers, answer) = AsyncStream.makeStream(of: UInt8.self)
     let manager = LauncherConnection(
       one, later: ManualTime().later, onRequest: { _, reply in ask.yield(reply) },
-      onEnd: { end.finish() })
+      onEnd: { _ in end.finish() })
     let launcher = RecordSocket(
       other,
       onRecord: { _, record in
@@ -234,7 +234,7 @@ struct HandOverTests {
         guard write(there.descriptor, "x", 1) == 1 else { return }
         there.close()
         reply(.connection(near))
-      }, onEnd: {})
+      }, onEnd: { _ in })
     let link = ManagerLink(other, later: time.later) { _ in }
     // Closing any local socket makes the kernel look for abandoned ones.
     let isOver = Mutex(false)

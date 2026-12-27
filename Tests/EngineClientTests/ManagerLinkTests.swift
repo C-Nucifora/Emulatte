@@ -29,7 +29,7 @@ struct ManagerLinkTests {
       // manager subtracts what the trip really took. One of 20 seconds that arrives
       // after 18 is refused at once.
       let time = ManualTime()
-      manager = LauncherConnection(one, later: time.later, onRequest: answer) {
+      manager = LauncherConnection(one, later: time.later, onRequest: answer) { _ in
         ended.yield("manager")
       }
       link = ManagerLink(other, later: time.later) { _ in ended.yield("launcher") }
@@ -49,7 +49,7 @@ struct ManagerLinkTests {
     let manager = LauncherConnection(
       one, later: ManualTime().later, onAnswer: { _ in answers.withLock { $0 += 1 } },
       onRequest: { _, _ in asked.withLock { $0 += 1 } },
-      onEnd: { ended.continuation.finish() })
+      onEnd: { _ in ended.continuation.finish() })
     let client = RecordSocket(other, onRecord: { _, _ in }, onEnd: { _ in })
     try client.send(bytes, passing: passed)
     for await _ in ended.stream {}
@@ -350,7 +350,7 @@ struct ManagerLinkTests {
     let time = ManualTime()
     let held = Mutex<LauncherConnection.Reply?>(nil)
     let manager = LauncherConnection(
-      one, later: time.later, onRequest: { _, reply in held.withLock { $0 = reply } }, onEnd: {})
+      one, later: time.later, onRequest: { _, reply in held.withLock { $0 = reply } }, onEnd: { _ in })
     let link = ManagerLink(other, later: time.later) { _ in }
     atTimeLimit { link.close() }
     let asked = Task { try await link.ask(.launch) }
@@ -379,7 +379,7 @@ struct ManagerLinkTests {
         reply(.done)
         reply.whenLate { stopped.withLock { $0 += 1 } }
         held.withLock { $0 = reply }
-      }, onEnd: {})
+      }, onEnd: { _ in })
     let link = ManagerLink(other, later: time.later) { _ in }
     atTimeLimit { link.close() }
     guard case .done = try await link.ask(.launch) else {
@@ -401,7 +401,7 @@ struct ManagerLinkTests {
         if case .cancelDrop = request { seen.withLock { $0.append("cancel") } }
         if case .launch = request { seen.withLock { $0.append("launch") } }
         reply(.done)
-      }, onEnd: {})
+      }, onEnd: { _ in })
     let link = ManagerLink(other, later: ManualTime().later) { _ in }
     atTimeLimit { link.close() }
     // The end of a drop still counts, or its files would go with the next one.
@@ -422,7 +422,7 @@ struct ManagerLinkTests {
   @Test func aLaterVersionGetsASentenceOfItsOwn() async throws {
     let (one, other) = try OwnedDescriptor.socketPair()
     let manager = LauncherConnection(
-      one, onRequest: { _, _ in Issue.record("Another version was served") }, onEnd: {})
+      one, onRequest: { _, _ in Issue.record("Another version was served") }, onEnd: { _ in })
     let answers = AsyncStream.makeStream(of: [UInt8].self)
     let later = RecordSocket(
       other, onRecord: { _, record in answers.continuation.yield(record.bytes) }, onEnd: { _ in })
@@ -468,7 +468,7 @@ struct ManagerLinkTests {
       onRequest: { _, reply in
         reply.whenLate { stopped.withLock { $0 = true } }
         held.withLock { $0 = reply }
-      }, onEnd: {})
+      }, onEnd: { _ in })
     let link = ManagerLink(other, later: time.later) { _ in }
     atTimeLimit { link.close() }
     let start = SuspendingClock.now
@@ -554,7 +554,7 @@ struct ManagerLinkTests {
       one,
       onRequest: { _, reply in
         reply(.done)
-      }, onEnd: { ended.continuation.finish() })
+      }, onEnd: { _ in ended.continuation.finish() })
     let sent = Mutex<UInt64>(0)
     let blocked = AsyncStream.makeStream(of: Void.self)
     // Ends the thread below, which nobody waits for once the test is over.

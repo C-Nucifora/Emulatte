@@ -23,8 +23,13 @@ public final class LauncherLinks<Link: LauncherLink>: Sendable {
     var live: [pid_t: (number: Int, link: Link)] = [:]
   }
   private let state = Mutex(State())
+  private let onFault: @Sendable (LinkFault) -> Void
 
-  public init() {}
+  /// `onFault` hears why the manager ended a link, once for each. A launcher that just
+  /// leaves is no news.
+  public init(onFault: @escaping @Sendable (LinkFault) -> Void = { _ in }) {
+    self.onFault = onFault
+  }
 
   /// The place of a request for a link. Ask in the order in which they arrive. The
   /// checks after that can overtake each other.
@@ -44,13 +49,22 @@ public final class LauncherLinks<Link: LauncherLink>: Sendable {
       state.live[link.process] = (number, link)
       return (true, live?.link)
     }
-    old?.close()
+    if let old {
+      onFault(.newerLink)
+      old.close()
+    }
     return isNewest
   }
 
   /// Forgets a link that has ended, but not one that has taken its place.
-  public func ended(_ link: Link) {
-    state.withLock { if $0.live[link.process]?.link === link { $0.live[link.process] = nil } }
+  /// `reason` is what its connection said.
+  public func ended(_ link: Link, _ reason: EngineError = .disconnected) {
+    let isNews = state.withLock { state in
+      guard state.live[link.process]?.link === link else { return false }
+      state.live[link.process] = nil
+      return true
+    }
+    if isNews, let fault = LinkFault(reason) { onFault(fault) }
   }
 
   /// Closes the link of a process that has ended. `hasExited` says whether it is that
@@ -65,6 +79,9 @@ public final class LauncherLinks<Link: LauncherLink>: Sendable {
       defer { state.live = [:] }
       return state.live.values.map(\.link)
     }
-    for link in all { link.close() }
+    for link in all {
+      onFault(.androidStopped)
+      link.close()
+    }
   }
 }

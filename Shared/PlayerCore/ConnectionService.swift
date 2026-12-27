@@ -17,13 +17,18 @@ public final class ConnectionService: Sendable {
     case report = 2
   }
 
-  /// One process that asks. Dropping this refuses it.
+  /// One process that asks. Dropping this refuses it, but `refuse` also says why.
   public final class Request: Sendable {
     public let peer: audit_token_t
     public let kind: Kind
     private let reply: Mutex<mach_port_t?>
+    private let onRefusal: @Sendable (LinkFault) -> Void
 
-    fileprivate init(_ request: PlayerConnectionRequest, kind: Kind) {
+    fileprivate init(
+      _ request: PlayerConnectionRequest, kind: Kind,
+      onRefusal: @escaping @Sendable (LinkFault) -> Void
+    ) {
+      self.onRefusal = onRefusal
       self.kind = kind
       peer = request.peer
       reply = Mutex(request.reply)
@@ -32,7 +37,19 @@ public final class ConnectionService: Sendable {
     /// Hands over the link, once. False if the process has gone.
     public func accept(_ link: OwnedDescriptor) -> Bool {
       guard let reply = take() else { return false }
-      return player_connections_answer(reply, link.descriptor)
+      guard player_connections_answer(reply, link.descriptor) else {
+        onRefusal(.launcherGone)
+        return false
+      }
+      return true
+    }
+
+    /// Does nothing after an answer.
+    public func refuse(_ reason: LinkFault) {
+      guard let reply = take() else { return }
+      // First, so that the reason is known when the other side hears of it.
+      onRefusal(reason)
+      mach_port_deallocate(mach_task_self_, reply)
     }
 
     private func take() -> mach_port_t? {
@@ -42,7 +59,7 @@ public final class ConnectionService: Sendable {
       }
     }
 
-    deinit { if let reply = take() { mach_port_deallocate(mach_task_self_, reply) } }
+    deinit { refuse(.unexplained) }
   }
 
   /// New for every run. A changed name can only lead to a refusal.
@@ -51,7 +68,11 @@ public final class ConnectionService: Sendable {
   private let source: any DispatchSourceMachReceive
 
   /// Calls the handler on a private queue, so a check may take its time there.
-  public init(onRequest: @escaping @Sendable (Request) -> Void) throws {
+  /// `onRefusal` hears on any thread why a process got no answer, once for each request.
+  public init(
+    onRefusal: @escaping @Sendable (LinkFault) -> Void = { _ in },
+    onRequest: @escaping @Sendable (Request) -> Void
+  ) throws {
     name = "\(PlayerPaths.identifier).connections.\(UUID().uuidString)"
     let port = player_connections_open(name)
     guard port != mach_port_t(MACH_PORT_NULL) else {
@@ -64,7 +85,7 @@ public final class ConnectionService: Sendable {
       var next = PlayerConnectionRequest()
       while player_connections_next(port, &next) {
         if let kind = Kind(rawValue: next.kind) {
-          onRequest(Request(next, kind: kind))
+          onRequest(Request(next, kind: kind, onRefusal: onRefusal))
         } else {
           mach_port_deallocate(mach_task_self_, next.reply)
         }

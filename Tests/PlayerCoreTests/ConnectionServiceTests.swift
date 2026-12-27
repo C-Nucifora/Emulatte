@@ -57,6 +57,29 @@
       await #expect(throws: EngineError.disconnected) { _ = try await connect(service.name) }
     }
 
+    /// Whoever is refused hears nothing, so the log has to say why.
+    @Test(arguments: [LinkFault.notOurs, nil])
+    func aRefusalHasAReason(_ reason: LinkFault?) async throws {
+      let faults = Mutex<[LinkFault]>([])
+      let service = try ConnectionService(
+        onRefusal: { fault in faults.withLock { $0.append(fault) } },
+        onRequest: { request in if let reason { request.refuse(reason) } })
+      await #expect(throws: EngineError.disconnected) { _ = try await connect(service.name) }
+      #expect(faults.withLock { $0 } == [reason ?? .unexplained])
+    }
+
+    @Test func anAnswerIsNoRefusal() async throws {
+      let faults = Mutex(0)
+      let service = try ConnectionService(
+        onRefusal: { _ in faults.withLock { $0 += 1 } },
+        onRequest: { request in
+          if let (_, other) = try? OwnedDescriptor.socketPair() { _ = request.accept(other) }
+          request.refuse(.failed)
+        })
+      _ = try await connect(service.name)
+      #expect(faults.withLock { $0 } == 0)
+    }
+
     @Test func aLateRefusalEndsTheWait() async throws {
       let held = Mutex<ConnectionService.Request?>(nil)
       let service = try ConnectionService { request in held.withLock { $0 = request } }

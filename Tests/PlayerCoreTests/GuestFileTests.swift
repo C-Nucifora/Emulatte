@@ -52,7 +52,7 @@
               reply(.done)
             } catch { reply(.refused(.failed)) }
           }
-        }, onEnd: {})
+        }, onEnd: { _ in })
       defer { manager.close() }
       let window = ManagerLink(other) { _ in }
       defer { window.close() }
