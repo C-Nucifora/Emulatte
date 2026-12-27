@@ -51,7 +51,23 @@ class UploadSelectionTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "shortcut"):
                 walk.select_upload("driver", "columns", current, self.fail, wait)
 
-    def test_an_already_open_list_needs_no_shortcut_or_second_attempt(self):
+    def test_columns_without_a_writable_row_never_get_a_second_shortcut(self):
+        def current(phase):
+            self.assertEqual(phase, "list")
+            raise walk.obs.Unavailable()
+
+        def wait(description, read):
+            for _ in range(5):
+                self.assertIsNone(read())
+            raise TimeoutError(description)
+
+        with patch.object(walk.subprocess, "run") as driver:
+            driver.return_value.stdout = "release-ack 19 command\n"
+            with self.assertRaisesRegex(TimeoutError, "Upload row"):
+                walk.select_upload("driver", "columns", current, self.fail, wait)
+            driver.assert_called_once()
+
+    def test_a_writable_row_needs_no_shortcut_or_second_attempt(self):
         with patch.object(walk.subprocess, "run") as driver:
             selected = []
             walk.select_upload("driver", "ready", self.fail, self.fail, self.fail)

@@ -61,15 +61,17 @@ func button(_ root: AXUIElement, _ label: String) -> AXUIElement? {
   find(root, kAXButtonRole) { labelled($0, label) && value($0, kAXEnabledAttribute) as? Bool == true }
 }
 
-// AppKit can leave keyboard focus in another column. Use the row
-// containing the exact filename in list view, without a screen click.
+// AppKit can leave keyboard focus in another column. Look for the file
+// throughout the focused panel, without a screen click.
 struct Upload {
   let list: AXUIElement
   let row: AXUIElement?
   let role: String
 }
 
-func upload(_ item: AXUIElement, in list: Upload? = nil) -> Upload? {
+func upload(_ item: AXUIElement, in list: Upload? = nil, fallback: inout Upload?)
+  -> (row: AXUIElement, list: AXUIElement?)?
+{
   let role = value(item, kAXRoleAttribute) as? String ?? ""
   var parent = list
   if [kAXListRole, kAXOutlineRole, kAXTableRole, kAXBrowserRole].contains(role) {
@@ -80,10 +82,17 @@ func upload(_ item: AXUIElement, in list: Upload? = nil) -> Upload? {
     labelled(item, path.lastPathComponent)
       || labelled(item, path.deletingPathExtension().lastPathComponent)
   {
-    return list
+    if let row = list.row {
+      if writable(list.list, kAXSelectedRowsAttribute) { return (row, list.list) }
+      if writable(row, kAXSelectedAttribute) { return (row, nil) }
+    }
+    // A column can still expose the filename while the list is opening.
+    // Keep looking for a writable row before asking for another view.
+    fallback = fallback ?? list
+    return nil
   }
   for child in value(item, kAXChildrenAttribute) as? [AXUIElement] ?? [] {
-    if let match = upload(child, in: parent) { return match }
+    if let match = upload(child, in: parent, fallback: &fallback) { return match }
   }
   return nil
 }
@@ -106,20 +115,15 @@ func selectUpload(_ panel: AXUIElement, selection: String?) -> Never {
     (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) == [path.lastPathComponent],
     lstat(path.path, &file) == 0, file.st_mode & S_IFMT == S_IFREG
   else { stop("Expected a single test file") }
-  guard let target = upload(panel) else {
-    stop("Waiting for \(path.lastPathComponent) in the open panel")
-  }
-  if [kAXListRole, kAXBrowserRole].contains(target.role) {
-    if reading, args.count == 5 {
+  var fallback: Upload?
+  guard let target = upload(panel, fallback: &fallback) else {
+    guard let fallback else { stop("Waiting for \(path.lastPathComponent) in the open panel") }
+    if reading, args.count == 5, [kAXListRole, kAXBrowserRole].contains(fallback.role) {
       print("columns")
       exit(0)
     }
-    stop("Waiting for list view, file in \(target.role)")
-  }
-  guard let row = target.row else { stop("Waiting for the upload row in \(target.role)") }
-  let useList = writable(target.list, kAXSelectedRowsAttribute)
-  guard useList || writable(row, kAXSelectedAttribute) else {
-    stop("No writable selection in \(target.role)")
+    let reason = fallback.row == nil ? "no row" : "read-only row"
+    stop("Waiting for a writable upload row in \(fallback.role), \(reason)")
   }
   if reading {
     print("row")
@@ -127,10 +131,10 @@ func selectUpload(_ panel: AXUIElement, selection: String?) -> Never {
   }
   guard args[1] == "select" else { stop("No file selected") }
   let result: AXError
-  if useList {
-    result = AXUIElementSetAttributeValue(target.list, kAXSelectedRowsAttribute as CFString, [row] as CFArray)
+  if let list = target.list {
+    result = AXUIElementSetAttributeValue(list, kAXSelectedRowsAttribute as CFString, [target.row] as CFArray)
   } else {
-    result = AXUIElementSetAttributeValue(row, kAXSelectedAttribute as CFString, kCFBooleanTrue)
+    result = AXUIElementSetAttributeValue(target.row, kAXSelectedAttribute as CFString, kCFBooleanTrue)
   }
   // Even a successful setter must be confirmed by the open panel delegate.
   guard result == .success || result == .cannotComplete else {
