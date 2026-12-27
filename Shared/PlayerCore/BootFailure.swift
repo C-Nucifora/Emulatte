@@ -33,7 +33,7 @@ public enum BootFailure {
     #endif
     guard let failure = error as? EngineError else { return error.localizedDescription }
     switch failure {
-    case .connectionRefused(LinkRefusal.tooMany.rawValue): return LinkRefusal.tooManyText
+    case .connectionRefused(let result): return LinkRefusal.text(for: result)
     case .untrustedPeer:
       return "Another program answered in place of Android. Emulatte sent it nothing. Stop Android and start it again."
     case .cannotConnect:
@@ -43,7 +43,7 @@ public enum BootFailure {
       return "Android didn’t respond in time. Restart Android and try again."
     case .disconnected, .closed, .transport:
       return "Emulatte lost its connection to Android. Restart Android and try again."
-    case .invalidCommand, .socketPathTooLong, .rejected, .protocolViolation, .connectionRefused:
+    case .invalidCommand, .socketPathTooLong, .rejected, .protocolViolation:
       return "\(communication) Restart Android and try again. \(RuntimeLabels.report)"
     }
   }

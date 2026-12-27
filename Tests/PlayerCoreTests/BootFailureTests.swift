@@ -23,6 +23,11 @@ struct BootFailureTests {
       #expect(BootFailure.connection(failure, labels: development) == failure.localizedDescription)
     }
     #expect(BootFailure.connection(PlayerError("Keep this."), labels: .packaged) == "Keep this.")
+    // One that the app can explain keeps its own sentence.
+    let refused = EngineError.connectionRefused(result: 5)
+    #expect(
+      BootFailure.connection(refused, labels: .packaged)
+        == "This window is no longer connected to Android. Quit this app and open it again.")
   }
 
   @Test func imageRefusalsUseTheWordAndIgnoreTheReason() throws {

@@ -31,8 +31,23 @@ public enum LinkRefusal: UInt8, Error, Sendable {
   /// The launcher has `LauncherConnection.waitingLimit` requests open.
   case tooMany = 22
 
-  public static let tooManyText =
-    "Emulatte is still working on this app’s earlier requests. Wait a moment and try again. If that doesn’t help, quit this app and open it again."
+  /// What a person can do about any refused connection. The engine's own results
+  /// are below 16. The number goes to the log.
+  public static func text(for result: UInt8) -> String {
+    switch (LinkRefusal(rawValue: result), result) {
+    case (.tooMany, _):
+      "Emulatte is still working on this app’s earlier requests. Wait a moment and try again. If that doesn’t help, quit this app and open it again."
+    case (.notReady, _): "Android isn’t ready. Wait a moment and try again."
+    case (.locked, _): "Android is locked. Unlock it in the Android System window and try again."
+    // 5 is the engine's word for the same thing.
+    case (.noPanel, _), (_, 5):
+      "This window is no longer connected to Android. Quit this app and open it again."
+    case (_, 4):
+      "Too many connections to Android are open. Close an app window and try again."
+    default:
+      "Android refused the connection. Try again. If that doesn’t help, restart Android."
+    }
+  }
 }
 
 public enum LinkAnswer: Sendable {
