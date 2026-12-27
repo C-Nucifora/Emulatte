@@ -210,10 +210,8 @@ public final class LauncherConnection: Sendable {
       if isLate { stop() }
     }
 
-    fileprivate func expire(after limit: Duration) {
-      DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + limit.interval) {
-        [weak self] in self?.expire()
-      }
+    fileprivate func expire(after limit: Duration, _ later: Later) {
+      later(limit) { [weak self] in self?.expire() }
     }
 
     fileprivate func expire() {
@@ -268,8 +266,16 @@ public final class LauncherConnection: Sendable {
   /// so the person gets a reason. One that has no time left when it arrives never
   /// reaches `onRequest`, except the end of a drop. The time counts from the arrival, and so covers
   /// everything that `onRequest` does with it.
-  public init(
+  public convenience init(
     _ descriptor: OwnedDescriptor, margin: Duration = LinkLimits.margin,
+    onRequest: @escaping @Sendable (LinkRequest, Reply) -> Void,
+    onEnd: @escaping @Sendable () -> Void
+  ) {
+    self.init(descriptor, margin: margin, later: runLater, onRequest: onRequest, onEnd: onEnd)
+  }
+
+  init(
+    _ descriptor: OwnedDescriptor, margin: Duration = LinkLimits.margin, later: @escaping Later,
     onRequest: @escaping @Sendable (LinkRequest, Reply) -> Void,
     onEnd: @escaping @Sendable () -> Void
   ) {
@@ -293,7 +299,7 @@ public final class LauncherConnection: Sendable {
           starts = false
         } else if let budget = LinkRecord.budget(for: request, record.bytes) {
           starts = budget > margin
-          if starts { reply.expire(after: budget - margin) } else { reply.expire() }
+          if starts { reply.expire(after: budget - margin, later) } else { reply.expire() }
         }
         // This one only ends things. Without it, the files that have arrived would
         // go with the next drop.

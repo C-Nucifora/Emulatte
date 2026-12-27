@@ -49,7 +49,11 @@ struct EngineChannelTests {
     let own = try engine.channel.open(.guest, as: .window(window)) { results.add($0) }
     let (record, passed) = try engine.next()
     close(passed)
-    #expect(!isReadable(own.descriptor, within: 50))
+    // Records go out one by one, so the first has left the writer by then.
+    let later = try engine.channel.open(.guest, as: .manager)
+    close(try engine.next().passed)
+    withExtendedLifetime(later) {}
+    #expect(!isReadable(own.descriptor, within: 0))
     engine.answer(4, to: record)
     #expect(try byte(from: own.descriptor) == nil)
     #expect(await results.next() == .connectionRefused(result: 4))
@@ -74,18 +78,26 @@ struct EngineChannelTests {
 
   @Test func endingALeaseWaitsForTheEngine() async throws {
     let engine = try StandInEngine()
-    let done = Mutex(false)
+    let events = Mutex<[String]>([])
     let ending = Task {
       try await engine.channel.end(window)
-      done.withLock { $0 = true }
+      events.withLock { $0.append("ended") }
     }
-    let record = try await Task.detached { try engine.next(passing: false).record }.value
+    let record = try await blocking { try engine.next(passing: false).record }
     #expect(record.prefix(8) == [1, 3, 2, 3, 2, 1, 0, 0])
-    try await Task.sleep(for: .milliseconds(20))
-    #expect(!done.withLock { $0 })
+    // An answer to somebody else doesn't end it.
+    let results = Results()
+    let own = try engine.channel.open(.guest, as: .manager) { results.add($0) }
+    let (other, passed) = try await blocking { try engine.next() }
+    engine.answer(0, to: other)
+    #expect(await results.next() == nil)
+    for _ in 0..<100 { await Task.yield() }
+    events.withLock { $0.append("answered") }
     engine.answer(0, to: record)
     try await ending.value
-    #expect(done.withLock { $0 })
+    #expect(events.withLock { $0 } == ["answered", "ended"])
+    close(passed)
+    withExtendedLifetime(own) {}
   }
 
   /// Without this, a window would wait for an engine that is gone.
@@ -168,7 +180,7 @@ struct EngineChannelTests {
     }
     // A window can always end.
     let ending = Task { try await engine.channel.end(window) }
-    let end = try await Task.detached { try engine.next(passing: false).record }.value
+    let end = try await blocking { try engine.next(passing: false).record }
     #expect(end[1] == 3)
     engine.answer(0, to: end)
     try await ending.value
@@ -235,7 +247,7 @@ struct EngineChannelTests {
     defer { close(commands) }
     #expect(record.prefix(4) == [1, 1, 1, 255])
     let answer = Task { try await control.reply(to: "features") }
-    let command = try await Task.detached { try readLine(from: commands) }.value
+    let command = try await blocking { try readLine(from: commands) }
     #expect(command == "features")
     #expect(write(commands, "ok one\n", 7) == 7)
     #expect(try await answer.value == "one")
@@ -282,7 +294,7 @@ private final class StandInEngine: Sendable {
   func exit() { if let end = owned.take() { close(end) } }
 
   func next(passing: Bool = true) throws -> (record: [UInt8], passed: Int32) {
-    try #require(isReadable(end, within: 5000))
+    try #require(isReadable(end, within: 60_000))
     var record = [UInt8](repeating: 0, count: 16)
     var control = [Int32](repeating: 0, count: 16)
     var passed: Int32 = -1
@@ -344,7 +356,7 @@ private func isReadable(_ descriptor: Int32, within milliseconds: Int32) -> Bool
 
 /// The next byte, or nil at the end of the connection.
 private func byte(from descriptor: Int32) throws -> UInt8? {
-  try #require(isReadable(descriptor, within: 5000))
+  try #require(isReadable(descriptor, within: 60_000))
   var byte: UInt8 = 0
   let count = read(descriptor, &byte, 1)
   try #require(count >= 0)

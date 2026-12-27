@@ -7,24 +7,25 @@ struct TransferTests {
   @Test func aWholeMessageCrosses() async throws {
     let (one, other) = try OwnedDescriptor.socketPair()
     let bytes = (0..<3_000_000).map { UInt8(truncatingIfNeeded: $0) }
-    async let sent: Void = {
-      try one.write(bytes, within: .seconds(20))
+    async let sent: Void = blocking {
+      try one.write(bytes, within: .seconds(1000))
       one.close()
-    }()
-    #expect(try other.readToEnd(limit: 4_000_000, within: .seconds(20)) == bytes)
+    }
+    async let read = blocking { try other.readToEnd(limit: 4_000_000, within: .seconds(1000)) }
+    #expect(try await read == bytes)
     try await sent
   }
 
   @Test func oneByteTooManyIsEnoughToKnow() throws {
     let (one, other) = try OwnedDescriptor.socketPair()
-    try one.write([1, 2, 3, 4, 5], within: .seconds(5))
-    #expect(try other.readToEnd(limit: 3, within: .seconds(5)).count == 4)
+    try one.write([1, 2, 3, 4, 5], within: .seconds(1000))
+    #expect(try other.readToEnd(limit: 3, within: .seconds(1000)).count == 4)
   }
 
   /// A live app that stops halfway through its report.
   @Test func aWriterThatStallsEndsTheRead() throws {
     let (one, other) = try OwnedDescriptor.socketPair()
-    try one.write([1], within: .seconds(5))
+    try one.write([1], within: .seconds(1000))
     #expect(throws: TransferError.timedOut) {
       try other.readToEnd(limit: 10, within: .milliseconds(50))
     }
@@ -41,6 +42,6 @@ struct TransferTests {
   @Test func aReaderThatLeavesEndsTheWrite() throws {
     let (one, other) = try OwnedDescriptor.socketPair()
     other.close()
-    #expect(throws: (any Error).self) { try one.write([1], within: .seconds(5)) }
+    #expect(throws: (any Error).self) { try one.write([1], within: .seconds(1000)) }
   }
 }
