@@ -405,6 +405,8 @@ struct PanelChangesTests {
     android.state.withLock { $0.isSilent = true }
     #expect(try await android.changes().repair(8, size, rate: 60, attempt: 0) == .unanswered)
     #expect(android.state.withLock { $0.sent.isEmpty })
+    // Nor does it keep the turn from anybody.
+    #expect(android.state.withLock { $0.turns } == 0)
   }
 
   /// The next window must not wait for an event that Android dropped.
