@@ -1,4 +1,5 @@
 import Darwin
+import EngineClient
 import FileLocks
 import Foundation
 import Synchronization
@@ -182,36 +183,39 @@ public final class DisplayLease: Sendable {
   static let noneFree = PlayerError(
     "All 15 secondary displays are in use. Close an Android window and try again.")
 
-  /// How long a new window waits for one that has just closed. Its lock is free as
-  /// soon as the engine has let go, but Android can list the display for a moment
-  /// longer. The 5 s is a guess, and the same as in `UnheldPanels`.
-  static let turnover = Duration.seconds(5)
-
   /// Takes a free display. If all are taken but one of them has no window, that one
   /// is on its way out, so this asks for `ports` again.
   public static func take(
-    session: UUID, support: URL = PlayerPaths.support, patience: Duration = turnover,
-    isolation: isolated (any Actor)? = #isolation, ports: () async throws -> Set<Int>
+    session: UUID, support: URL = PlayerPaths.support,
+    patience: Duration = PanelTurnover.patience, isolation: isolated (any Actor)? = #isolation,
+    ports: () async throws -> Set<Int>
   ) async throws -> DisplayLease {
-    let deadline = SuspendingClock.now + patience
-    while true {
-      let occupied = try await ports()
-      try Task.checkCancellation()
-      do {
-        return try DisplayLease(session: session, occupiedPorts: occupied, support: support)
-      } catch let error as PlayerError where error.message == noneFree.message {
-        guard .now < deadline, (1..<16).contains(where: { !isHeld($0, support: support) })
-        else { throw error }
-      }
-      try await Task.sleep(for: .milliseconds(150))
-    }
+    let lease = try await PanelTurnover.take(
+      patience: patience, ports: ports,
+      lease: { occupied -> DisplayLease? in
+        do {
+          return try DisplayLease(session: session, occupiedPorts: occupied, support: support)
+        } catch let error as PlayerError where error.message == noneFree.message { return nil }
+      }, hasWindow: { hasWindow($0, session: session, support: support) })
+    guard let lease else { throw noneFree }
+    return lease
   }
 
-  private static func isHeld(_ index: Int, support: URL) -> Bool {
+  /// Whether the lock is taken and names a launcher of this session that runs. The
+  /// manager also takes it for a moment, but writes no name.
+  static func hasWindow(_ index: Int, session: UUID, support: URL) -> Bool {
     let fd = LockFile.open(PlayerData.displayLock(index, in: support).path, O_RDONLY | O_NOFOLLOW)
     guard fd >= 0 else { return false }
     defer { close(fd) }
-    return LockFile.isLocked(fd)
+    return LockFile.isLocked(fd) && namesLauncher(fd, of: session)
+  }
+
+  private static func namesLauncher(_ descriptor: Int32, of session: UUID) -> Bool {
+    var bytes = [UInt8](repeating: 0, count: 64)
+    let count = bytes.withUnsafeMutableBytes { pread(descriptor, $0.baseAddress, $0.count, 0) }
+    guard let owner = PanelOwner(String(decoding: bytes.prefix(max(count, 0)), as: UTF8.self))
+    else { return false }
+    return owner.session == session.uuidString && kill(owner.process, 0) == 0
   }
 
   /// For the manager, to switch off a display that nobody has. Nil if somebody does,
@@ -229,15 +233,7 @@ public final class DisplayLease: Sendable {
       return nil
     }
     let lease = DisplayLease(index: index, descriptor: fd)
-    var bytes = [UInt8](repeating: 0, count: 64)
-    let count = bytes.withUnsafeMutableBytes { pread(fd, $0.baseAddress, $0.count, 0) }
-    let name = String(decoding: bytes.prefix(max(count, 0)), as: UTF8.self).split(separator: ":")
-    if name.count == 2, name[0] == session.uuidString, let pid = pid_t(name[1]), pid > 0,
-      kill(pid, 0) == 0
-    {
-      return nil
-    }
-    return lease
+    return namesLauncher(fd, of: session) ? nil : lease
   }
 
   private init(index: Int, descriptor: Int32) {
@@ -246,7 +242,7 @@ public final class DisplayLease: Sendable {
   }
 
   private static func owner(_ session: UUID, _ pid: pid_t) -> String {
-    "\(session.uuidString):\(pid)"
+    PanelOwner(session: session.uuidString, process: pid).text
   }
 
   /// A launcher readiness message is only a hint. Check its lease before using its port.
