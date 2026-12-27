@@ -193,19 +193,62 @@ struct PanelChangesTests {
     android.state.withLock { $0.isDeaf = true }
     let changes = android.changes()
     #expect(try await !changes.plug(8, size, rate: 60))
-    #expect(try await !changes.repair(8, size, rate: 60, attempt: 0))
-    // The size of the last try is no news to the composer, so the next one differs.
+    #expect(try await changes.repair(8, size, rate: 60, attempt: 0) == .notListed)
     android.state.withLock { $0.isDeaf = false }
-    #expect(try await changes.repair(8, size, rate: 60, attempt: 1))
+    #expect(try await changes.repair(8, size, rate: 60, attempt: 1) == .listed)
     #expect(android.pictures == [8])
     #expect(android.state.withLock { $0.listed[8]?.size } == size)
+  }
 
+  /// Android misses all the tries of a window, and hears of its panel only later.
+  @Test func aPanelThatComesLateHasTheRightSize() async throws {
+    let android = Android()
     android.state.withLock { $0.isDeaf = true }
-    #expect(try await !changes.plug(9, size, rate: 60))
-    android.state.withLock { $0.isDeaf = false }
-    #expect(try await changes.repair(9, size, rate: 60, attempt: 0))
-    #expect(android.pictures == [8, 9])
-    #expect(android.state.withLock { $0.listed[9]?.size } == size)
+    let changes = android.changes()
+    #expect(try await !changes.plug(8, size, rate: 60))
+    var repairs = PanelRepairs()
+    while let attempt = repairs.next(for: .missing) {
+      let outcome = try await changes.repair(8, size, rate: 60, attempt: attempt)
+      #expect(outcome == .notListed)
+      repairs.record(outcome, of: .missing)
+    }
+    #expect(repairs.isMissingForLong)
+    #expect(android.state.withLock { $0.engine[8] } == size)
+  }
+
+  /// Android doesn't say what it has, for longer than a window has tries.
+  @Test func aTryWithoutAnAnswerIsNotLost() async throws {
+    let android = Android()
+    android.state.withLock { $0.isDeaf = true }
+    let changes = android.changes()
+    #expect(try await !changes.plug(8, size, rate: 60))
+    android.state.withLock {
+      $0.isDeaf = false
+      $0.isSilent = true
+    }
+    var repairs = PanelRepairs()
+    for _ in 0...PanelRepairs.limit {
+      let attempt = try #require(repairs.next(for: .missing))
+      let outcome = try await changes.repair(8, size, rate: 60, attempt: attempt)
+      #expect(outcome == .unanswered)
+      repairs.record(outcome, of: .missing)
+    }
+    // The person hears of it all the same.
+    #expect(repairs.isMissingForLong)
+    android.state.withLock { $0.isSilent = false }
+    let attempt = try #require(repairs.next(for: .missing))
+    #expect(try await changes.repair(8, size, rate: 60, attempt: attempt) == .listed)
+    #expect(android.pictures == [8])
+  }
+
+  /// A window can open with a size that is a little off, so this must come to an end.
+  @Test func aWrongSizeIsNotTriedForEver() {
+    var repairs = PanelRepairs()
+    for _ in 0..<PanelRepairs.limit { repairs.record(.unanswered, of: .wrongSize) }
+    #expect(repairs.next(for: .wrongSize) == nil)
+    // The other fault has tries of its own.
+    #expect(repairs.next(for: .missing) == 0)
+    #expect(!repairs.isMissingForLong)
   }
 
   /// A panel that is off in the engine and still there in Android.
@@ -324,7 +367,7 @@ struct PanelChangesTests {
     let android = Android()
     android.send(.display(8, width: 1080, height: 1920))
     android.settle()
-    #expect(try await android.changes().repair(8, size, rate: 60, attempt: 0))
+    #expect(try await android.changes().repair(8, size, rate: 60, attempt: 0) == .listed)
     #expect(android.state.withLock { $0.sent.count } == 1)
   }
 
@@ -346,8 +389,10 @@ struct PanelChangesTests {
     #expect(android.state.withLock { $0.listed[8]?.size } == other)
     let first = try await android.changes().repair(8, size, rate: 60, attempt: 0)
     // The same size again is no news, if the engine has it already.
-    #expect(first == !engineHasIt)
-    if !first { #expect(try await android.changes().repair(8, size, rate: 60, attempt: 1)) }
+    #expect(first == (engineHasIt ? .notListed : .listed))
+    if engineHasIt {
+      #expect(try await android.changes().repair(8, size, rate: 60, attempt: 1) == .listed)
+    }
     #expect(android.state.withLock { $0.listed[8]?.size } == size)
     #expect(android.pictures == [8])
   }
@@ -355,7 +400,7 @@ struct PanelChangesTests {
   @Test func withoutAnAnswerNothingIsChanged() async throws {
     let android = Android()
     android.state.withLock { $0.isSilent = true }
-    #expect(try await !android.changes().repair(8, size, rate: 60, attempt: 0))
+    #expect(try await android.changes().repair(8, size, rate: 60, attempt: 0) == .unanswered)
     #expect(android.state.withLock { $0.sent.isEmpty })
   }
 
