@@ -217,6 +217,19 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(key(one, other), key(other, third))
         self.assertNotEqual(key(one, one), key(one, other))
 
+    def test_remembered_tickets_and_seeds_can_be_all_digits(self):
+        steps = [("start", "a"), ("update", "a", 4)]
+        with update_search.world(lambda root: update_machines.Remembered(update_machines.Simulator(root))) as remembered:
+            # The interrupted update leaves a ticket in the manifest.
+            with unittest.mock.patch.object(os, "urandom", side_effect=lambda size: b"\x12" * size):
+                for here in (self.simulator, remembered):
+                    self.assertEqual(update_search.run(steps, here), [])
+                    self.assertEqual(here.steps, steps)
+                    size, seed = here.place["a"].files["identity"]
+                    self.assertEqual(len(seed), size)
+                    self.assertRegex(seed, r"^[0-9a-f]{64}\x1f$")
+            self.assertEqual(remembered.key(), self.simulator.key())
+
     def test_remembering_makes_no_difference(self):
         dice = random.Random(3)
         with update_search.world(lambda root: update_machines.Remembered(update_machines.Simulator(root))) as remembered:

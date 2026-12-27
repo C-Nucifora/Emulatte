@@ -524,7 +524,12 @@ class Remembered:
                 actual[place] = words[at]
         for place, sample in made.items():
             if place not in actual:
-                actual[place] = self.fresh() if sample.isdigit() else hashlib.sha256(self.fresh().encode()).hexdigest()[:len(sample)]
+                # A 32-digit ticket or 64-digit seed can look like a decimal
+                # inode. Keep the full width or the restored manifest fails.
+                if sample.isdigit() and len(sample) not in (32, 64):
+                    actual[place] = self.fresh()
+                else:
+                    actual[place] = hashlib.sha256(self.fresh().encode()).hexdigest()[:len(sample)]
         back = lambda text: re.sub(r"<n?\d+>", lambda found: actual[found[0]], text) if "<" in text else text
         self.replace(x, [(path, [back(word) for word in row]) for path, row in result])
         if kind == "start" and answer.startswith("ok"):
