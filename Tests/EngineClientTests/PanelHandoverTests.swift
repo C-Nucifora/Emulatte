@@ -12,7 +12,7 @@ import Testing
 /// The manager unplugs a closed window's panel over its own connection. The
 /// engine doesn't order that against the records on its channel, so the panel may
 /// only change hands once the engine has answered.
-@Suite("Handing a panel over", .timeLimit(.minutes(1)))
+@Suite("Handing a panel over", .timeLimit(.minutes(1)), .endsAtTimeLimit)
 struct PanelHandoverTests {
   /// The engine's end of the manager's control connection. It reads when told to.
   private final class SlowEngine: Sendable {
@@ -25,6 +25,7 @@ struct PanelHandoverTests {
       let (own, end) = try OwnedDescriptor.socketPair()
       control = EngineControl(EngineConnection(passed: try #require(own.take())))
       self.end = end
+      atTimeLimit { [control] in control.close() }
     }
 
     func answerNext() throws {
@@ -32,6 +33,7 @@ struct PanelHandoverTests {
       log.withLock { $0.append(line) }
       try writeAll(Data("ok\n".utf8), to: end.descriptor)
     }
+    var socket: Int32 { end.descriptor }
     func stop() { end.close() }
   }
 
@@ -63,7 +65,7 @@ struct PanelHandoverTests {
     // The next launcher is told to take another one.
     #expect(await panels.unavailable == [3])
     // The engine catches up. Only then is the panel free.
-    try await onOwnThread {
+    try await onOwnThread(endedBy: engine.socket) {
       try engine.answerNext()
       try engine.answerNext()
     }
@@ -125,7 +127,7 @@ struct PanelHandoverTests {
     while await panels.unavailable.count < 15 { try await Task.sleep(for: .milliseconds(1)) }
     #expect(news.withLock { $0 } == [true])
     // The engine catches up.
-    try await onOwnThread { for _ in 0..<30 { try engine.answerNext() } }
+    try await onOwnThread(endedBy: engine.socket) { for _ in 0..<30 { try engine.answerNext() } }
     for task in closing { await task.value }
     #expect(await panels.unavailable.isEmpty)
     #expect(!watch.isStalled)
@@ -146,6 +148,7 @@ struct PanelHandoverTests {
     for link in ["a", "b"] { await panels.add(link) }
     _ = try await panels.fix(3, for: "a")
     let waiting = Task { try await panels.fix(3, for: "b") }
+    atTimeLimit { waiting.cancel() }
     while !isStalled.withLock({ $0 }) || time.limits.isEmpty {
       try await Task.sleep(for: .milliseconds(1))
     }

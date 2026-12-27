@@ -10,12 +10,14 @@ extension WindowPanels {
   }
 }
 
-@Suite("Window panels", .timeLimit(.minutes(1)))
+@Suite("Window panels", .timeLimit(.minutes(1)), .endsAtTimeLimit)
 struct WindowPanelsTests {
   /// Holds every release until the test allows it.
   private final class Engine: Sendable {
     private let state = Mutex<(released: [WindowLease], open: Bool)>(([], false))
     var released: [WindowLease] { state.withLock { $0.released } }
+
+    init() { atTimeLimit { self.allow() } }
 
     func allow() { state.withLock { $0.open = true } }
 
@@ -50,6 +52,7 @@ struct WindowPanelsTests {
       events.withLock { $0.append("got") }
       return lease
     }
+    atTimeLimit { next.cancel() }
     // The new one waits now, because its request is what began this.
     while engine.released.isEmpty { await Task.yield() }
     #expect(await panels.lease(of: "old") == nil)
@@ -84,6 +87,7 @@ struct WindowPanelsTests {
     for link in ["a", "b", "old", "new", "one", "two", "later"] { await panels.add(link) }
     _ = await panels.take(1, for: "old")
     let next = Task { await panels.take(1, for: "new") }
+    atTimeLimit { next.cancel() }
     while engine.released.isEmpty { await Task.yield() }
     await panels.close("new")
     engine.allow()
@@ -125,6 +129,7 @@ struct WindowPanelsTests {
         for: "a", looking: { _ in try await isStuck ? lookup.findStubbornly() : lookup.find() },
         then: { display in launched.withLock { $0.append(display) } })
     }
+    atTimeLimit { launch.cancel() }
     while !lookup.started.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(1)) }
     let closing = Task { await panels.close("a") }
     if isStuck {
@@ -162,6 +167,7 @@ struct WindowPanelsTests {
         events.withLock { $0.append("a launched") }
       }
     }
+    atTimeLimit { launch.cancel() }
     while !android.started.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(1)) }
     let closing = Task { await panels.close("a") }
     while await panels.unavailable.isEmpty { try await Task.sleep(for: .milliseconds(1)) }
@@ -193,6 +199,7 @@ struct WindowPanelsTests {
         }
       }
     }
+    atTimeLimit { delivery.cancel() }
     while !started.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(1)) }
     #expect(await panels.take(3, for: "b") != nil)
     #expect(events.withLock { $0 } == ["stopped", "released"])
@@ -205,6 +212,7 @@ struct WindowPanelsTests {
     await panels.add("a")
     _ = await panels.take(1, for: "a")
     let work = Task { try await panels.run(for: "a") { _ in try await Task.sleep(for: .seconds(1000)) } }
+    atTimeLimit { work.cancel() }
     work.cancel()
     await #expect(throws: CancellationError.self) { try await work.value }
     #expect(await panels.lease(of: "a") != nil)

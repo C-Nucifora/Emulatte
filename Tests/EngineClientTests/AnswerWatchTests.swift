@@ -9,7 +9,7 @@ import Testing
 
 @testable import EngineClient
 
-@Suite("Whether the engine answers", .timeLimit(.minutes(1)))
+@Suite("Whether the engine answers", .timeLimit(.minutes(1)), .endsAtTimeLimit)
 struct AnswerWatchTests {
   private static let limit = LinkLimits.engineAnswers
 
@@ -97,6 +97,7 @@ struct AnswerWatchTests {
   @Test func slowAnswersInARowAreNoStall() async throws {
     let (own, end) = try OwnedDescriptor.socketPair()
     let control = EngineControl(EngineConnection(passed: try #require(own.take())))
+    atTimeLimit { control.close() }
     let news = News()
     control.report(to: news.watch)
     let answered = Mutex(0)
@@ -109,7 +110,7 @@ struct AnswerWatchTests {
       // Its own time has started, and not before the last answer.
       try await news.time.started(number, of: Self.limit)
       news.time.pass(.milliseconds(3500))
-      try await onOwnThread {
+      try await onOwnThread(endedBy: end.descriptor) {
         _ = try readLine(from: end.descriptor)
         try writeAll(Data("ok\n".utf8), to: end.descriptor)
       }
@@ -121,6 +122,7 @@ struct AnswerWatchTests {
   @Test func theEndOfAConnectionEndsItsStall() async throws {
     let (own, end) = try OwnedDescriptor.socketPair()
     let control = EngineControl(EngineConnection(passed: try #require(own.take())))
+    atTimeLimit { control.close() }
     // This one was sent before anybody watched.
     control.post(.pause)
     let news = News()
@@ -135,7 +137,7 @@ struct AnswerWatchTests {
 
   /// Answers the next record on the channel as the engine does.
   private func answerRecord(on engineEnd: OwnedDescriptor) async throws {
-    try await onOwnThread {
+    try await onOwnThread(endedBy: engineEnd.descriptor) {
       var record = [UInt8](repeating: 0, count: 16)
       guard recv(engineEnd.descriptor, &record, 16, Int32(MSG_WAITALL)) == 16 else {
         throw POSIXError(.EIO)
@@ -149,6 +151,7 @@ struct AnswerWatchTests {
   /// one record after another.
   @Test func leaseEndsThatWaitForEachOtherAreNoStall() async throws {
     let (channel, engineEnd) = try EngineChannel.make()
+    atTimeLimit { channel.close() }
     let news = News()
     channel.report(to: news.watch)
     let ends = try (1...15).map { display in
@@ -166,6 +169,7 @@ struct AnswerWatchTests {
 
   @Test func aSilentChannelIsAStall() async throws {
     let (channel, engineEnd) = try EngineChannel.make()
+    atTimeLimit { channel.close() }
     let news = News()
     let watch = news.watch
     channel.report(to: watch)
