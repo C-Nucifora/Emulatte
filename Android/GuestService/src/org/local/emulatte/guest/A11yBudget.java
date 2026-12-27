@@ -190,12 +190,20 @@ final class A11yBudget {
             if (mPassedBy == 0 || mHandoffs != 0) {
                 return false;
             }
+            boolean compatible = false;
             for (Read active : mActive) {
-                if (active.mPlace > mPlace && active.mPlace != mPassedBy) {
+                if (active.mPlace <= mPlace) {
+                    continue;
+                }
+                if (active.mPlace != mPassedBy) {
                     return false;
                 }
+                // Either reservation or the retained targets can change after promotion.
+                // Growth is already in mKept, so count only the rest of this reservation.
+                long borrowed = active.mReserved - active.mGrowth;
+                compatible = need() <= mLimit - mKept - borrowed;
             }
-            return true;
+            return compatible;
         }
 
         /**

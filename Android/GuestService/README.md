@@ -1162,9 +1162,10 @@ focus changes and animations follow the usual order.
 One action can pass several waiting windows. Only the one that would have
 started gets priority automatically. Another window that could have started
 can yield once without gaining priority if its reservation and the action
-fit together and no other newer read is using the space. A second such
-wait protects its turn. A read that needs the entire budget keeps its
-protection from the first wait.
+still fit together and no other newer read is using the space. The guest
+checks the space again when the window yields, since other windows may
+have saved new controls in the meantime. A second wait protects its turn.
+A read that needs the entire budget keeps its place from the first wait.
 
 A click during an admitted clear, walk or write requests a new read.
 If a lock, editor change or lack of space prevents delivery, the next attempt

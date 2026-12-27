@@ -49,6 +49,8 @@ final class A11yBudgetTest {
         displaced(192L << 20, Long.MAX_VALUE, true);
         afterEdit(false);
         afterEdit(true);
+        afterGrowth(false);
+        afterGrowth(true);
         protectedClick();
         pressurePeers();
         settledClick();
@@ -464,6 +466,51 @@ final class A11yBudgetTest {
             check(next.enter(0, cache, () -> true, CACHED, demand));
         }
         check(budget.available() == 2 * A11yBudget.READ);
+    }
+
+    /** Publishing another screen can make a once-compatible pair too large. */
+    private static void afterGrowth(boolean publish) throws Exception {
+        A11yBudget budget = new A11yBudget(192L << 20);
+        A11yBudget.Cache cache = budget.new Cache();
+        long targets = 1L << 20;
+        long demand = budget.available() - A11yBudget.READ - targets / 2;
+        A11ySchedule one = new A11ySchedule(0);
+        A11ySchedule two = new A11ySchedule(0);
+        one.clicked(0);
+        two.clicked(0);
+        try (A11yBudget.Read large = budget.new Read();
+                A11yBudget.Read second = budget.new Read()) {
+            try (A11yBudget.Read press = budget.new Read()) {
+                try (A11yBudget.Read first = budget.new Read()) {
+                    try (A11yBudget.Read busy = budget.new Read()) {
+                        check(busy.enter(0, cache, () -> true, CACHED, Long.MAX_VALUE));
+                        check(!first.enter(0));
+                        check(!large.enter(0, cache, () -> true, CACHED, demand));
+                        check(!press.enter(0, cache, () -> true, one::takeClick, 0, one));
+                    }
+                    check(press.enter(0, cache, () -> true, one::takeClick, 0, one));
+                    check(first.enter(0));
+                    if (publish) {
+                        check(first.retain(targets, 0));
+                        first.sending(false);
+                        check(first.publish() == targets);
+                    } else {
+                        // Growth inside the click's reservation must count only once.
+                        check(press.retain(targets, 0));
+                        check(first.frame((int) targets));
+                        first.sending(true);
+                    }
+                    check(budget.available() < demand);
+                    check(!large.enter(0, cache, () -> true, CACHED, demand));
+                }
+            }
+            check(second.enter(0, cache, () -> true, two::takeClick, 0, two) != publish);
+            check(large.enter(0, cache, () -> true, CACHED, demand));
+        }
+        if (publish) {
+            budget.forget(targets);
+        }
+        check(budget.available() == 96L << 20);
     }
 
     /** Protection from younger clicks still lets a window use its own click. */
