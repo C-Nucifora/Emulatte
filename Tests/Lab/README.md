@@ -520,7 +520,12 @@ either order. It never wakes or unlocks the guest. A locked guest must unlock
 normally for the run to finish. The waits for adb and unlock have no deadline.
 Individual reads use the usual `--timeout`. Add `--dry-run` for a preview.
 
-Keep the JSON lines. The `appop` rows preserve the shell output and describe
+Init runs the script in the background. A grant can arrive after the final
+sample. Run the command again on the same boot just before the first
+install. Keep both sets of JSON lines. Compare `mode` and `time_ns` in
+the two `final` rows. Expect `early-window-missed` on the second run.
+
+The `appop` rows preserve the shell output and describe
 what the boot script would do if it saw that output. `early-window-missed`
 means adb first observed storage available or user 0 already unlocked.
 `installer-evidence` includes the current user, script file context, filtered
@@ -530,6 +535,11 @@ exit status means the record was unavailable. A zero exit can mean the script
 skipped the write. `possible_denials` are shell or command denials without a
 matching script path or PID. They need correlation with the init timestamps.
 The runner neither clears the logs nor requests root.
+
+In `installer-evidence`, `guest_recovery` lists any logcat lines where
+`EmulatteGuestService` reported `restarting for expansion file access` or
+`could not check expansion file access`. These describe a planned restart
+or a failed startup check. Use the `appop` rows to check the mode.
 
 Check `matches` against the samples. An early read error can precede a later
 success. `still-default` after a successful exit could mean an unmatched

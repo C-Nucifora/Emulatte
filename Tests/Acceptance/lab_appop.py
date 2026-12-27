@@ -16,24 +16,28 @@ CE = ("getprop", "sys.user.0.ce_available")
 BOOT = ("getprop", "sys.boot_completed")
 SCRIPT = "/system_ext/etc/emulatte/obb-access.sh"
 # Filter on Android. No full device logs, clearing, elevation or persistent tracing.
-FILTER = (" | sed -nE '/obb-access[.]sh|init[.]emulatte[.]rc|sys[.]user[.]0[.]ce_available"
+FILTER = ("obb-access[.]sh|init[.]emulatte[.]rc|sys[.]user[.]0[.]ce_available"
           "|emulatte-milestone: (boot|unlock)|avc: *denied.*(u:r:shell:s0|comm=\"(sh|cmd)\")"
-          "|(AppOps|appops).*org[.]local[.]emulatte[.]guest/p'")
-LOGS = {"logcat": ("set -o pipefail; logcat -b all -d -v monotonic" + FILTER,),
-        "kernel": ("set -o pipefail; dmesg" + FILTER,)}
+          "|(AppOps|appops).*org[.]local[.]emulatte[.]guest")
+# The monotonic prefix has no colon. Reject other tags quoting the guest.
+RECOVERY = ("^([^:]* )?EmulatteGuestService: "
+            "(restarting for|could not check) expansion file access$")
+LOGS = {"logcat": (f"set -o pipefail; logcat -b all -d -v monotonic | sed -nE '/{FILTER}|{RECOVERY}/p'",),
+        "kernel": (f"set -o pipefail; dmesg | sed -nE '/{FILTER}/p'",)}
 INFO = (("getprop", "ro.debuggable"), ("getprop", "ro.build.type"),
         ("getprop", "ro.build.fingerprint"))
 
 
 def preview(args):
     prefix = ["adb", "-s", args.adb or "<serial>"]
-    print("# Read only. Start before first boot. No lab installation, unlock or engine needed.")
+    print("# Read only. Start before first boot. No lab installation or engine needed.")
     print(shlex.join(prefix + ["wait-for-device"]))
     for command in (*INFO, BOOT, CE, STATE, GET):
         print(shlex.join([*prefix, "shell", *command]))
     print("# Repeat the boot, storage, user and app-op reads through boot and user 0 unlock.")
     for command in (USER, ("ls", "-lZ", SCRIPT), *LOGS.values(), GET):
         print(shlex.join([*prefix, "shell", *command]))
+    print("# A grant can arrive later. Run this case again on the same boot before the first install.")
 
 
 def read(args, *command):
@@ -68,12 +72,16 @@ def sample(args):
 
 
 def evidence(args):
-    lines, failures = [], {}
+    lines, recovery, failures = [], [], {}
     for source, command in LOGS.items():
         status, raw, error = read(args, *command)
         if status:
             failures[source] = error or f"exit {status}"
-        lines.extend(raw.splitlines())
+        for line in raw.splitlines():
+            if source == "logcat" and re.match(RECOVERY, line):
+                recovery.append(line)
+            else:
+                lines.append(line)
     lines = list(dict.fromkeys(lines))
     init = [line for line in lines if "avc:" not in line and
             any(tag in line for tag in ("obb-access.sh", "init.emulatte.rc", "sys.user.0.ce_available",
@@ -93,6 +101,7 @@ def evidence(args):
             candidates.append(line)
     return dict(init=init, exit_status=exits[-1] if exits else None, denials=denials,
                 possible_denials=candidates, log_errors=failures,
+                guest_recovery=list(dict.fromkeys(recovery)),
                 appops_log=[line for line in lines if PACKAGE in line and "avc:" not in line])
 
 

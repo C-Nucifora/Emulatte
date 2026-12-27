@@ -3,6 +3,7 @@
 from contextlib import redirect_stdout
 import io
 import json
+import shlex
 import subprocess
 import unittest
 from unittest.mock import patch
@@ -80,6 +81,48 @@ class InstallerAppOpTests(unittest.TestCase):
         self.assertEqual(evidence["matches"], ["early-window-missed", "other-user",
                                               "init-exit-not-observed", "still-default"])
 
+    def test_logcat_filter_keeps_only_the_two_guest_recovery_messages(self):
+        restart = "   12.345  123  123 I EmulatteGuestService: restarting for expansion file access"
+        failed = "   13.456  456  456 W EmulatteGuestService: could not check expansion file access"
+        init = "init: " + probe.SCRIPT + " (pid 123) exited with status 0"
+        denial = 'avc: denied { read } pid=123 comm="sh"'
+        log = "\n".join([init, restart, failed, denial, restart.replace("Emulatte", "OtherEmulatte"),
+                         failed + " details", "W EmulatteGuestService: java.io.IOException: private",
+                         "I Other: EmulatteGuestService: restarting for expansion file access"])
+
+        def filtered(source):
+            # Run only the sed stage of the adb shell command.
+            sed = shlex.split(probe.LOGS[source][0].split(" | ")[1])
+            self.assertEqual(sed[0], "sed")
+            return subprocess.check_output(sed, input=log + "\n", text=True)
+
+        self.assertEqual(filtered("kernel").splitlines(), [init, denial])
+        logcat = filtered("logcat")
+        self.assertEqual(logcat.splitlines(), [init, restart, failed, denial])
+        _, evidence = self.run_probe([("1", "true", "RUNNING_UNLOCKED", probe.OP + ": default")],
+                                     log=logcat)
+        self.assertEqual(evidence["guest_recovery"], [restart, failed])
+        self.assertEqual(evidence["init"], [init])
+        self.assertEqual(evidence["denials"], [denial])
+        self.assertEqual(evidence["possible_denials"], [])
+        self.assertEqual(evidence["appops_log"], [])
+        self.assertIn("still-default", evidence["matches"])
+        self.assertNotIn("source-allowed", evidence["matches"])
+
+    def test_rerun_before_install_can_observe_a_later_grant(self):
+        ready = ("1", "true", "RUNNING_UNLOCKED", probe.OP + ": default")
+        granted = (*ready[:3], probe.OP + ": allow")
+        rows, first = self.run_probe([("", "", "BOOTING", ready[3]), ready, ready, granted])
+        self.assertEqual(rows[-1]["mode"], "default")
+        self.assertIn("still-default", first["matches"])
+        self.assertEqual(first["guest_recovery"], [])
+        restart = "I EmulatteGuestService: restarting for expansion file access"
+        rows, later = self.run_probe([granted], log=restart)
+        self.assertEqual([row["mode"] for row in rows], ["allow", "allow"])
+        self.assertIn("early-window-missed", later["matches"])
+        self.assertIn("source-allowed", later["matches"])
+        self.assertEqual(later["guest_recovery"], [restart])
+
     def test_correlates_denials_and_preserves_the_exact_denied_output(self):
         denied = probe.OP + ": deny; rejectTime=+1m ago"
         direct = 'avc: denied { read } pid=123 comm="sh"'
@@ -103,6 +146,7 @@ class InstallerAppOpTests(unittest.TestCase):
             lab.main(["cases", "installer-appop", "--dry-run"])
         commands = output.getvalue()
         self.assertIn("cmd appops get --user 0", commands)
+        self.assertIn("before the first install", commands)
         for write in ("appops set", "setprop", "install -", "locksettings", "logcat -c", "keyevent",
                       "reboot", "dismiss-keyguard", " root", "settings put"):
             self.assertNotIn(write, commands)
