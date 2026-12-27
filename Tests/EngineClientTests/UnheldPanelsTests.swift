@@ -13,6 +13,10 @@ struct UnheldPanelsTests {
     struct State {
       var listed: Set<Int> = []
       var held: Set<Int> = []
+      /// Locks that carry a launcher's name. The manager writes none.
+      var named: Set<Int> = []
+      /// Runs while the manager holds a lock.
+      var duringHold: (@Sendable () async -> Void)?
       /// How many commands Android misses for a panel.
       var deaf: [Int: Int] = [:]
       /// Panels that leave the list by themselves after so many pauses.
@@ -40,6 +44,7 @@ struct UnheldPanelsTests {
           return Lock { self.state.withLock { _ = $0.held.remove(port) } }
         },
         unplug: { port in
+          await self.state.withLock { $0.duringHold }?()
           self.state.withLock { state in
             // Never without the lock, or a new window could lose its panel.
             if !state.held.contains(port) { state.unplugsHeld = true }
@@ -134,6 +139,67 @@ struct UnheldPanelsTests {
     await panels.look()
     for _ in 0..<100 { await Task.yield() }
     #expect(mac.state.withLock { $0.off.isEmpty && $0.pauses == 0 })
+  }
+
+  /// A fifteenth window looks for a panel at the very moment when the manager holds
+  /// the lock of the one that Android kept.
+  @Test func aNewWindowWaitsThroughTheManagersHold() async throws {
+    let mac = Mac()
+    let windows = Set(1...15).subtracting([8])
+    let taken = Mutex<[Int?]>([])
+    mac.state.withLock { state in
+      state.listed = Set(0...15)
+      state.held = windows
+      state.named = windows
+      state.duringHold = {
+        // The first look is inside the hold. The rest come after it.
+        let pauses = Mutex(0)
+        let first = AsyncStream.makeStream(of: Void.self)
+        Task {
+          let port = try? await PanelTurnover.take(
+            patience: .seconds(1000),
+            pause: { _ in
+              if pauses.withLock({ $0 += 1; return $0 }) == 1 { first.continuation.finish() }
+              try await Task.sleep(for: .milliseconds(1))
+            }, ports: { mac.state.withLock { $0.listed } },
+            lease: { ports in
+              mac.state.withLock { state in
+                let free = (1...15).first { !ports.contains($0) && !state.held.contains($0) }
+                if let free { state.held.insert(free) }
+                return free
+              }
+            }, hasWindow: { port in mac.state.withLock { $0.named.contains(port) } })
+          taken.withLock { $0.append(port) }
+          first.continuation.finish()
+        }
+        for await _ in first.stream {}
+      }
+    }
+    await mac.panels().look()
+    while taken.withLock({ $0.isEmpty }) { try await Task.sleep(for: .milliseconds(1)) }
+    #expect(taken.withLock { $0 } == [8])
+  }
+
+  @Test func fifteenWindowsAreRefusedAtOnce() async throws {
+    let port = try await PanelTurnover.take(
+      patience: .seconds(1000), pause: { _ in throw CancellationError() }, ports: { Set(0...15) },
+      lease: { _ -> Int? in nil }, hasWindow: { _ in true })
+    #expect(port == nil)
+  }
+
+  @Test func theWaitForAPanelEnds() async throws {
+    let port = try await PanelTurnover.take(
+      patience: .zero, pause: { _ in throw CancellationError() }, ports: { Set(0...15) },
+      lease: { _ -> Int? in nil }, hasWindow: { $0 != 8 })
+    #expect(port == nil)
+  }
+
+  @Test func aLockNamesItsLauncher() {
+    let owner = PanelOwner(session: "A1", process: 7)
+    #expect(PanelOwner(owner.text) == owner)
+    for text in ["", "A1", "A1:", ":7", "A1:0", "A1:-7", "A1:7:8", "A1:seven"] {
+      #expect(PanelOwner(text) == nil)
+    }
   }
 
   @Test func theLibrarySaysHowManyWindowsAreLeft() {
