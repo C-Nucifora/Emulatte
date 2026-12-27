@@ -370,11 +370,22 @@ final class A11yDeliveryTest {
         FOCUS, DISABLED, HIDDEN, SENSITIVE, PASSWORD, PARTIAL, FRAME, MISSING, ROLE, READ_ONLY,
         VIEW, CONNECTION, TASK, WINDOW_MOVED, EMBEDDED, TWO_WINDOWS, TWO_FIELDS, NO_INPUT,
         OTHER_DISPLAY, FINISH, RESTART, SAME_BYTES, SENSITIVE_SAME_BYTES, RECONNECT,
-        REFUSED, DURING_CHECK, DURING_WRITE, FOCUSED_SIBLING
+        REFUSED, DURING_CHECK, DURING_WRITE, FOCUSED_SIBLING, MASKED_FOCUS, WEB_UNAVAILABLE,
+        ROOT_UNAVAILABLE
     }
 
     private void showField(Field field, Gap gap, boolean middle) {
-        if (gap != Gap.EMBEDDED && gap != Gap.TWO_FIELDS && gap != Gap.FOCUSED_SIBLING) {
+        if (gap == Gap.WEB_UNAVAILABLE) {
+            AccessibilityNodeInfo page = new AccessibilityNodeInfo(42, 504, "form") {
+                @Override public String getClassName() { return "android.webkit.WebView"; }
+            };
+            page.focused = true;
+            page.children.add(middle ? null : field);
+            show(page);
+            return;
+        }
+        if (gap != Gap.EMBEDDED && gap != Gap.TWO_FIELDS && gap != Gap.FOCUSED_SIBLING
+                && gap != Gap.MASKED_FOCUS) {
             show(field);
             return;
         }
@@ -382,6 +393,12 @@ final class A11yDeliveryTest {
         if (gap == Gap.EMBEDDED) {
             field.parent = root.id;
             field.window = middle ? 44 : 43;
+        } else if (middle && gap == Gap.MASKED_FOCUS) {
+            AccessibilityNodeInfo masked = new AccessibilityNodeInfo(42, 502, "secret group");
+            AccessibilityNodeInfo child = new AccessibilityNodeInfo(42, 503, "secret child");
+            masked.password = child.password = child.editable = child.focused = true;
+            masked.children.add(child);
+            root.children.add(masked);
         } else if (middle && gap == Gap.FOCUSED_SIBLING) {
             AccessibilityNodeInfo sibling = new AccessibilityNodeInfo(42, 501, "other");
             sibling.focused = true;
@@ -421,7 +438,8 @@ final class A11yDeliveryTest {
             }
             if (turns == 4) {
                 check(wire.contains("\"event\":\"snapshot\""));
-                if (gap == Gap.PARTIAL || gap == Gap.FRAME) {
+                if (gap == Gap.PARTIAL || gap == Gap.FRAME || gap == Gap.ROOT_UNAVAILABLE
+                        || gap == Gap.WEB_UNAVAILABLE) {
                     A11ySchedule schedule = bridge.watches.iterator().next().schedule;
                     edit[0].confirmed();
                     check(!schedule.actionPending());
@@ -431,7 +449,8 @@ final class A11yDeliveryTest {
                     }
                     fresh.confirmed();
                     check(schedule.actionPending());
-                } else if (gap == Gap.TWO_FIELDS || gap == Gap.WINDOW_MOVED || gap == Gap.VIEW) {
+                } else if (gap == Gap.TWO_FIELDS || gap == Gap.WINDOW_MOVED || gap == Gap.VIEW
+                        || gap == Gap.MASKED_FOCUS) {
                     check(A11yWatch.committing(editor, 7) == null);
                 }
                 return true;
@@ -443,9 +462,14 @@ final class A11yDeliveryTest {
                     case REFUSED, DURING_CHECK, SAME_BYTES, SENSITIVE_SAME_BYTES ->
                             check(wire.isEmpty() && id(view) > 0);
                     case DURING_WRITE -> check(wire.contains("previousField") && bridge.nodes.isEmpty());
-                    case PARTIAL, FRAME -> {
+                    case MASKED_FOCUS -> {
+                        check(!wire.contains("secret child") && !wire.contains("secret group"));
+                        check(A11yWatch.committing(editor, 7) == null);
+                    }
+                    case PARTIAL, FRAME, ROOT_UNAVAILABLE, WEB_UNAVAILABLE -> {
                         check(wire.contains("\"truncated\":true"));
-                        check(wire.contains("\"focus\":null") == (gap == Gap.FRAME));
+                        check(wire.contains("\"focus\":null") ==
+                                (gap == Gap.FRAME || gap == Gap.ROOT_UNAVAILABLE));
                         check(A11yWatch.committing(editor, 7) == null);
                     }
                     default -> check(wire.contains("\"event\":\"snapshot\""));
@@ -481,6 +505,7 @@ final class A11yDeliveryTest {
                 case PARTIAL -> middle.text += "x".repeat(A11yTree.MAX_STRING_BYTES);
                 case FRAME -> middle.text += "x".repeat(4_096);
                 case MISSING -> bridge.windows.put(7, List.of());
+                case ROOT_UNAVAILABLE -> show(null);
                 case ROLE -> middle.multiLine = true;
                 case READ_ONLY -> middle.editable = false;
                 case VIEW -> middle.id++;
@@ -516,7 +541,8 @@ final class A11yDeliveryTest {
                         }
                     }
                 };
-                case NO_INPUT, DURING_WRITE, EMBEDDED, TWO_FIELDS, FOCUSED_SIBLING -> {}
+                case NO_INPUT, DURING_WRITE, EMBEDDED, TWO_FIELDS, FOCUSED_SIBLING,
+                        MASKED_FOCUS, WEB_UNAVAILABLE -> {}
             }
             next();
             return false;

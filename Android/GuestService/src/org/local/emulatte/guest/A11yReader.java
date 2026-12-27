@@ -176,7 +176,13 @@ final class A11yReader {
             return false;
         }
         // A cut can leave descendants unvisited by A11yTree's masking pass.
-        boolean secret = node.isSecret() || (cut && mIds.isSecret(node));
+        if (node.isSecret() || (cut && mIds.isSecret(node))) {
+            // A virtual child can have focus even when its password
+            // container does not. Keep only that fact.
+            boolean focused = containsFocus(node);
+            mConflict |= focused;
+            return focused;
+        }
         String role = A11yRole.of(node);
         boolean isWeb = "web".equals(role);
         // The same page can have several nested web areas. Even its first
@@ -184,20 +190,17 @@ final class A11yReader {
         if (isWeb && web == null) {
             web = node.mark;
         }
-        if (!secret) {
-            boolean inner = false;
-            for (A11yNode child : node.children) {
-                inner |= findFocus(child, web, cut);
-            }
-            if (inner) {
-                return true;
-            }
+        boolean inner = false;
+        for (A11yNode child : node.children) {
+            inner |= findFocus(child, web, cut);
+        }
+        if (inner) {
+            return true;
         }
         if (!node.focused || !node.visible) {
             return false;
         }
-        if (mEditor != null || mIncompleteWeb != null || secret || !node.enabled
-                || node.dataSensitive) {
+        if (mEditor != null || mIncompleteWeb != null || !node.enabled || node.dataSensitive) {
             mConflict = true;
         } else if (isWeb && cut && node.missingChildren) {
             mIncompleteWeb = web;
@@ -213,6 +216,18 @@ final class A11yReader {
             mConflict = true;
         }
         return true;
+    }
+
+    private static boolean containsFocus(A11yNode node) {
+        if (node.focused && node.visible) {
+            return true;
+        }
+        for (A11yNode child : node.children) {
+            if (containsFocus(child)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -278,6 +293,7 @@ final class A11yReader {
         mViewsRead++;
         AccessibilityNodeInfo root = ask(() -> windowInfo.getRoot(PREFETCH));
         if (root == null) {
+            mCut |= window.focused;
             return;
         }
         if (!window.key.accepts(key(root, root.getWindowId()), false, false, 0)) {
@@ -317,13 +333,17 @@ final class A11yReader {
             mViewsRead++;
             int index = i;
             AccessibilityNodeInfo child = ask(() -> info.getChild(index, PREFETCH));
-            if (child != null) {
-                boolean leashed = info.getChildId(i) == AccessibilityNodeInfo.LEASHED_NODE_ID;
-                if (accepts(node, info, child, leashed)) {
-                    visit(node, child, host, depth + 1);
-                } else {
-                    mCut = true;
-                }
+            if (child == null) {
+                // An immediate null also leaves this read incomplete. Only
+                // a timeout warrants skipping the rest of the app's views.
+                mCut = true;
+                continue;
+            }
+            boolean leashed = info.getChildId(i) == AccessibilityNodeInfo.LEASHED_NODE_ID;
+            if (accepts(node, info, child, leashed)) {
+                visit(node, child, host, depth + 1);
+            } else {
+                mCut = true;
             }
         }
         node.missingChildren |= node.children.size() != count;
