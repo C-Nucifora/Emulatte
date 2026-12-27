@@ -37,6 +37,17 @@ final class MacFolderSession {
     // must always be able to finish that operation, even when the Mac disconnects mid-write.
     // Only the class monitor protects publication, revocation and the pending reply.
     private Pending<?> mPending;
+    /** Whether the Mac refused the last request because another handle is replacing the file. */
+    private boolean mBusy;
+
+    /** Another handle has emptied this file and has not saved the new contents yet. */
+    static final class BusyException extends IOException {
+        private static final long serialVersionUID = 1L;
+
+        BusyException() {
+            super("The Mac file is being replaced.");
+        }
+    }
 
     private interface Decoder<T> {
         T read(JSONObject reply) throws IOException, RequestException, JSONException;
@@ -152,6 +163,8 @@ final class MacFolderSession {
         }
         if (!bool(reply, "ok")) {
             RequestHandler.requireString(reply, "error");
+            // The caller reads this once its pending result completes.
+            mBusy = "busy".equals(reply.opt("code"));
             return null;
         }
         return reply;
@@ -175,8 +188,8 @@ final class MacFolderSession {
             throw new IOException("Invalid Mac folder request size.");
         }
         // The user may have locked Android while this request waited behind another caller.
-        // Releasing a proxy still needs to close its handle on the Mac.
-        if (!op.equals("close") && !unlocked()) {
+        // Releasing a proxy still needs to free its handle on the Mac.
+        if (!op.equals("close") && !op.equals("abandon") && !unlocked()) {
             throw new IOException("Unlock Android to use the Mac folder.");
         }
         Pending<T> pending = new Pending<>(decoder, new CompletableFuture<>());
@@ -188,6 +201,7 @@ final class MacFolderSession {
             if (cancelled != null && cancelled.getAsBoolean()) {
                 throw new IOException("The Mac file open was cancelled.");
             }
+            mBusy = false;
             mPending = pending;
         }
         try {
@@ -202,7 +216,7 @@ final class MacFolderSession {
         }
         T result = pending.result().join();
         if (result == null) {
-            throw new IOException("Mac folder operation failed.");
+            throw mBusy ? new BusyException() : new IOException("Mac folder operation failed.");
         }
         return result;
     }
@@ -356,10 +370,18 @@ final class MacFolderSession {
         call("sync", Map.of("handle", handle), reply -> true);
     }
 
+    /** Also saves the new contents of a file that this handle was replacing. */
     synchronized void close(String handle) throws IOException {
         requireHandle(handle);
         mUsage.closed(handle);
         call("close", Map.of("handle", handle), reply -> true);
+    }
+
+    /** Closes without saving. The Mac keeps the original of a file that was being replaced. */
+    synchronized void abandon(String handle) throws IOException {
+        requireHandle(handle);
+        mUsage.closed(handle);
+        call("abandon", Map.of("handle", handle), reply -> true);
     }
 
     private void requireHandle(String handle) throws IOException {

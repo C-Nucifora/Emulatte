@@ -73,15 +73,18 @@ final class FolderAccess {
     var file: FileHandle
     let flags: Int32
     var state: State
+    /// A write failed, so the contents may be incomplete. That is final for this handle.
+    var failed = false
+
+    var writes: Bool { flags & O_ACCMODE != O_RDONLY }
   }
 
   /// The new contents of a file that Android is replacing. Until they are complete,
-  /// only Android sees them, through every handle and entry of that file.
+  /// only Android sees them, through every handle and entry of that file. Only the
+  /// owner can write them. Another writer would lose its edits if the owner gave up.
   private final class Draft {
-    /// The handle that emptied the file last. Its close says the contents are complete.
-    var owner: String
-    /// A write that failed leaves the contents incomplete for good.
-    var failed = false
+    /// The handle that emptied the file. Its close says the contents are complete.
+    let owner: String
     private let original: Darwin.stat
     let file: FileHandle
     let folder: URL
@@ -265,6 +268,7 @@ final class FolderAccess {
     }
     guard nodes[id]?.directory == false else { throw POSIXError(.EINVAL) }
     guard handles.count + drafts.count < maximumHandles else { throw POSIXError(.EMFILE) }
+    guard flags & O_ACCMODE == O_RDONLY || drafts[id] == nil else { throw POSIXError(.EBUSY) }
     let (pinned, entry) = try resolve(id, flags: flags)
     guard flags & O_ACCMODE == O_RDONLY || entry.writable else { throw POSIXError(.EACCES) }
     // An app can read a file back before Android has told the Mac of its close.
@@ -281,14 +285,8 @@ final class FolderAccess {
     guard let opened = handles[handle], opened.state == .pendingTruncate else {
       throw POSIXError(.EBADF)
     }
-    if let draft = drafts[opened.id] {
-      guard !isCancelled() else { throw CancellationError() }
-      guard ftruncate(draft.file.fileDescriptor, 0) == 0 else { throw Self.error() }
-      draft.owner = handle
-      draft.failed = false
-      handles[handle]?.state = .quarantined
-      return
-    }
+    // Both were opened before either emptied the file. The first one goes on.
+    guard drafts[opened.id] == nil else { throw POSIXError(.EBUSY) }
     // Checks the pinned file's identity and writability again after proxy setup.
     let entry = try resolve(opened.id, existing: opened.file).entry
     guard entry.writable else { throw POSIXError(.EACCES) }
@@ -301,7 +299,7 @@ final class FolderAccess {
     }
     let draft = try makeDraft(of: opened.id, owner: handle)
     guard !isCancelled() else { throw CancellationError() }
-    // Everyone who has the file open goes on with the new contents, as if the
+    // Everyone who has the file open reads the new contents from here on, as if the
     // original had been emptied.
     var files: [String: FileHandle] = [:]
     for (key, other) in handles where other.id == opened.id {
@@ -370,7 +368,6 @@ final class FolderAccess {
   private func publish(_ id: String) throws {
     guard let draft = drafts[id], let node = nodes[id], let parent = node.parent else { return }
     defer { drafts[id] = nil }
-    guard !draft.failed else { throw POSIXError(.EIO) }
     // A crash must not leave the new name with contents that never reached the disk.
     _ = try Self.io { Int(fsync(draft.file.fileDescriptor)) }
     let (folder, _) = try resolve(parent)
@@ -434,21 +431,19 @@ final class FolderAccess {
   }
 
   func write(_ handle: String, offset: Int64, data: Data) throws -> Int {
-    guard offset >= 0, offset <= Int64.max - Int64(data.count) else { throw POSIXError(.EINVAL) }
-    let (opened, entry) = try checked(handle)
-    guard opened.flags & O_ACCMODE != O_RDONLY else { throw POSIXError(.EBADF) }
-    guard entry.writable else { throw POSIXError(.EACCES) }
-    guard !data.isEmpty else { return 0 }
-    guard let draft = drafts[opened.id] else {
-      return try write(opened, handle: handle, entry: entry, offset: offset, data: data)
-    }
-    guard !draft.failed else { throw POSIXError(.EIO) }
+    guard let open = handles[handle], open.writes else { throw POSIXError(.EBADF) }
+    guard !open.failed else { throw POSIXError(.EIO) }
     do {
+      guard offset >= 0, offset <= Int64.max - Int64(data.count) else { throw POSIXError(.EINVAL) }
+      let (opened, entry) = try checked(handle)
+      if let draft = drafts[opened.id], draft.owner != handle { throw POSIXError(.EBUSY) }
+      guard entry.writable else { throw POSIXError(.EACCES) }
+      guard !data.isEmpty else { return 0 }
       let written = try write(opened, handle: handle, entry: entry, offset: offset, data: data)
       guard written > 0 else { throw POSIXError(.EIO) }
       return written
     } catch {
-      draft.failed = true
+      handles[handle]?.failed = true
       throw error
     }
   }
@@ -495,6 +490,7 @@ final class FolderAccess {
   /// take the original's place now. Later writes go straight to it.
   func sync(_ handle: String) throws {
     let (opened, _) = try checked(handle)
+    guard !opened.failed else { throw POSIXError(.EIO) }
     if let draft = drafts[opened.id] {
       // Syncing the temporary file alone would lose acknowledged edits on disconnect.
       guard draft.owner == handle else { throw POSIXError(.EBUSY) }
@@ -503,10 +499,29 @@ final class FolderAccess {
     _ = try Self.io { Int(fsync(opened.file.fileDescriptor)) }
   }
 
+  /// Also puts the contents that this handle wrote in the original's place, unless a write failed.
   func close(_ handle: String) throws {
-    guard let opened = handles.removeValue(forKey: handle) else { throw POSIXError(.EBADF) }
+    let (opened, replaced) = try release(handle)
     defer { try? opened.file.close() }
-    if drafts[opened.id]?.owner == handle { try publish(opened.id) }
+    guard replaced else { return }
+    guard !opened.failed else {
+      drafts[opened.id] = nil
+      throw POSIXError(.EIO)
+    }
+    try publish(opened.id)
+  }
+
+  /// Closes without publishing. The original stays as it is, and new contents that this handle
+  /// owns are dropped.
+  func abandon(_ handle: String) throws {
+    let (opened, replaced) = try release(handle)
+    if replaced { drafts[opened.id] = nil }
+    try? opened.file.close()
+  }
+
+  private func release(_ handle: String) throws -> (opened: Handle, replaced: Bool) {
+    guard let opened = handles.removeValue(forKey: handle) else { throw POSIXError(.EBADF) }
+    return (opened, drafts[opened.id]?.owner == handle)
   }
 
   private func checked(

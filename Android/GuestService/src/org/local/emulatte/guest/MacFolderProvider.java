@@ -37,6 +37,8 @@ public final class MacFolderProvider extends DocumentsProvider {
     private static final Uri ROOTS = DocumentsContract.buildRootsUri(AUTHORITY);
     private static final Uri DOCUMENTS = Uri.parse("content://" + AUTHORITY + "/document");
     private static final String UNAVAILABLE = "The Mac folder is unavailable.";
+    private static final String BUSY =
+            "Another app is still saving this Mac file. Try again when it has finished.";
     private static final String[] ROOT_COLUMNS = {
         Root.COLUMN_ROOT_ID, Root.COLUMN_DOCUMENT_ID, Root.COLUMN_TITLE, Root.COLUMN_SUMMARY,
         Root.COLUMN_FLAGS, Root.COLUMN_MIME_TYPES
@@ -239,66 +241,86 @@ public final class MacFolderProvider extends DocumentsProvider {
             throw new FileNotFoundException(UNAVAILABLE);
         }
         try {
-            String handle;
-            // An open can wait behind another request.
-            synchronized (session) {
-                if (signal != null) {
-                    signal.throwIfCanceled();
-                }
-                handle = session.open(documentId, mode, truncate, Binder.getCallingUid());
-            }
-            MacFile file = new MacFile(session, handle, access, signal);
-            return file.open(storage, truncate);
+            return new MacFile(session, documentId, mode, access, truncate, signal)
+                    .open(storage, Binder.getCallingUid());
         } catch (IOException | ErrnoException e) {
             if (signal != null) {
                 signal.throwIfCanceled();
             }
-            throw new FileNotFoundException(UNAVAILABLE);
+            throw new FileNotFoundException(
+                    e instanceof MacFolderSession.BusyException ? BUSY : UNAVAILABLE);
         }
     }
 
     private final class MacFile extends ProxyFileDescriptorCallback {
         private final MacFolderSession mSession;
-        private final String mHandle;
+        private final String mDocument;
+        private final String mMode;
         private final int mAccess;
+        private final boolean mTruncate;
         private final CancellationSignal mSignal;
         private final AtomicBoolean mReleased = new AtomicBoolean();
+        /** Null until the Mac has opened the file. No app has the descriptor before that. */
+        private volatile String mHandle;
+        /** Android has no size for the proxy, so no app may get it. */
+        private volatile boolean mSizeUnknown;
+        /**
+         * A write or the open itself failed, on either side. Then the contents may be incomplete.
+         * No later write or sync goes through, and the release does not save them.
+         */
+        private volatile boolean mFailed;
 
-        MacFile(MacFolderSession session, String handle, int access, CancellationSignal signal) {
+        MacFile(MacFolderSession session, String document, String mode, int access,
+                boolean truncate, CancellationSignal signal) {
             mSession = session;
-            mHandle = handle;
+            mDocument = document;
+            mMode = mode;
             mAccess = access;
+            mTruncate = truncate;
             mSignal = signal;
         }
 
-        ParcelFileDescriptor open(StorageManager storage, boolean truncate)
+        /**
+         * Creates the proxy before it asks the Mac to open the file. Android looks the new proxy up
+         * through the same queue that carries the release of a file an app has just closed, and
+         * the lookup comes second. So an app that saves, closes and opens again has its save on
+         * the Mac by now, and only a real second writer finds the file busy.
+         */
+        ParcelFileDescriptor open(StorageManager storage, int uid)
                 throws IOException, ErrnoException {
             ParcelFileDescriptor descriptor = null;
+            boolean opened = false;
             try {
                 checkAccess("open");
-                // Proxy setup can call onGetSize, which needs the session monitor.
+                // Proxy setup calls onGetSize, which needs the session monitor.
                 descriptor = storage.openProxyFileDescriptor(mAccess, this, fileHandler());
-                if (descriptor == null) {
+                if (descriptor == null || mSizeUnknown) {
                     throw new IOException(UNAVAILABLE);
                 }
+                // An open can wait behind another request.
                 synchronized (mSession) {
                     checkAccess("open");
-                    if (truncate) {
+                    mHandle = mSession.open(mDocument, mMode, mTruncate, uid);
+                    checkAccess("open");
+                    if (mTruncate) {
                         // This commits the open. A later cancellation applies to subsequent I/O.
                         mSession.truncate(mHandle, () -> mReleased.get() || cancelled());
                     }
                 }
+                opened = true;
                 return descriptor;
-            } catch (IOException | ErrnoException | RuntimeException e) {
-                // Closing a newly created proxy may also queue onRelease on the handler.
-                try {
-                    if (descriptor != null) {
-                        descriptor.close();
+            } finally {
+                if (!opened) {
+                    mFailed = true;
+                    // Closing a newly created proxy also queues onRelease on the handler.
+                    try {
+                        if (descriptor != null) {
+                            descriptor.close();
+                        }
+                    } finally {
+                        onRelease();
                     }
-                } finally {
-                    onRelease();
                 }
-                throw e;
             }
         }
 
@@ -326,13 +348,27 @@ public final class MacFolderProvider extends DocumentsProvider {
                 return result;
             } catch (IOException e) {
                 checkAccess(operation);
-                throw new ErrnoException(operation, OsConstants.EIO);
+                throw new ErrnoException(operation, e instanceof MacFolderSession.BusyException
+                        ? OsConstants.EBUSY : OsConstants.EIO);
             }
         }
 
         @Override
         public long onGetSize() throws ErrnoException {
-            return perform("size", session -> session.size(mHandle));
+            String handle = mHandle;
+            if (handle != null) {
+                return perform("size", session -> session.size(handle));
+            }
+            if (mTruncate) {
+                return 0;
+            }
+            try {
+                return perform("size", session -> session.stat(mDocument).size());
+            } catch (ErrnoException e) {
+                // An error here would make Android give up the loop that serves all open files.
+                mSizeUnknown = true;
+                return 0;
+            }
         }
 
         @Override
@@ -348,23 +384,37 @@ public final class MacFolderProvider extends DocumentsProvider {
             if ((mAccess & ParcelFileDescriptor.MODE_WRITE_ONLY) == 0) {
                 throw new ErrnoException("write", OsConstants.EBADF);
             }
-            // The proxy expects a full write. A host write can complete only part of it.
-            int written = 0;
-            do {
-                int start = written;
-                byte[] bytes = start == 0 ? data : Arrays.copyOfRange(data, start, size);
-                int count = perform("write",
-                        session -> session.write(mHandle, offset + start, size - start, bytes));
-                if (count == 0 && size > 0) {
-                    throw new ErrnoException("write", OsConstants.EIO);
-                }
-                written += count;
-            } while (written < size);
-            return written;
+            requireComplete("write");
+            boolean complete = false;
+            try {
+                // The proxy expects a full write. A host write can complete only part of it.
+                int written = 0;
+                do {
+                    int start = written;
+                    byte[] bytes = start == 0 ? data : Arrays.copyOfRange(data, start, size);
+                    int count = perform("write",
+                            session -> session.write(mHandle, offset + start, size - start, bytes));
+                    if (count == 0 && size > 0) {
+                        throw new ErrnoException("write", OsConstants.EIO);
+                    }
+                    written += count;
+                } while (written < size);
+                complete = true;
+                return written;
+            } finally {
+                mFailed |= !complete;
+            }
+        }
+
+        private void requireComplete(String operation) throws ErrnoException {
+            if (mFailed) {
+                throw new ErrnoException(operation, OsConstants.EIO);
+            }
         }
 
         @Override
         public void onFsync() throws ErrnoException {
+            requireComplete("fsync");
             perform("fsync", session -> {
                 session.sync(mHandle);
                 return null;
@@ -376,8 +426,16 @@ public final class MacFolderProvider extends DocumentsProvider {
             if (!mReleased.compareAndSet(false, true)) {
                 return;
             }
+            String handle = mHandle;
+            if (handle == null) {
+                return;
+            }
             try {
-                mSession.close(mHandle);
+                if (mFailed) {
+                    mSession.abandon(handle);
+                } else {
+                    mSession.close(handle);
+                }
             } catch (IOException ignored) {
                 // The Mac also closes its handles on disconnect.
             }

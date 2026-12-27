@@ -318,7 +318,8 @@ class SectionTests(unittest.TestCase):
     def test_codes_in_sections(self):
         for heading, text in SECTIONS.items():
             allowed = {code for name in mentioned(text)
-                       for code in OPERATIONS[name].get("codes", [])}
+                       for op in (OPERATIONS[name], *OPERATIONS[name].get("guest_ops", {}).values())
+                       for code in op.get("codes", [])}
             for code in re.findall(r'"code":"(\w+)"|`code` `(\w+)`', text):
                 code = "".join(code)
                 with self.subTest(section=heading, code=code):

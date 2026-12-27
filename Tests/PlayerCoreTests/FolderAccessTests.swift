@@ -263,20 +263,137 @@
       }
     }
 
-    @Test func anotherWriterCannotConfirmAnUnfinishedReplacement() throws {
+    /// It would lose its edits if the first one gave up, after being told that they were saved.
+    @Test(arguments: [("rw", false), ("wa", false), ("w", true), ("wt", true), ("rwt", true)])
+    func aSecondWriterIsRefusedAndTheFirstSaveArrives(mode: String, replaces: Bool) throws {
       try withDocument { url, access, id in
         let owner = try access.open(id, mode: "wt", prepareTruncate: true)
         try access.truncate(owner) { false }
         _ = try access.write(owner, offset: 0, data: Data("one".utf8))
-        let editor = try access.open(id, mode: "rw", prepareTruncate: false)
-        _ = try access.write(editor, offset: 3, data: Data(" two".utf8))
-
-        #expect(throws: POSIXError(.EBUSY)) { try access.sync(editor) }
+        #expect(throws: POSIXError(.EBUSY)) {
+          try access.open(id, mode: mode, prepareTruncate: replaces)
+        }
+        _ = try access.write(owner, offset: 3, data: Data(" whole save".utf8))
         #expect(try Data(contentsOf: url) == original)
         try access.close(owner)
-        try access.sync(editor)
+        #expect(try Data(contentsOf: url) == Data("one whole save".utf8))
+
+        try replace(id, in: access, with: Data("the next one".utf8))
+        #expect(try Data(contentsOf: url) == Data("the next one".utf8))
+      }
+    }
+
+    /// Both opened the file before either emptied it.
+    @Test func onlyOneOfTwoWaitingReplacementsGoesOn() throws {
+      try withDocument { url, access, id in
+        let first = try access.open(id, mode: "wt", prepareTruncate: true)
+        let second = try access.open(id, mode: "wt", prepareTruncate: true)
+        try access.truncate(first) { false }
+        #expect(throws: POSIXError(.EBUSY)) { try access.truncate(second) { false } }
+        _ = try access.write(first, offset: 0, data: Data("first".utf8))
+        try access.abandon(second)
+        try access.close(first)
+        #expect(try Data(contentsOf: url) == Data("first".utf8))
+      }
+    }
+
+    @Test func aWriterThatWasThereFirstCannotJoinAReplacement() throws {
+      try withDocument { url, access, id in
+        let early = try access.open(id, mode: "rw", prepareTruncate: false)
+        _ = try access.write(early, offset: 0, data: Data("X".utf8))
+        let owner = try access.open(id, mode: "wt", prepareTruncate: true)
+        try access.truncate(owner) { false }
+        _ = try access.write(owner, offset: 0, data: Data("replaced".utf8))
+        #expect(throws: POSIXError(.EBUSY)) {
+          try access.write(early, offset: 0, data: Data("Y".utf8))
+        }
+        #expect(throws: POSIXError(.EIO)) { try access.sync(early) }
+        try access.close(early)
+        #expect(try Data(contentsOf: url) == Data("X".utf8) + original.dropFirst())
+        try access.close(owner)
+        #expect(try Data(contentsOf: url) == Data("replaced".utf8))
+      }
+    }
+
+    @Test(arguments: ["w", "wt", "rwt"])
+    func abandoningAReplacementKeepsTheOriginal(mode: String) throws {
+      try withDocument { url, access, id in
+        let handle = try access.open(id, mode: mode, prepareTruncate: true)
+        try access.truncate(handle) { false }
+        _ = try access.write(handle, offset: 0, data: Data("half".utf8))
+        let reader = try access.open(id, mode: "r", prepareTruncate: false)
+        #expect(try access.read(reader, offset: 0, size: 100) == Data("half".utf8))
+        try access.abandon(handle)
+        #expect(try Data(contentsOf: url) == original)
+        // What it was reading is gone. Opening the file again gives the original.
+        #expect(throws: POSIXError.self) { try access.read(reader, offset: 0, size: 100) }
+        try access.close(reader)
+        let later = try access.open(id, mode: "r", prepareTruncate: false)
+        #expect(try access.read(later, offset: 0, size: 100) == original)
+        try access.close(later)
+        #expect(throws: POSIXError(.EBADF)) { try access.abandon(handle) }
+
+        let editor = try access.open(id, mode: "rw", prepareTruncate: false)
+        _ = try access.write(editor, offset: 0, data: Data("X".utf8))
         try access.close(editor)
-        #expect(try Data(contentsOf: url) == Data("one two".utf8))
+        #expect(try Data(contentsOf: url) == Data("X".utf8) + original.dropFirst())
+      }
+    }
+
+    /// The handle goes in every case, or files that failed would use up the share's allowance.
+    @Test func abandoningAnyOtherHandleOnlyClosesIt() throws {
+      try withFolder { root, _ in
+        let url = root.appending(path: "note.txt")
+        try original.write(to: url)
+        let access = try FolderAccess(folder: root, maximumHandles: 3)
+        let id = try #require(try access.list(access.root.id).first).id
+        for _ in 0..<4 {
+          let reader = try access.open(id, mode: "r", prepareTruncate: false)
+          let editor = try access.open(id, mode: "rw", prepareTruncate: false)
+          let waiting = try access.open(id, mode: "wt", prepareTruncate: true)
+          for handle in [reader, editor, waiting] { try access.abandon(handle) }
+        }
+        #expect(try Data(contentsOf: url) == original)
+        #expect(throws: POSIXError(.EBADF)) { try access.abandon("unknown") }
+
+        // Another handle's replacement goes on.
+        let reader = try access.open(id, mode: "r", prepareTruncate: false)
+        let owner = try access.open(id, mode: "wt", prepareTruncate: true)
+        try access.close(reader)
+        try access.truncate(owner) { false }
+        _ = try access.write(owner, offset: 0, data: Data("whole".utf8))
+        let other = try access.open(id, mode: "r", prepareTruncate: false)
+        try access.abandon(other)
+        try access.close(owner)
+        #expect(try Data(contentsOf: url) == Data("whole".utf8))
+      }
+    }
+
+    @Test func nothingIsSavedAfterAFailedWrite() throws {
+      try withDocument { url, access, id in
+        let handle = try access.open(id, mode: "wt", prepareTruncate: true)
+        try access.truncate(handle) { false }
+        _ = try access.write(handle, offset: 0, data: Data("half".utf8))
+        #expect(throws: POSIXError(.EFBIG)) {
+          try access.write(handle, offset: 1 << 50, data: Data("y".utf8))
+        }
+        #expect(throws: POSIXError(.EIO)) { try access.sync(handle) }
+        #expect(throws: POSIXError(.EIO)) { try access.close(handle) }
+        #expect(try Data(contentsOf: url) == original)
+      }
+    }
+
+    @Test func aSyncedSaveStaysWhenALaterWriteFails() throws {
+      try withDocument { url, access, id in
+        let handle = try access.open(id, mode: "wt", prepareTruncate: true)
+        try access.truncate(handle) { false }
+        _ = try access.write(handle, offset: 0, data: Data("synced".utf8))
+        try access.sync(handle)
+        #expect(throws: POSIXError(.EFBIG)) {
+          try access.write(handle, offset: 1 << 50, data: Data("y".utf8))
+        }
+        try access.abandon(handle)
+        #expect(try Data(contentsOf: url) == Data("synced".utf8))
       }
     }
 
@@ -366,13 +483,16 @@
 
     @Test func writesPastWhatTheDiskCanHoldAreRefused() throws {
       try withDocument { url, access, id in
-        let handle = try access.open(id, mode: "rw", prepareTruncate: false)
         for offset in [Int64.max - 1, 1 << 50] {
+          // A failed write is final for its handle.
+          let handle = try access.open(id, mode: "rw", prepareTruncate: false)
           #expect(throws: POSIXError(.EFBIG)) {
             try access.write(handle, offset: offset, data: Data("x".utf8))
           }
+          try access.abandon(handle)
         }
         #expect(try Data(contentsOf: url) == original)
+        let handle = try access.open(id, mode: "rw", prepareTruncate: false)
         // A gap that the disk has room for is ordinary.
         #expect(try access.write(handle, offset: 1 << 20, data: Data("x".utf8)) == 1)
         #expect(try access.size(handle) == 1 << 20 + 1)

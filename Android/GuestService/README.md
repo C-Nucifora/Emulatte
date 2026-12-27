@@ -765,10 +765,21 @@ After `{"v":1,"ok":true}`, the guest sends request frames with `v` and `op`. The
 | `write` | `handle`, `offset`, `size`, followed by raw bytes | `size` written |
 | `sync` | `handle` | no extra fields |
 | `close` | `handle` | no extra fields |
+| `abandon` | `handle` | no extra fields |
 
 An entry is `{id, name, directory, size, modified, writable}`, with `modified` in milliseconds since the epoch. Each read or write chunk is at most 1 MiB.
 
-For a truncating open, `prepare` leaves the file intact. The pending handle reports zero size and accepts no data operations. After Android creates the proxy descriptor and checks access again, it sends `truncate` once. The Mac rechecks the file identity before clearing it. Closing an unconfirmed handle preserves the original contents.
+The guest creates Android's proxy descriptor before it asks the Mac to open the file. Android's kernel [queues the release of a closed file](https://android.googlesource.com/kernel/common/+/refs/heads/android16-6.12/fs/fuse/file.c#104) ahead of the lookup of the new proxy, and the guest handles both in that order. An app that saves a file, closes it and opens it again at once therefore finds its save on the Mac.
+
+For a truncating open, `prepare` leaves the file intact. The pending handle reports zero size and accepts no data operations. After checking access again, the guest sends `truncate` once. The Mac rechecks the file identity before clearing it. Closing an unconfirmed handle preserves the original contents.
+
+From `truncate` on, the Mac collects the new contents beside the original. `close` puts them in its place, and so does `sync`. Until then, an app that reads the file sees the new contents as far as they go. If they are dropped, that app gets an error and finds the original when it opens the file again. A file that was empty has nothing to keep, so its new contents go straight into it. So do edits with `rw` or `wa`.
+
+`abandon` closes a handle without saving. If this handle emptied the file, the Mac drops the new contents and keeps the original. It refuses only a handle that it does not know. A failed write is final for its handle, on both sides. That includes a write that the guest refuses, because Android is locked or the app cancelled its open, and that the Mac never hears of. Later writes and `sync` on that handle fail, and the guest sends `abandon` when the app closes it. An app that closes a file early without a failed write looks the same as one that has finished.
+
+While one handle is replacing a file, no other can write to it. A second writer would lose its edits if the first one gave up. The Mac answers its `open`, `prepare`, `truncate`, `write` or `sync` with `"code":"busy"`. The app that opens the file gets a `FileNotFoundException`, the only error that Android expects from an open, with the text "Another app is still saving this Mac file. Try again when it has finished." An app that already had the file open for writing gets `EBUSY` from its next write.
+
+A Mac app from before `abandon` cannot read the request and ends the share. The original is safe. The Mac app's library then says that the folder is no longer shared, and the person has to share it again.
 
 In Android's file picker the root is called "Mac". Apps can browse, read, write and create files and folders, subject to the Mac's permissions. Rename, delete, move and copy operations are not provided. Only one Mac folder can be shared at a time, and it stays shared until the connection closes. Locking hides it and blocks access, apart from closing open handles.
 
@@ -1190,7 +1201,7 @@ The reply does not wait for provider updates. When a provider [observes the chan
 | `refused` | The guest or Android refused the operation. |
 | `aborted` | Android cancelled the installation. |
 | `cancelled` | The user cancelled the uninstall in Android. |
-| `busy` | Another `clipboard.watch` or accessibility session is already open. |
+| `busy` | Another `clipboard.watch` or accessibility session is already open. From the Mac in a folder share, another handle is replacing the file. |
 | `unsupported` | No activity in the app accepts the offered content. |
 | `unavailable` | Android did not start the accessibility bridge, or must restart before the service can reach expansion files. |
 | `disabled` | No accessibility session is open with that grant. |
@@ -1240,7 +1251,7 @@ To add an operation, add its entry to `protocol.json`, add rows to the operation
 },
 ```
 
-A type is `string`, `integer`, `number`, `boolean`, `any` for a value with more than one type, a one item array or an object. `?` after a field name makes it optional. `lock` is `any`, `unlocked`, or `content` for a stream that connects at any time and sends personal data only while unlocked. The `node_rules` on `a11y.watch` describe how to interpret node references and ranges. The other keys are `reply`, `events`, `bytes` and `reply_bytes` for raw bytes, `one_of`, `followups` for later messages from the Mac, `guest_ops` for requests from the guest and `matched_text` for error text that a client matches on.
+A type is `string`, `integer`, `number`, `boolean`, `any` for a value with more than one type, a one item array or an object. `?` after a field name makes it optional. `lock` is `any`, `unlocked`, or `content` for a stream that connects at any time and sends personal data only while unlocked. The `node_rules` on `a11y.watch` describe how to interpret node references and ranges. The other keys are `reply`, `events`, `bytes` and `reply_bytes` for raw bytes, `one_of`, `followups` for later messages from the Mac, `guest_ops` for requests from the guest, whose `codes` come from the Mac, and `matched_text` for error text that a client matches on.
 
 A known mismatch is an expected failure in the tests. Once it is fixed, the run fails with an unexpected success until you delete that finding.
 

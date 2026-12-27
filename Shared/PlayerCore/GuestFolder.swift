@@ -55,7 +55,8 @@ private struct FolderChannel {
 
   private struct Command: Decodable {
     enum Op: String, Decodable {
-      case stat, list, child, create, open, prepare, truncate, size, read, write, sync, close
+      case stat, list, child, create, open, prepare, truncate, size, read, write, sync,
+        close, abandon
     }
     let v: Int
     let op: Op
@@ -78,6 +79,8 @@ private struct FolderChannel {
     let v = 1
     var ok = true
     var error: String?
+    /// `busy` while another handle is replacing the file.
+    var code: String?
     var entry: FolderAccess.Entry?
     var done: Bool?
     var child: Bool?
@@ -113,7 +116,11 @@ private struct FolderChannel {
     } catch let error as GuestError {
       throw error
     } catch {
-      try send(Reply(ok: false, error: "The Mac could not complete the file operation."))
+      let busy = (error as? POSIXError)?.code == .EBUSY
+      try send(
+        Reply(
+          ok: false, error: "The Mac could not complete the file operation.",
+          code: busy ? "busy" : nil))
       return
     }
     switch answer {
@@ -177,6 +184,8 @@ private struct FolderChannel {
       try files.sync(request.require(request.handle))
     case .close:
       try files.close(request.require(request.handle))
+    case .abandon:
+      try files.abandon(request.require(request.handle))
     }
     return .single(Reply())
   }

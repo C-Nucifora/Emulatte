@@ -100,6 +100,38 @@
       }
     }
 
+    @Test func aSecondWriterIsToldThatTheFileIsBusyAndAbandonKeepsTheOriginal() async throws {
+      try await withTemporaryFolder { folder in
+        let file = folder.appending(path: "notes.txt")
+        let contents = Data("years of notes".utf8)
+        try contents.write(to: file)
+        try await withFolder(folder) { guest, root in
+          let failure = "The Mac could not complete the file operation."
+          try guest.reply(#"{"v":1,"ok":true}"#)
+          try guest.reply(#"{"v":1,"op":"list","id":"\#(root)"}"#)
+          let id = try guest.fileID(name: "notes.txt", size: contents.count)
+          try guest.expectRequest(["v": 1, "ok": true, "done": true])
+          let handle = try guest.openFile(id, mode: "wt", op: "prepare")
+          try guest.reply(#"{"v":1,"op":"truncate","handle":"\#(handle)"}"#)
+          try guest.expectRequest(["v": 1, "ok": true])
+          try guest.writeFile(Data("new".utf8), to: handle)
+          try guest.expectRequest(["v": 1, "ok": true, "size": 3])
+
+          try guest.reply(#"{"v":1,"op":"open","id":"\#(id)","mode":"rw"}"#)
+          try guest.expectRequest(["v": 1, "ok": false, "error": failure, "code": "busy"])
+          try guest.reply(#"{"v":1,"op":"abandon","handle":"\#(handle)"}"#)
+          try guest.expectRequest(["v": 1, "ok": true])
+          // Any other error has no code, and the share goes on.
+          try guest.reply(#"{"v":1,"op":"abandon","handle":"\#(handle)"}"#)
+          try guest.expectRequest(["v": 1, "ok": false, "error": failure])
+          let editor = try guest.openFile(id, mode: "rw")
+          try guest.reply(#"{"v":1,"op":"close","handle":"\#(editor)"}"#)
+          try guest.expectRequest(["v": 1, "ok": true])
+        }
+        #expect(try Data(contentsOf: file) == contents)
+      }
+    }
+
     @Test func createsAndWritesAFileInTheSelectedFolder() async throws {
       try await withTemporaryFolder { folder in
         let contents = Data([0xff, 0, 0x41, 0x0a])

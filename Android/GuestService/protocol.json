@@ -167,14 +167,15 @@
         "list": {"request": {"id": "string"}, "reply": {"entry?": {"id": "string", "name": "string", "directory": "boolean", "size": "integer", "modified": "integer", "writable": "boolean"}, "done?": "boolean"}},
         "child": {"request": {"parent": "string", "id": "string"}, "reply": {"child": "boolean"}},
         "create": {"request": {"parent": "string", "name": "string", "directory": "boolean"}, "reply": {"entry": {"id": "string", "name": "string", "directory": "boolean", "size": "integer", "modified": "integer", "writable": "boolean"}}},
-        "open": {"request": {"id": "string", "mode": "string"}, "reply": {"handle": "string"}},
-        "prepare": {"request": {"id": "string", "mode": "string"}, "reply": {"handle": "string"}},
-        "truncate": {"request": {"handle": "string"}},
+        "open": {"request": {"id": "string", "mode": "string"}, "reply": {"handle": "string"}, "codes": ["busy"]},
+        "prepare": {"request": {"id": "string", "mode": "string"}, "reply": {"handle": "string"}, "codes": ["busy"]},
+        "truncate": {"request": {"handle": "string"}, "codes": ["busy"]},
         "size": {"request": {"handle": "string"}, "reply": {"size": "integer"}},
         "read": {"request": {"handle": "string", "offset": "integer", "size": "integer"}, "reply": {"size": "integer"}, "reply_bytes": true},
-        "write": {"request": {"handle": "string", "offset": "integer", "size": "integer"}, "bytes": true, "reply": {"size": "integer"}},
-        "sync": {"request": {"handle": "string"}},
-        "close": {"request": {"handle": "string"}}
+        "write": {"request": {"handle": "string", "offset": "integer", "size": "integer"}, "bytes": true, "reply": {"size": "integer"}, "codes": ["busy"]},
+        "sync": {"request": {"handle": "string"}, "codes": ["busy"]},
+        "close": {"request": {"handle": "string"}},
+        "abandon": {"request": {"handle": "string"}}
       },
       "codes": ["locked"],
       "lock": "unlocked"

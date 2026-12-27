@@ -164,7 +164,9 @@ class SchemaTests(unittest.TestCase):
                 for followup, message in op.get("followups", {}).items():
                     self.message(message, followup)
                 for guest_op, message in op.get("guest_ops", {}).items():
-                    self.message(message, f"{name}.{guest_op}")
+                    self.message(message, f"{name}.{guest_op}", ("codes",))
+                    if "codes" in message:
+                        self.strings(message["codes"], f"{name}.{guest_op}.codes")
 
 
 class VirtualWindowTests(unittest.TestCase):
@@ -331,6 +333,15 @@ class GuestServiceTests(unittest.TestCase):
             for text in op.get("matched_text", []):
                 with self.subTest(op=name, text=text):
                     self.assertTrue(re.search(rf'"[^"\n]*{re.escape(text)}', scope), text)
+
+    def test_the_guest_knows_the_codes_that_the_mac_answers_with(self):
+        for name, op in OPERATIONS.items():
+            answers = {code for message in op.get("guest_ops", {}).values()
+                       for code in message.get("codes", [])}
+            for code in answers:
+                with self.subTest(op=name, code=code):
+                    self.assertIn(f'"{code}".equals(', self.java.scope(name))
+                    self.assertIn(f'"{code}"', pc.Swift().files["GuestFolder"])
 
     def test_lock_queries_go_to_the_system_services(self):
         """KeyguardManager reports an unlocked device when its query fails."""
