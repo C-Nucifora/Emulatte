@@ -44,20 +44,18 @@ struct ManagerLinkTests {
   private func ends(after bytes: [UInt8], passing passed: OwnedDescriptor? = nil) async throws {
     let (one, other) = try OwnedDescriptor.socketPair()
     let asked = Mutex(0)
+    let answers = Mutex(0)
     let ended = AsyncStream.makeStream(of: Void.self)
     let manager = LauncherConnection(
-      one, onRequest: { _, _ in asked.withLock { $0 += 1 } },
+      one, later: ManualTime().later, onAnswer: { _ in answers.withLock { $0 += 1 } },
+      onRequest: { _, _ in asked.withLock { $0 += 1 } },
       onEnd: { ended.continuation.finish() })
-    let answers = Mutex(0)
-    let left = AsyncStream.makeStream(of: Void.self)
-    let client = RecordSocket(
-      other, onRecord: { _, _ in answers.withLock { $0 += 1 } },
-      onEnd: { _ in left.continuation.finish() })
+    let client = RecordSocket(other, onRecord: { _, _ in }, onEnd: { _ in })
     try client.send(bytes, passing: passed)
     for await _ in ended.stream {}
-    for await _ in left.stream {}
     #expect(asked.withLock { $0 } == 0)
-    // The end of the link says it all.
+    // The end of the link says it all. Seen before the queue, because an answer in there
+    // may or may not go out before the link closes.
     #expect(answers.withLock { $0 } == 0)
     manager.close()
     client.close()

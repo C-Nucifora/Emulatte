@@ -135,6 +135,48 @@ struct PanelHandoverTests {
     #expect(try await panels.fix(1, for: "a", within: .seconds(1000)).number == 16)
   }
 
+  /// Many windows close at once, and the old panel waits in their queue. It gets its
+  /// time again for as long as that moves, but not without end.
+  @Test(arguments: [true, false])
+  func aNewWindowWaitsWhileTheQueueMoves(ends: Bool) async throws {
+    let gate = AsyncStream.makeStream(of: Void.self)
+    let time = ManualTime()
+    let moves = Mutex(0)
+    let panels = WindowPanels<String>(
+      moves: { moves.withLock { $0 } }, later: time.later,
+      release: { _ in for await _ in gate.stream {} })
+    atTimeLimit { gate.continuation.finish() }
+    defer { gate.continuation.finish() }
+    for link in ["a", "b"] { await panels.add(link) }
+    _ = try await panels.fix(3, for: "a")
+    let closing = Task { await panels.close("a") }
+    let fixing = Task { try await panels.fix(3, for: "b") }
+    let rounds = LinkLimits.panelRounds
+    for round in 1..<rounds {
+      try await time.started(round, of: LinkLimits.panelSettles)
+      moves.withLock { $0 += 1 }
+      time.pass(LinkLimits.panelSettles)
+    }
+    try await time.started(rounds, of: LinkLimits.panelSettles)
+    if ends {
+      gate.continuation.finish()
+      #expect(try await outcome(of: fixing).number == 2)
+    } else {
+      moves.withLock { $0 += 1 }
+      time.pass(LinkLimits.panelSettles)
+      await #expect(throws: LinkRefusal.panelBusy) { _ = try await outcome(of: fixing) }
+      gate.continuation.finish()
+    }
+    try await unlessCancelled { await closing.value }
+  }
+
+  /// The launcher has to be there for the last answer.
+  @Test func theLauncherWaitsLongerThanTheManager() {
+    let longest = LinkLimits.panelSettles * LinkLimits.panelRounds
+    #expect(longest >= PanelChanges.queue)
+    #expect(longest + LinkLimits.margin < LinkLimits.panel)
+  }
+
   @Test func aStallDuringAWaitSaysSo() async throws {
     // The engine stops answering once the wait for the old window has begun.
     let isStalled = Mutex(false)
@@ -165,4 +207,9 @@ extension EngineControl {
     _ = try? await finish(.touch(display: display, contacts: []))
     return (try? await finish(.displayOff(display))) != nil
   }
+}
+
+/// Ends the wait with the test. The task under test listens to that.
+private func outcome<Value: Sendable>(of task: Task<Value, any Error>) async throws -> Value {
+  try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
 }

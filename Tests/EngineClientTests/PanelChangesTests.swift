@@ -37,6 +37,7 @@ struct PanelChangesTests {
       /// The name in the lock changes with every look, and nobody lets go.
       var churns = false
       var hasNoLock = false
+      var heardMoves = 0
       var sent: [EngineCommand] = []
 
       mutating func post(_ port: Int, _ connected: Bool) {
@@ -120,7 +121,7 @@ struct PanelChangesTests {
             state.turns += 1
             return .turn(Turn(self))
           }
-        })
+        }, onMove: { self.state.withLock { $0.heardMoves += 1 } })
     }
 
     func send(_ command: EngineCommand) {
@@ -353,6 +354,8 @@ struct PanelChangesTests {
     }
     #expect(try await android.changes().plug(3, size, rate: 60))
     #expect(android.time.time == PanelChanges.queue + PanelChanges.interval)
+    // Whoever waits for this one can see that the queue moves.
+    #expect(android.state.withLock { $0.heardMoves } > 1000)
   }
 
   @Test func withoutALockNobodyWaits() async throws {

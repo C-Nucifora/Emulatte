@@ -135,18 +135,24 @@
 
     /// What a window with a connection of its own hears before Android has its display.
     @Test func aRefusedWindowHasNoDisplayYet() async throws {
-      for asksForStates in [false, true] {
-        try await withGuest(
-          script: { guest in
-            _ = try guest.request()
-            try guest.reply(#"{"v":1,"ok":false,"error":"unknown operation"}"#)
-          },
-          test: { client in
-            let count =
-              asksForStates ? try await client.displayStates().count : try await client.displays().count
-            #expect(count == 0)
-          })
+      let refuse: @Sendable (GuestPeer) throws -> Void = { guest in
+        _ = try guest.request()
+        try guest.reply(#"{"v":1,"ok":false,"error":"unknown operation"}"#)
       }
+      try await withGuest(
+        script: refuse,
+        test: { client in
+          let displays = try await client.displays()
+          #expect(displays.isEmpty)
+        })
+      // The window itself keeps the reason.
+      try await withGuest(
+        script: refuse,
+        test: { client in
+          await expectError(GuestError.rejected("unknown operation")) {
+            _ = try await client.displayStates()
+          }
+        })
     }
 
     @Test func displaysReturnsEveryField() async throws {
