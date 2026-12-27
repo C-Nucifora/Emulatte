@@ -1,6 +1,7 @@
 package android.os;
 
 import java.io.FileDescriptor;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public record ParcelFileDescriptor(FileDescriptor getFileDescriptor) implements AutoCloseable {
     public static final int MODE_READ_ONLY = 0x10000000, MODE_WRITE_ONLY = 0x20000000,
@@ -10,10 +11,11 @@ public record ParcelFileDescriptor(FileDescriptor getFileDescriptor) implements 
                 : mode.startsWith("w") ? MODE_WRITE_ONLY : MODE_READ_ONLY;
     }
     public static boolean dupFails;
+    public static final AtomicInteger closed = new AtomicInteger();
     public static ParcelFileDescriptor dup(FileDescriptor descriptor) throws java.io.IOException {
         if (dupFails) throw new java.io.IOException();
         return new ParcelFileDescriptor(descriptor);
     }
     public int getFd() { return 3; }
-    public void close() {}
+    public void close() { closed.incrementAndGet(); }
 }

@@ -18,6 +18,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
+import java.util.concurrent.ThreadFactory;
 import java.util.function.IntUnaryOperator;
 
 /** Accepts vsock connections from the host and answers one request on each. */
@@ -30,16 +31,18 @@ final class VsockServer implements Runnable {
     private final RequestHandler mHandler;
     private final int mPort;
     private final IntUnaryOperator mPeerCid;
+    private final ThreadFactory mConnections;
 
     VsockServer(RequestHandler handler, int port) {
-        this(handler, port, VsockServer::peerCid);
+        this(handler, port, VsockServer::peerCid, task -> new Thread(task, "vsock-connection"));
     }
 
     /** {@code peerCid} maps a connected socket to the CID at its other end. */
-    VsockServer(RequestHandler handler, int port, IntUnaryOperator peerCid) {
+    VsockServer(RequestHandler handler, int port, IntUnaryOperator peerCid, ThreadFactory connections) {
         mPort = port;
         mHandler = handler;
         mPeerCid = peerCid;
+        mConnections = connections;
     }
 
     private static native int peerCid(int fd);
@@ -72,21 +75,29 @@ final class VsockServer implements Runnable {
     /** Calls {@code accepted} once a connection from the host has its own thread. */
     void accept(FileDescriptor listener, Runnable accepted) throws ErrnoException, IOException {
         FileDescriptor connection = Os.accept(listener, (InetSocketAddress) null);
-        long started = SystemClock.elapsedRealtime();
-        ParcelFileDescriptor socket;
+        ParcelFileDescriptor pending = null;
         try {
-            socket = ParcelFileDescriptor.dup(connection);
-        } finally {
-            Os.close(connection);
-        }
+            long started;
+            try {
+                started = SystemClock.elapsedRealtime();
+                pending = ParcelFileDescriptor.dup(connection);
+            } finally {
+                Os.close(connection);
+            }
 
-        int cid = mPeerCid.applyAsInt(socket.getFd());
-        if (cid != OsConstants.VMADDR_CID_HOST) {
-            Log.w(TAG, "rejected connection from CID " + Integer.toUnsignedString(cid));
-            socket.close();
-            return;
+            int cid = mPeerCid.applyAsInt(pending.getFd());
+            if (cid != OsConstants.VMADDR_CID_HOST) {
+                Log.w(TAG, "rejected connection from CID " + Integer.toUnsignedString(cid));
+                return;
+            }
+            ParcelFileDescriptor socket = pending;
+            mConnections.newThread(() -> serve(socket, started)).start();
+            pending = null; // Only serve owns the duplicate now.
+        } finally {
+            if (pending != null) {
+                pending.close();
+            }
         }
-        new Thread(() -> serve(socket, started), "vsock-connection").start();
         // Only now does the listener work. One that fails after each accept must still back off.
         accepted.run();
     }

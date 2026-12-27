@@ -29,6 +29,7 @@ final class VsockServerTest {
                 Os.shutdown = null;
                 Os.timeout = -1;
                 serve.invoke(new VsockServer(handler, 5702), new ParcelFileDescriptor(file.getFD()), 0L);
+                closed(0, 1, "window request");
                 if (!handler.handled || handler.timeout != 0) {
                     throw new AssertionError("first frame timeout reached the stream");
                 }
@@ -56,21 +57,57 @@ final class VsockServerTest {
             int[] cid = {OsConstants.VMADDR_CID_HOST};
             int[] accepted = {0};
             Log.expected = true;
-            VsockServer server = new VsockServer(new RequestHandler(), 5701, socket -> cid[0]);
-            Os.closed = 0;
+            Thread[] worker = new Thread[1];
+            VsockServer server = new VsockServer(new RequestHandler(), 5701,
+                    socket -> cid[0], task -> worker[0] = new Thread(task));
             Os.connection = null;
             fails(server, accepted);
+            closed(0, 0, "accept failed");
             Os.connection = file.getFD();
             ParcelFileDescriptor.dupFails = true;
             fails(server, accepted);
+            closed(1, 0, "dup failed");
             ParcelFileDescriptor.dupFails = false;
+            Os.closeFails = true;
+            fails(server, accepted);
+            closed(1, 1, "closing the original failed");
+            Os.closeFails = false;
+            fails(new VsockServer(new RequestHandler(), 5701,
+                    socket -> { throw new Stop(); }, Thread::new), accepted);
+            closed(1, 1, "peer CID failed");
+            fails(new VsockServer(new RequestHandler(), 5701,
+                    socket -> cid[0], task -> { throw new Stop(); }), accepted);
+            closed(1, 1, "thread creation failed");
+            fails(new VsockServer(new RequestHandler(), 5701, socket -> cid[0],
+                    task -> new Thread(task) {
+                        @Override public void start() { throw new Stop(); }
+                    }), accepted);
+            closed(1, 1, "thread start failed");
             cid[0] = 1;
             server.accept(null, () -> accepted[0]++);
             equal(0, accepted[0], "a program in the guest is not the Mac");
+            closed(1, 1, "rejected CID");
+            Log.expected = false;
+            try {
+                server.accept(null, () -> accepted[0]++);
+                throw new AssertionError("expected rejection log");
+            } catch (AssertionError e) {
+                if (!"rejected connection from CID 1".equals(e.getMessage())) throw e;
+            }
+            closed(1, 1, "logging the rejection failed");
+            Log.expected = true;
             cid[0] = OsConstants.VMADDR_CID_HOST;
             server.accept(null, () -> accepted[0]++);
+            worker[0].join();
             equal(1, accepted[0], "a connection from the host counts");
-            equal(3, Os.closed, "each accepted descriptor is closed once it is copied");
+            closed(1, 1, "host connection");
+            try {
+                server.accept(null, () -> { throw new Stop(); });
+                throw new AssertionError("expected callback failure");
+            } catch (Stop expected) {
+                worker[0].join();
+                closed(1, 1, "callback failed after handoff");
+            }
 
             // The listener's own loop has to see that. A copy that always fails must back off.
             List<Long> waits = new ArrayList<>();
@@ -80,6 +117,7 @@ final class VsockServerTest {
                     new ListenerRetry().run(handedOn -> {
                         ParcelFileDescriptor.dupFails = !works;
                         server.accept(null, handedOn);
+                        worker[0].join();
                         ParcelFileDescriptor.dupFails = true;
                         server.accept(null, handedOn);
                     }, failure -> {}, millis -> {
@@ -97,9 +135,13 @@ final class VsockServerTest {
                     throw new AssertionError("waits after " + (works ? "one connection" : "none")
                             + ": " + waits);
                 }
+                closed(works ? 8 : 4, works ? 4 : 0, "listener retries");
             }
         } finally {
             ParcelFileDescriptor.dupFails = false;
+            Os.closeFails = false;
+            Os.connection = null;
+            Log.expected = false;
         }
     }
 
@@ -111,9 +153,15 @@ final class VsockServerTest {
         try {
             server.accept(null, () -> accepted[0]++);
             throw new AssertionError("the accept has to fail");
-        } catch (android.system.ErrnoException | java.io.IOException expected) {
+        } catch (android.system.ErrnoException | java.io.IOException | Stop expected) {
             equal(0, accepted[0], "a failed accept is no connection");
         }
+    }
+
+    private static void closed(int originals, int copies, String path) {
+        equal(originals, Os.closed, path + ", original closes");
+        equal(copies, ParcelFileDescriptor.closed.getAndSet(0), path + ", duplicate closes");
+        Os.closed = 0;
     }
 
     private static void equal(int expected, int actual, String what) {

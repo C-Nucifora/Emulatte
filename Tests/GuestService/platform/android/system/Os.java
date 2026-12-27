@@ -22,12 +22,17 @@ public class Os {
     public static void listen(FileDescriptor fd, int backlog) { throw new AssertionError(); }
     public static FileDescriptor connection;
     public static int closed;
+    public static boolean closeFails;
     public static FileDescriptor accept(FileDescriptor fd, java.net.InetSocketAddress address)
             throws ErrnoException {
         if (connection == null) throw new ErrnoException();
         return connection;
     }
-    public static void close(FileDescriptor fd) { closed++; }
+    public static void close(FileDescriptor fd) throws ErrnoException {
+        if (fd != connection) throw new AssertionError("wrong descriptor");
+        closed++;
+        if (closeFails) throw new ErrnoException();
+    }
 
     public static Runnable onWait;
 
