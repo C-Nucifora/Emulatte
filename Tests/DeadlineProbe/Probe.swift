@@ -15,7 +15,8 @@ private final class Probe: Sendable {
 
   @MainActor static func main() {
     let probe = Probe()
-    Task { @MainActor in await probe.run() }
+    // Use the priority that whileSwiftThreadsAreHeld occupies on both platforms.
+    Task(priority: .medium) { @MainActor in await probe.run() }
     #if os(macOS)
       // Keep the main thread servicing the main queue, as in the app.
       RunLoop.main.add(NSMachPort(), forMode: .default)

@@ -1,9 +1,8 @@
+import Dispatch
 import Synchronization
 
-/// `work`, or `error` once `limit` awake has passed, with the work cancelled. The time is counted
-/// by a `QueueDeadline`, so busy Swift threads can't delay it. It resumes a caller on an actor with
-/// a thread of its own, such as the main actor, without needing one of Swift's. Other callers still
-/// need one to hear the answer. It returns at the limit without waiting for cancelled work to end.
+/// Return the reply or cancel the work after `limit` awake. The main actor can receive
+/// the answer even when all Swift workers are busy. Other callers may need a worker.
 package func withDeadline<T: Sendable>(
   _ limit: Duration, throwing error: any Error & Sendable,
   isolation: isolated (any Actor)? = #isolation,
@@ -24,7 +23,7 @@ package func withDeadline<T: Sendable>(
   }
   defer { deadline.cancel() }
   return try await withTaskCancellationHandler {
-    try await withCheckedThrowingContinuation { answer.wait($0) }
+    try await answer.reply(isolation: isolation)
   } onCancel: {
     answer.give(.failure(CancellationError())) { task.cancel() }
   }
@@ -42,20 +41,30 @@ package final class FirstAnswer<T: Sendable>: Sendable {
 
   package init() {}
 
-  /// Waits on the caller's actor. An `AsyncStream` would need one of Swift's threads to wake even
-  /// a caller on the main actor. Cancelling the task answers with `cancelled`.
+  /// Cancelling the task answers with `cancelled`.
   package func value(
     cancelled: T, isolation: isolated (any Actor)? = #isolation
   ) async -> T {
     let value = try? await withTaskCancellationHandler {
-      try await withCheckedThrowingContinuation { wait($0) }
+      try await reply(isolation: isolation)
     } onCancel: {
       give(.success(cancelled))
     }
     return value ?? cancelled
   }
 
-  func wait(_ continuation: CheckedContinuation<T, any Error>) {
+  // A continuation can need a Swift worker before it hops back to the main actor.
+  // Prefer the main queue for the wait only. Leave the work on its own executor.
+  fileprivate func reply(isolation: isolated (any Actor)?) async throws -> T {
+    guard isolation is MainActor else {
+      return try await withCheckedThrowingContinuation { wait($0) }
+    }
+    return try await withTaskExecutorPreference(MainReplyExecutor.shared, isolation: isolation) {
+      try await withCheckedThrowingContinuation { wait($0) }
+    }
+  }
+
+  private func wait(_ continuation: CheckedContinuation<T, any Error>) {
     let result = state.withLock { state in
       if state.result == nil { state.waiting = continuation }
       return state.result
@@ -79,5 +88,17 @@ package final class FirstAnswer<T: Sendable>: Sendable {
       return state.waiting
     }
     waiting?.resume(with: result)
+  }
+}
+
+private final class MainReplyExecutor: TaskExecutor {
+  static let shared = MainReplyExecutor()
+
+  func enqueue(_ job: consuming ExecutorJob) {
+    let pending = UnownedJob(job)
+    DispatchQueue.main.async {
+      pending.runSynchronously(
+        isolatedTo: MainActor.shared.unownedExecutor, taskExecutor: self.asUnownedTaskExecutor())
+    }
   }
 }
