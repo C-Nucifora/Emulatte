@@ -75,6 +75,8 @@ public struct GuestAccessibilityNode: Decodable, Sendable {
   }
 
   public let id: Int
+  /// The focused editor's number in the preceding snapshot, if a link edit retired it.
+  package let previousField: Int?
   public let role: Role
   public let bounds: Bounds
   public internal(set) var children: [Int]
@@ -220,7 +222,7 @@ public struct GuestAccessibilityNode: Decodable, Sendable {
 
 extension GuestAccessibilityNode {
   private enum Key: CodingKey {
-    case id, role, bounds, children, label, value, hint, state, help, error, roleDescription
+    case id, previousField, role, bounds, children, label, value, hint, state, help, error, roleDescription
     case labeledBy, links, heading, truncated, paneTitle, containerTitle, focused, selected
     case password, expanded, checked, range, rows, columns, row, column, rowSpan, columnSpan
     case header, rowHeader, columnHeader, selection, live, actions, enabled
@@ -235,6 +237,7 @@ extension GuestAccessibilityNode {
     let fields = try decoder.container(keyedBy: Key.self)
     var cut = false
     id = try fields.decode(Int.self, forKey: .id)
+    previousField = try fields.decodeIfPresent(Int.self, forKey: .previousField)
     let roleName = try fields.decode(String.self, forKey: .role)
     role = Role(rawValue: roleName) ?? .unknown
     if roleName.utf8.count > AccessibilityBudget.stringBytes { cut = true }

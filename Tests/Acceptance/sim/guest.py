@@ -243,6 +243,7 @@ class Android:
         child = dict(id=2, role="textField" if editor else "button", bounds=bounds,
                      children=[], actions=["a11yFocus", "focus"])
         if editor:
+            # This plain field keeps its ID. Only a link change can supply previousField.
             child.update(focused=True, value=screen.text)
         peer.sequence += 1
         peer.reply(dict(event="snapshot", seq=peer.sequence, roots=[1], focus=2 if editor else None,

@@ -23,15 +23,32 @@ final class A11yJson {
     }
     private final List<byte[]> mParts = new ArrayList<>();
     private int mBytes;
+    private Hint mHint;
+
+    /** The exact UTF-8 slice added to a single part for this transition. */
+    private record Hint(int part, int start, int end) {}
 
     private A11yJson() {}
 
     /** Only these UTF-8 bytes need to live through a blocked write. */
-    record Body(List<byte[]> parts, int bytes) {
+    record Body(List<byte[]> parts, int bytes, Hint hint) {
+        boolean hasPreviousField() {
+            return hint != null;
+        }
+
+        /** Compare screen contents. Removing a one-frame transition must not cause a new frame. */
         byte[] digest() {
             try {
                 MessageDigest digest = MessageDigest.getInstance("SHA-256");
-                parts.forEach(digest::update);
+                for (int i = 0; i < parts.size(); i++) {
+                    byte[] part = parts.get(i);
+                    if (hint != null && i == hint.part()) {
+                        digest.update(part, 0, hint.start());
+                        digest.update(part, hint.end(), part.length - hint.end());
+                    } else {
+                        digest.update(part);
+                    }
+                }
                 return digest.digest();
             } catch (NoSuchAlgorithmException e) {
                 throw new AssertionError(e);
@@ -71,6 +88,11 @@ final class A11yJson {
     }
 
     static Encoded encode(A11yTree.Snapshot snapshot, int limit, A11yBudget.Read room) {
+        return encode(snapshot, limit, room, 0);
+    }
+
+    static Encoded encode(A11yTree.Snapshot snapshot, int limit, A11yBudget.Read room,
+            int previousField) {
         A11yJson json = new A11yJson();
         json.mSnapshot = true;
         json.mRoom = room;
@@ -87,7 +109,9 @@ final class A11yJson {
                 json.mOut.append(',');
             }
             try {
-                json.node(snapshot.nodes().get(i));
+                A11yTree.Item item = snapshot.nodes().get(i);
+                json.node(item, !snapshot.truncated() && snapshot.focus() != null
+                        && snapshot.focus() == item.id ? previousField : 0);
                 buffered = before == json.mBytes ? buffered + json.bytes(start) : json.bytes(0);
                 int size = overhead + json.mBytes + buffered;
                 if (size > limit || (room != null && !room.frame(size))) {
@@ -99,12 +123,16 @@ final class A11yJson {
                 }
             } catch (Full full) {
                 json.mParts.clear();
+                // Never drop a node to make room for a typing hint.
+                if (json.mHint != null) {
+                    return encode(snapshot, limit, room);
+                }
                 return encode(snapshot.first(i), limit, room);
             }
         }
         json.mOut.append(']');
         json.flush();
-        return new Encoded(snapshot, new Body(json.mParts, json.mBytes));
+        return new Encoded(snapshot, new Body(json.mParts, json.mBytes, json.mHint));
     }
 
     private void flush() {
@@ -146,9 +174,17 @@ final class A11yJson {
         return "{\"v\":1,\"ok\":true,\"event\":\"" + name + "\"}";
     }
 
-    private void node(A11yTree.Item item) {
+    private void node(A11yTree.Item item, int previousField) {
         A11yNode node = item.node;
         mOut.append("{\"id\":").append(item.id);
+        if (previousField > 0) {
+            // Measure the current chunk once, including any malformed UTF-16 that
+            // the encoder replaces. The hint itself is ASCII and never splits.
+            int start = mOut.toString().getBytes(StandardCharsets.UTF_8).length;
+            int before = mOut.length();
+            count("previousField", previousField);
+            mHint = new Hint(mParts.size(), start, start + mOut.length() - before);
+        }
         string("role", item.role);
         mOut.append(",\"bounds\":[").append(item.left).append(',').append(item.top).append(',')
                 .append(item.right).append(',').append(item.bottom).append(']');

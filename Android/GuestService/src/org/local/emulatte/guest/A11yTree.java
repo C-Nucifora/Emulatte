@@ -32,11 +32,14 @@ final class A11yTree {
     /** One node as sent. */
     static final class Item {
         int id;
+        /** Prior ID only when this watch replaced a link on the same connected view. */
+        int replacedLink;
         A11yActions.Target target;
         final A11yNode node;
         final List<Item> children = new ArrayList<>();
         String role;
         boolean truncated;
+        boolean hasFocusedDescendant;
         String label;
         String paneTitle;
         String containerTitle;
@@ -459,7 +462,10 @@ final class A11yTree {
         Integer focus = item.node.focused ? item.id : null;
         for (Item child : item.children) {
             Integer found = innerFocus(child);
-            focus = found != null ? found : focus;
+            if (found != null) {
+                item.hasFocusedDescendant = true;
+                focus = found;
+            }
         }
         return focus;
     }

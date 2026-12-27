@@ -111,6 +111,10 @@ final class A11yReader {
                     new A11yNode.Key(info.getId(), A11yNode.WINDOW), null);
             window.title = string(title);
             window.focused = info.isFocused();
+            if (window.focused && info.getDisplayId() != display) {
+                // A moving window may disagree with the display list.
+                read.discardInput();
+            }
             Rect bounds = new Rect();
             info.getBoundsInScreen(bounds);
             place(window, bounds);

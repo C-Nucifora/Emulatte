@@ -297,6 +297,174 @@ struct StreamTests {
     #expect(after == false)
   }
 
+  private func linkedField(
+    _ seq: Int, id: Int, previous: Int? = nil, suffix: String = "", role: String = "textArea",
+    focused: Bool = true, password: Bool = false, enabled: Bool = true, other: Int? = nil,
+    partial: Bool = false, cutField: Bool = false
+  ) throws -> GuestAccessibilityEvent {
+    let extra = other.map {
+      """
+      ,{"id":\($0),"role":"textArea","bounds":[0,50,80,70],"children":[]}
+      """
+    } ?? ""
+    let json = """
+      {"seq":\(seq),"roots":[\(id)\(other.map { ",\($0)" } ?? "")],"focus":\(focused ? String(id) : "null"),
+       "truncated":\(partial),"nodes":[
+        {"id":\(id),"previousField":\(previous.map(String.init) ?? "null"),"role":"\(role)","truncated":\(cutField),
+         "enabled":\(enabled),"focused":\(focused),"password":\(password),
+         "bounds":[0,0,80,20],"children":[],"value":"Read Terms \(suffix)",
+         "links":[{"start":5,"end":10,"action":1}],
+         "actions":["click","setText","setSelection",{"id":1,"label":"Terms"}]}\(extra)]}
+      """
+    return .snapshot(try JSONDecoder().decode(GuestAccessibilitySnapshot.self, from: Data(json.utf8)))
+  }
+
+  @Test func typingSurvivesLinkEditsButQueuedActionsDoNot() async throws {
+    let host = NSView(frame: .zero)
+    let tree = AccessibilityTree(host: host) { DisplayGeometry(video: .zero, pixels: .zero) }
+    tree.post = { _, _ in }
+    let (events, sink) = AsyncStream.makeStream(of: Int.self)
+    var changes: [Bool] = []
+    let mirror = DisplayMirror(
+      tree: tree,
+      perform: { request in
+        if request.pressed { #expect(request.element.id == 7) }
+        else { sink.yield(request.element.id) }
+      },
+      announce: { _, _ in Issue.record("Unexpected announcement.") })
+    defer { mirror.clear() }
+    mirror.setTyping = { field in
+      changes.append(field != nil)
+      if let field { sink.yield(field.id) }
+    }
+    var iterator = events.makeAsyncIterator()
+    mirror.receive(try linkedField(1, id: 7))
+    let original = try #require(tree.element(id: 7))
+    let terms = try #require(original.state.links.first)
+    try #require(original.accessibilityPerformPress())
+    let press = await iterator.next()
+    #expect(press == 7)
+    #expect(changes == [true])
+
+    // These requests cannot leave the main actor until the new snapshots are in place.
+    #expect(terms.accessibilityPerformPress())
+    original.setAccessibilityValue("stale")
+    mirror.receive(try linkedField(2, id: 8, previous: 7, suffix: "a"))
+    mirror.receive(try linkedField(3, id: 9, previous: 8, suffix: "ab"))
+    mirror.receive(try linkedField(4, id: 9, suffix: "ab"))
+    #expect(changes == [true])
+    #expect(!terms.accessibilityPerformPress())
+    let last = try #require(tree.element(id: 9))
+    last.setAccessibilitySelectedTextRange(NSRange(location: 2, length: 0))
+    let selection = await iterator.next()
+    #expect(selection == 9)
+    tree.inputFocusLost()
+    #expect(changes == [true, false])
+    mirror.receive(try linkedField(5, id: 10, previous: 9, suffix: "abc"))
+    #expect(changes == [true, false])
+  }
+
+  @Test func aDifferentFieldCannotContinueTyping() async throws {
+    let host = NSView(frame: .zero)
+    let tree = AccessibilityTree(host: host) { DisplayGeometry(video: .zero, pixels: .zero) }
+    tree.post = { _, _ in }
+    let (events, sink) = AsyncStream.makeStream(of: Bool.self)
+    let mirror = DisplayMirror(
+      tree: tree, perform: { _ in }, announce: { _, _ in Issue.record("Unexpected announcement.") })
+    defer { mirror.clear() }
+    var typing = false
+    mirror.setTyping = { field in
+      typing = field != nil
+      if typing { sink.yield(true) }
+    }
+    var iterator = events.makeAsyncIterator()
+    for replacement in try [
+      linkedField(2, id: 8),
+      linkedField(2, id: 8, previous: 6),
+      linkedField(3, id: 8, previous: 7),
+      linkedField(2, id: 8, previous: 7, role: "textField"),
+      linkedField(2, id: 8, previous: 7, focused: false),
+      linkedField(2, id: 8, previous: 7, password: true),
+      linkedField(2, id: 8, previous: 7, enabled: false),
+      linkedField(2, id: 8, previous: 7, partial: true),
+      linkedField(2, id: 8, previous: 7, cutField: true),
+      linkedField(2, id: 8, previous: 7, other: 7),
+      linkedField(2, id: 12, previous: 7)
+    ] {
+      mirror.receive(try linkedField(1, id: 7, other: 12))
+      let field = try #require(tree.element(id: 7))
+      try #require(field.accessibilityPerformPress())
+      _ = await iterator.next()
+      #expect(typing)
+      mirror.receive(replacement)
+      #expect(!typing)
+      mirror.clear()
+    }
+  }
+
+  @Test func aPartialSnapshotCannotStartAChainOfReplacements() async throws {
+    let host = NSView(frame: .zero)
+    let tree = AccessibilityTree(host: host) { DisplayGeometry(video: .zero, pixels: .zero) }
+    tree.post = { _, _ in }
+    let (events, sink) = AsyncStream.makeStream(of: Bool.self)
+    let mirror = DisplayMirror(
+      tree: tree, perform: { _ in }, announce: { _, _ in Issue.record("Unexpected announcement.") })
+    defer { mirror.clear() }
+    var typing = false
+    mirror.setTyping = { field in
+      typing = field != nil
+      if typing { sink.yield(true) }
+    }
+    var iterator = events.makeAsyncIterator()
+    for first in try [
+      linkedField(1, id: 7, partial: true), linkedField(1, id: 7, cutField: true),
+      linkedField(1, id: 7, password: true)
+    ] {
+      mirror.receive(first)
+      let field = try #require(tree.element(id: 7))
+      try #require(field.accessibilityPerformPress())
+      _ = await iterator.next()
+      #expect(typing)
+      mirror.receive(try linkedField(2, id: 8, previous: 7, password: field.state.node?.password == true))
+      #expect(!typing)
+      mirror.clear()
+    }
+  }
+
+  @Test func renumberingCannotTransferAnUnansweredPress() async throws {
+    let host = NSView(frame: .zero)
+    let tree = AccessibilityTree(host: host) { DisplayGeometry(video: .zero, pixels: .zero) }
+    tree.post = { _, _ in }
+    let (events, sink) = AsyncStream.makeStream(of: Int.self)
+    let (waiting, reply) = AsyncStream.makeStream(of: Void.self)
+    defer { reply.finish() }
+    let mirror = DisplayMirror(
+      tree: tree,
+      perform: { request in
+        if request.pressed {
+          sink.yield(request.element.id)
+          for await _ in waiting {}
+        } else {
+          sink.yield(request.element.id)
+        }
+      },
+      announce: { _, _ in Issue.record("Unexpected announcement.") })
+    defer { mirror.clear() }
+    mirror.setTyping = { _ in Issue.record("An unanswered press granted typing.") }
+    var iterator = events.makeAsyncIterator()
+    mirror.receive(try linkedField(1, id: 7))
+    let field = try #require(tree.element(id: 7))
+    try #require(field.accessibilityPerformPress())
+    let started = await iterator.next()
+    #expect(started == 7)
+    mirror.receive(try linkedField(2, id: 8, previous: 7, suffix: "a"))
+    reply.finish()
+    let replacement = try #require(tree.element(id: 8))
+    replacement.setAccessibilitySelectedTextRange(NSRange(location: 1, length: 0))
+    let selection = await iterator.next()
+    #expect(selection == 8)
+  }
+
   @Test func coalescesAnnouncementsWithoutLosingPriority() async throws {
     let host = NSView(frame: .zero)
     let tree = AccessibilityTree(host: host) { DisplayGeometry(video: .zero, pixels: .zero) }

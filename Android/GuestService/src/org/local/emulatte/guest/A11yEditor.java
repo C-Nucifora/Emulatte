@@ -3,7 +3,7 @@ package org.local.emulatte.guest;
 import java.util.ArrayList;
 import java.util.List;
 
-/** The keyboard publishes only the display and password classification, never editor text. */
+/** The keyboard shares the display, password classification and connection identity, never text. */
 final class A11yEditor {
     enum State { NONE, PASSWORD, WEB_VISIBLE }
 
@@ -11,6 +11,8 @@ final class A11yEditor {
     private final int mDisplay;
     private final State mState;
     private boolean mMatched;
+    // A fresh identity for each usable input connection. Never keep the connection itself.
+    private volatile Object mInput;
 
     private A11yEditor(int display, int inputType) {
         mDisplay = display;
@@ -26,6 +28,18 @@ final class A11yEditor {
 
     static A11yEditor current() {
         return sCurrent;
+    }
+
+    void connected(int display) {
+        mInput = display >= 0 && display == mDisplay && mState == State.NONE ? new Object() : null;
+    }
+
+    void disconnected() {
+        mInput = null;
+    }
+
+    Object input(int display) {
+        return display == mDisplay && this == sCurrent ? mInput : null;
     }
 
     boolean finish() {

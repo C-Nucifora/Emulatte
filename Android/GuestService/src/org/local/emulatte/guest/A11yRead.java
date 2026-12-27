@@ -7,6 +7,8 @@ import java.util.function.ToIntFunction;
 final class A11yRead {
     private final int mDisplay;
     private final A11yEditor mEditor = A11yEditor.current();
+    private Object mInput;
+    private boolean mRequiresInput;
     private final boolean mMaskAll;
     private A11yNode.Mark mMatch;
     private boolean mImmediate;
@@ -18,11 +20,25 @@ final class A11yRead {
 
     A11yRead(int display, boolean maskAll) {
         mDisplay = display;
+        mInput = maskAll ? null : mEditor.input(display);
         mMaskAll = maskAll;
     }
 
     boolean current() {
-        return mMaskAll || editorCurrent();
+        return (mMaskAll || editorCurrent()) && (!mRequiresInput || input() != null);
+    }
+
+    Object input() {
+        return mEditor.input(mDisplay) == mInput ? mInput : null;
+    }
+
+    void discardInput() {
+        mInput = null;
+    }
+
+    /** Only a frame that carries a typing hint depends on this exact input connection. */
+    void requireInput() {
+        mRequiresInput = true;
     }
 
     boolean editorCurrent() {

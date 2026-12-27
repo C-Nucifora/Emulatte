@@ -677,6 +677,31 @@ final class A11yTreeTest {
             }
             equal(0, previous);
         });
+        test("limit: omit a typing hint before cutting nodes", () -> {
+            A11yNode field = text(2, "Read Terms 😀");
+            field.editable = field.focused = true;
+            field.addLink(5, 10, () -> true);
+            A11yNode front = window(text(1, "語😀\ud800 \"previousField\":13"), field,
+                    text(3, "last"));
+            front.focused = true;
+            A11yTree.Snapshot tree = A11yTree.build(List.of(front), new A11yIds(), false);
+            int limit = whole(front);
+            A11yJson.Encoded plain = A11yJson.encode(tree, limit);
+            A11yJson.Encoded hint = A11yJson.encode(tree, limit + 64, null, 13);
+            check(hint.data().hasPreviousField());
+            equal(plain.body(), hint.body().replace(",\"previousField\":13", ""));
+            check(Arrays.equals(plain.data().digest(), hint.data().digest()));
+            java.io.ByteArrayOutputStream wire = new java.io.ByteArrayOutputStream();
+            hint.data().write(wire, 91);
+            check(Arrays.equals(wire.toByteArray(), Wire.frame(A11yJson.snapshot(91, hint.body()))));
+
+            A11yJson.Encoded tight = A11yJson.encode(tree, limit, null, 13);
+            check(tight.snapshot() == tree && !tight.data().hasPreviousField());
+            equal(plain.body(), tight.body());
+            A11yJson.Encoded cut = A11yJson.encode(tree, limit - 30, null, 13);
+            check(cut.snapshot().truncated() && cut.snapshot().focus() != null);
+            check(!cut.data().hasPreviousField());
+        });
         test("limit: the largest text and actions fit the Mac's frame", () -> {
             // JSON turns each control character into six bytes.
             A11yNode[] nodes = new A11yNode[A11yTree.MAX_NODES - 1];

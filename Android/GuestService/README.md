@@ -968,6 +968,7 @@ Only `id`, `role`, `bounds` and `children` are always there. Flags are left out 
 | Field | Meaning |
 | --- | --- |
 | `id` | Integer from 1. A view normally keeps its number until pruning. A changed connection or link binding gets a new number. A link also gets a new number when it returns after an absence or a watch restart. Numbers are never reused in a session, even if Android rebinds the service. |
+| `previousField` | Optional positive integer. The new focused field gives the node ID it had in the immediately preceding published snapshot on this watch. Only a change to a link binding can produce this hint. |
 | `role` | `window`, `group`, `button`, `checkbox`, `switch`, `radio`, `text`, `heading`, `textField`, `textArea`, `image`, `link`, `slider`, `progress`, `popup`, `tab`, `tabs`, `list`, `grid`, `cell`, `scroll`, `dialog`, `menu`, `menuItem`, `toolbar`, `web` or `unknown` |
 | `bounds` | `[left, top, right, bottom]` in the display's current orientation. `width` and `height` in `displays` do not rotate. |
 | `children` | IDs in traversal order |
@@ -1000,7 +1001,26 @@ We match column ranges regardless of vertical position, so a table's only column
 
 The four additional fields `error`, `labeledBy`, `links` and `roleDescription` are optional. The guest leaves all four off password nodes and never uses a password node as a label source. The two strings each count against the 16 KiB string and 1 MiB snapshot budgets after existing labels, help and actions. If a shortened string would still exceed the remaining budget, the guest omits it and marks the node and snapshot truncated. The label ID refers to one of the nodes in the snapshot. Each link range refers to one action already charged 40 bytes plus its label. The numeric metadata also counts toward the 16 MiB frame limit.
 
-A link that covers all the text keeps the `link` role. Links inside a paragraph appear as custom actions named after the linked words. When a range extends beyond the transmitted `value` or either end splits a UTF-16 surrogate pair, the guest omits the range and keeps the action. If no complete ranges remain it omits `links`. The guest checks the text and span range again, then asks [Android to click the refreshed span](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/view/AccessibilityInteractionController.java#1431). If Android cannot find the link, the request fails.
+A link that covers all the text keeps the `link` role unless the node is an editor. Links inside a paragraph appear as custom actions named after the linked words. When a range extends beyond the transmitted `value` or either end splits a UTF-16 surrogate pair, the guest omits the range and keeps the action. If no complete ranges remain it omits `links`. The guest checks the text and span range again, then asks [Android to click the refreshed span](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/view/AccessibilityInteractionController.java#1431). If Android cannot find the link, the request fails.
+
+Editing anywhere in linked text can change the binding, even outside the link.
+Moving a span or adding, removing or changing an inline or whole-field link can
+also give the field a new ID. If the new node has `"id":18,"previousField":12`,
+the Mac may continue typing on 18 only if it was already typing on 12 in that
+watch and the same input editor is still active. This never starts typing or
+redirects a queued action. Every action on 12 is stale. Older clients can
+ignore the hint. Older guests omit it.
+
+Both snapshots must show the same visible, enabled, editable `textField` or
+`textArea` with unambiguous input focus. The role, display, Android view and
+window IDs, service connection and live keyboard connection must all match.
+The guest skips sensitive and masked fields and truncated snapshots. It drops
+continuity on a missing field, focus loss, editor restart, lock, rejected
+read or write, service rebind or watch restart. An unchanged reread cannot
+establish a new editor or trigger a snapshot just to remove the hint. The
+guest counts the hint toward the frame limit and omits it before cutting nodes.
+The Mac must still stop typing if the input connection changes during delivery.
+The guest cannot withdraw bytes the Mac has already received.
 
 An announcement comes from comparing snapshots. The guest sends one when the text of a live region changes, or when a new region appears in a window that was already there. It does not pass on `View.announceForAccessibility()` calls. Those can come from anywhere, including a keyboard that speaks the keys of a password.
 

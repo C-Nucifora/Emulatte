@@ -55,6 +55,7 @@ final class A11yWatch {
     private long mLastReadBytes;
     /** What this watch last put in {@link A11yBridge#nodes}. */
     private Map<Integer, A11yActions.Target> mNodes;
+    private Field mField;
 
     private A11yWatch(Context context, Displays displays, A11yBridge bridge, String grant,
             int display, FileDescriptor socket, OutputStream out, int replyBytes) {
@@ -196,7 +197,9 @@ final class A11yWatch {
                         // Return the partial tree, rest and rejoin the end of the queue.
                         schedule.request(SystemClock.elapsedRealtime());
                     }
-                    if (reply != null) {
+                    if (reply == null) {
+                        mField = null;
+                    } else {
                         room.sending(reply.body() != null);
                         if (canSend() && reply.read().current() && send(reply)) {
                             mKept = room.publish();
@@ -234,6 +237,7 @@ final class A11yWatch {
                 throw new IOException("watch closed");
             }
             if (!canSend()) {
+                mField = null;
                 return false;
             }
         }
@@ -277,6 +281,7 @@ final class A11yWatch {
     }
 
     private void forget() {
+        mField = null;
         mAnnouncements.reset();
         schedule.forgetEditor();
         mSent = null;
@@ -292,8 +297,12 @@ final class A11yWatch {
         mKept = 0;
     }
 
+    /** One published focus, with no text, framework objects or chain of predecessors. */
+    private record Field(int id, A11yNode.Mark mark, String role, Object input) {}
+
     private record Reply(A11yJson.Body body, byte[] digest, A11yRead read,
-            A11yAnnouncements.Update announcements, Map<Integer, A11yActions.Target> nodes) {}
+            A11yAnnouncements.Update announcements, Map<Integer, A11yActions.Target> nodes,
+            Field field) {}
 
     /** The Mac queues a link by node number and position. Never reuse that pair for a new link. */
     private int number(A11yTree.Item item, A11yRead read) {
@@ -303,12 +312,56 @@ final class A11yWatch {
         A11yActions.Target target = A11yActions.Target.from(node, connection, mIdentity, read);
         item.target = target;
         A11yIds.Numbered old = mIds.known(node.key);
-        if (old == null || old.connection() != connection
-                || ((old.linked() || target.paragraph() != null)
-                        && (mNodes == null || !target.equals(mNodes.get(old.id()))))) {
+        if (old == null || old.connection() != connection) {
             return mIds.reserve();
         }
+        if (old.linked() || target.paragraph() != null) {
+            A11yActions.Target before = mNodes == null ? null : mNodes.get(old.id());
+            if (!target.equals(before)) {
+                if (before != null && before.connection() == connection
+                        && before.key().equals(node.key)) {
+                    item.replacedLink = old.id();
+                }
+                return mIds.reserve();
+            }
+        }
         return old.id();
+    }
+
+    /** A window can remember focus after losing it. Require a single visible input focus. */
+    private static A11yTree.Item focused(A11yTree.Snapshot tree) {
+        if (tree.truncated() || tree.focus() == null) {
+            return null;
+        }
+        A11yTree.Item window = null;
+        for (A11yTree.Item root : tree.roots()) {
+            if (root.node.focused) {
+                if (window != null) {
+                    return null;
+                }
+                window = root;
+            }
+        }
+        if (window == null) {
+            return null;
+        }
+        A11yTree.Item field = null;
+        for (A11yTree.Item item : tree.nodes()) {
+            A11yNode node = item.node;
+            // A WebView can report focus along with its editor. Only separate branches compete.
+            if (node.isWindow() || !node.focused || item.hasFocusedDescendant
+                    || node.key.window() != window.node.key.window()) {
+                continue;
+            }
+            if (field != null || item.id != tree.focus() || !A11yRole.isField(item.role)
+                    || !node.editable || !node.enabled || !node.visible || node.isSecret()
+                    || node.dataSensitive || node.partial || item.truncated
+                    || item.target.connection() < 0) {
+                return null;
+            }
+            field = item;
+        }
+        return field;
     }
 
     /** Return before writing so even a blocked socket cannot keep the reader or its graph. */
@@ -331,7 +384,13 @@ final class A11yWatch {
             }
             room.clearForReply();
         }
-        A11yJson.Encoded encoded = A11yJson.encode(complete, mReplyBytes, room);
+        Object input = read.input();
+        A11yTree.Item focus = input == null ? null : focused(complete);
+        Field field = focus == null ? null : new Field(focus.id, focus.node.mark, focus.role, input);
+        int previous = field != null && mField != null && mField.id() == focus.replacedLink
+                && mField.input() == input && mField.mark().equals(field.mark())
+                && mField.role().equals(field.role()) ? mField.id() : 0;
+        A11yJson.Encoded encoded = A11yJson.encode(complete, mReplyBytes, room, previous);
         if (room.retry()) {
             return null;
         }
@@ -339,6 +398,9 @@ final class A11yWatch {
         room.cached();
         A11yTree.Snapshot snapshot = encoded.snapshot();
         A11yJson.Body body = encoded.data();
+        if (body.hasPreviousField()) {
+            read.requireInput();
+        }
         byte[] digest = body.digest();
         Map<Integer, A11yActions.Target> nodes = new HashMap<>();
         A11yAnnouncements.Update announcements = mAnnouncements.prepare(snapshot);
@@ -371,7 +433,7 @@ final class A11yWatch {
             mReadTook = SystemClock.uptimeMillis() - started;
         }
         return new Reply(Arrays.equals(digest, mSent) ? null : body, digest, read, announcements,
-                nodes);
+                nodes, snapshot.truncated() ? null : field);
     }
 
     private boolean send(Reply reply) throws IOException {
@@ -398,9 +460,17 @@ final class A11yWatch {
                 return false;
             }
             mIds.publish(display, mNodes);
+            // An identical reread may disqualify an old field, but cannot establish
+            // a new editor behind bytes the Mac received for a different one.
+            if (reply.body() != null) {
+                mField = reply.read().input() == null ? null : reply.field();
+            } else if (mField != null && !mField.equals(reply.field())) {
+                mField = null;
+            }
         }
         mAnnouncements.send(reply.announcements(), announcement -> {
             if (!canSend() || !reply.read().current()) {
+                mField = null;
                 schedule.request(SystemClock.elapsedRealtime());
                 return false;
             }

@@ -30,6 +30,15 @@ final class A11yDeliveryTest {
         new A11yDeliveryTest().editorChange(false);
         new A11yDeliveryTest().editorChange(true);
         new A11yDeliveryTest().unchanged();
+        new A11yDeliveryTest().typing(false, false);
+        new A11yDeliveryTest().typing(true, false);
+        new A11yDeliveryTest().typing(false, true);
+        new A11yDeliveryTest().typing(true, true);
+        for (Gap gap : Gap.values()) {
+            new A11yDeliveryTest().interrupted(gap);
+        }
+        new A11yDeliveryTest().restart(false);
+        new A11yDeliveryTest().restart(true);
         new A11yDeliveryTest().returningView(false);
         new A11yDeliveryTest().returningView(true);
         for (Change change : Change.values()) {
@@ -53,6 +62,7 @@ final class A11yDeliveryTest {
         } finally {
             bridge.onDestroy();
             GuestApplication.onCheck = () -> {};
+            GuestApplication.locked = false;
             A11yEditor.current().finish();
             check(A11yBudget.SHARED.available() == total);
         }
@@ -190,6 +200,259 @@ final class A11yDeliveryTest {
         }
         @Override public int getSpanStart(Object span) { return offset; }
         @Override public int getSpanEnd(Object span) { return offset + 5; }
+    }
+
+    private static final class Field extends AccessibilityNodeInfo {
+        int offset = 5;
+        boolean multiLine, disabled, hidden, sensitive;
+
+        Field(int view) {
+            super(42, view, "Read Terms Terms");
+            editable = focused = true;
+        }
+
+        @Override public CharSequence getText() {
+            return offset < 0 ? text : new Paragraph(text, offset, 81);
+        }
+        @Override public boolean isMultiLine() { return multiLine; }
+        @Override public boolean isEnabled() { return !disabled; }
+        @Override public boolean isVisibleToUser() { return !hidden; }
+        @Override public boolean isAccessibilityDataSensitive() { return sensitive; }
+    }
+
+    /** Only a renumbering gets a hint. It must not generate a second, hint-free frame. */
+    private void typing(boolean multiLine, boolean inWebView) throws Exception {
+        Field field = new Field(101);
+        field.text = "Read Terms ";
+        field.multiLine = multiLine;
+        if (inWebView) {
+            AccessibilityNodeInfo web = new AccessibilityNodeInfo(42, 100, null) {
+                @Override public String getClassName() { return "android.webkit.WebView"; }
+            };
+            web.focused = true;
+            web.children.add(field);
+            show(web);
+        } else {
+            show(field);
+        }
+        A11yEditor.start(7, 1).connected(7);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        int[] previous = {0};
+        A11ySession.stop = () -> {
+            if (++turns == 1) {
+                return false;
+            }
+            String wire = out.toString(StandardCharsets.UTF_8);
+            out.reset();
+            int current = id(101);
+            if (turns == 2) {
+                check(!wire.contains("previousField") && wire.contains("\"focus\":" + current));
+            } else if (turns == 5 || turns == 11) {
+                check(wire.isEmpty() && current == previous[0]);
+            } else if (turns == 8) {
+                check(current == previous[0] && wire.contains("Read Terms abx")
+                        && !wire.contains("previousField"));
+            } else {
+                check(current != previous[0]);
+                stale(previous[0], new JSONObject(Map.of("id", 1)));
+                stale(previous[0], "click");
+                stale(previous[0], "setText");
+                if (!wire.contains("{\"id\":" + current + ",\"previousField\":" + previous[0] + ",")
+                        || wire.split("\"previousField\"", -1).length != 2) {
+                    throw new AssertionError("missing predecessor on edit " + turns
+                            + " inWebView=" + inWebView);
+                }
+                check(wire.contains("\"focus\":" + current));
+            }
+            previous[0] = current;
+            switch (turns) {
+                case 2 -> field.text += "a";
+                case 3 -> field.text += "b";
+                case 4 -> {}
+                case 5 -> field.offset = 0;
+                case 6 -> field.offset = -1;
+                case 7 -> field.text += "x";
+                case 8 -> {
+                    field.offset = 0;
+                    field.text = "Terms";
+                }
+                case 9 -> field.text = "Rules";
+                case 10 -> {}
+                default -> { return true; }
+            }
+            next();
+            return false;
+        };
+        stream(out);
+        check(turns == 11);
+    }
+
+    private void stale(int node, Object action) {
+        try {
+            A11yActor.act(bridge, displays, new JSONObject(Map.of("grant", "test", "display", 7,
+                    "node", node, "action", action, "text", "replacement")));
+            throw new AssertionError("old action survived renumbering");
+        } catch (RequestException expected) {
+            check("stale".equals(expected.getCode()));
+        }
+    }
+
+    private enum Gap {
+        FOCUS, DISABLED, HIDDEN, SENSITIVE, PASSWORD, PARTIAL, MISSING, ROLE, READ_ONLY,
+        VIEW, CONNECTION, TASK, WINDOW_MOVED, EMBEDDED, TWO_WINDOWS, TWO_FIELDS, NO_INPUT,
+        OTHER_DISPLAY, FINISH, RESTART, SAME_BYTES, SENSITIVE_SAME_BYTES, RECONNECT,
+        REFUSED, DURING_CHECK, DURING_WRITE, FOCUSED_SIBLING
+    }
+
+    private void showField(Field field, Gap gap, boolean middle) {
+        if (gap != Gap.EMBEDDED && gap != Gap.TWO_FIELDS && gap != Gap.FOCUSED_SIBLING) {
+            show(field);
+            return;
+        }
+        AccessibilityNodeInfo root = new AccessibilityNodeInfo(42, 500, "form");
+        if (gap == Gap.EMBEDDED) {
+            field.parent = root.id;
+            field.window = middle ? 44 : 43;
+        } else if (middle && gap == Gap.FOCUSED_SIBLING) {
+            AccessibilityNodeInfo sibling = new AccessibilityNodeInfo(42, 501, "other");
+            sibling.focused = true;
+            root.children.add(sibling);
+        } else if (middle) {
+            root.children.add(new Field(501));
+        }
+        root.children.add(field);
+        show(root);
+    }
+
+    /** A transition cannot start or end at an ineligible field, or skip over a failed read. */
+    private void interrupted(Gap gap) throws Exception {
+        int view = 200 + gap.ordinal();
+        Field first = new Field(view);
+        showField(first, gap, false);
+        A11yEditor editor = A11yEditor.start(7, 1);
+        if (gap != Gap.NO_INPUT) {
+            editor.connected(7);
+        }
+        ByteArrayOutputStream out = new ByteArrayOutputStream() {
+            @Override public void flush() {
+                if (turns == 2 && gap == Gap.DURING_WRITE) {
+                    A11yEditor.start(7, 1).connected(7);
+                }
+            }
+        };
+        A11ySession.stop = () -> {
+            String wire = out.toString(StandardCharsets.UTF_8);
+            out.reset();
+            if (++turns == 1) {
+                return false;
+            }
+            if (wire.contains("previousField") && !(turns == 3 && gap == Gap.DURING_WRITE)) {
+                throw new AssertionError("continued through " + gap + " at " + turns);
+            }
+            if (turns == 4) {
+                check(wire.contains("\"event\":\"snapshot\""));
+                return true;
+            }
+            if (turns == 3) {
+                GuestApplication.onCheck = () -> {};
+                GuestApplication.locked = false;
+                switch (gap) {
+                    case REFUSED, DURING_CHECK, SAME_BYTES, SENSITIVE_SAME_BYTES ->
+                            check(wire.isEmpty() && id(view) > 0);
+                    case DURING_WRITE -> check(wire.contains("previousField") && bridge.nodes.isEmpty());
+                    case PARTIAL -> check(wire.contains("\"truncated\":true"));
+                    default -> check(wire.contains("\"event\":\"snapshot\""));
+                }
+                first.text += "ab";
+                showField(first, gap, false);
+                switch (gap) {
+                    case RESTART, RECONNECT, NO_INPUT, OTHER_DISPLAY, FINISH ->
+                            A11yEditor.start(7, 1).connected(7);
+                    default -> {}
+                }
+                next();
+                return false;
+            }
+            check(turns == 2 && wire.contains("\"focus\":" + id(view)));
+            Field middle = new Field(view);
+            middle.text += "a";
+            showField(middle, gap, true);
+            switch (gap) {
+                case FOCUS -> middle.focused = false;
+                case DISABLED -> middle.disabled = true;
+                case HIDDEN -> middle.hidden = true;
+                case SENSITIVE -> middle.sensitive = true;
+                case PASSWORD -> middle.password = true;
+                case PARTIAL -> middle.text += "x".repeat(A11yTree.MAX_STRING_BYTES);
+                case MISSING -> bridge.windows.put(7, List.of());
+                case ROLE -> middle.multiLine = true;
+                case READ_ONLY -> middle.editable = false;
+                case VIEW -> middle.id++;
+                case CONNECTION -> middle.connectionId++;
+                case TASK -> bridge.windows.put(7,
+                        List.of(new AccessibilityWindowInfo(42, 7, middle, 9)));
+                case WINDOW_MOVED -> bridge.windows.put(7,
+                        List.of(new AccessibilityWindowInfo(42, 8, middle)));
+                case TWO_WINDOWS -> bridge.windows.put(7, List.of(
+                        new AccessibilityWindowInfo(42, 7, middle),
+                        new AccessibilityWindowInfo(43, 7, null)));
+                case SENSITIVE_SAME_BYTES -> {
+                    middle.text = first.text;
+                    middle.sensitive = true;
+                }
+                case OTHER_DISPLAY -> A11yEditor.start(8, 1).connected(8);
+                case FINISH -> editor.disconnected();
+                case RESTART -> A11yEditor.start(7, 1).connected(7);
+                case SAME_BYTES -> {
+                    A11yEditor.start(7, 1).connected(7);
+                    middle.text = first.text;
+                }
+                case RECONNECT -> editor.connected(7);
+                case REFUSED, DURING_CHECK -> GuestApplication.onCheck = new Runnable() {
+                    int checks;
+                    @Override public void run() {
+                        if (++checks == 2) {
+                            if (gap == Gap.REFUSED) {
+                                GuestApplication.locked = true;
+                            } else {
+                                A11yEditor.start(7, 1).connected(7);
+                            }
+                        }
+                    }
+                };
+                case NO_INPUT, DURING_WRITE, EMBEDDED, TWO_FIELDS, FOCUSED_SIBLING -> {}
+            }
+            next();
+            return false;
+        };
+        stream(out);
+        check(turns == 4);
+    }
+
+    private void restart(boolean rebind) throws Exception {
+        Field field = new Field(400);
+        show(field);
+        A11yEditor.start(7, 1).connected(7);
+        bridge.onServiceConnected();
+        try {
+            JSONObject request = new JSONObject(Map.of("display", 7, "grant", "test"));
+            for (int pass = 0; pass < 2; pass++) {
+                turns = 0;
+                A11ySession.stop = () -> ++turns == 2;
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                A11yWatch.stream(bridge, displays, request, null, out);
+                String wire = out.toString(StandardCharsets.UTF_8);
+                check(wire.contains("\"event\":\"snapshot\"") && !wire.contains("previousField"));
+                field.text += "a";
+                if (rebind) {
+                    bridge.onServiceConnected();
+                }
+            }
+        } finally {
+            bridge.onDestroy();
+            A11yEditor.current().finish();
+        }
+        check(A11yBudget.SHARED.available() == total);
     }
 
     /** A separate long label leaves the wire's truncated flag set when the value shrinks. */

@@ -104,9 +104,18 @@ class SchemaTests(unittest.TestCase):
         self.assertEqual(node["roleDescription?"], "string")
         self.assertEqual(node["labeledBy?"], "integer")
         self.assertEqual(node["links?"], [{"start": "integer", "end": "integer", "action": "integer"}])
-        self.assertEqual(set(watch["node_rules"]), {"links", "labeledBy", "header"})
+        self.assertEqual(set(watch["node_rules"]), {"links", "labeledBy", "header", "previousField"})
         self.assertIn("UTF-16", watch["node_rules"]["links"])
         self.assertIn("same window", watch["node_rules"]["labeledBy"])
+
+    def test_typing_hint_belongs_only_to_the_new_node(self):
+        watch = OPERATIONS["a11y.watch"]
+        snapshot = watch["events"]["snapshot"]
+        node, = snapshot["nodes"]
+        self.assertEqual(node["previousField?"], "integer")
+        self.assertNotIn("previousField?", snapshot)
+        self.assertNotIn("previousField?", OPERATIONS["a11y.action"]["request"])
+        self.assertIn("same watch", watch["node_rules"]["previousField"])
 
     def test_import_accepts_an_optional_modification_time(self):
         self.assertEqual(OPERATIONS["file.import"]["request"],
@@ -267,6 +276,15 @@ class GuestServiceTests(unittest.TestCase):
         send = service.split("static void send(int port,", 1)[1]
         self.assertLess(send.index("session.accepts(service.mEditorDisplay)"),
                         send.index("session.send(frame)"))
+
+    def test_only_a_current_closed_connection_ends_typing_continuity(self):
+        service = self.java.files["TextInputService"]
+        confirmed = service.split("void confirmed(", 1)[1].split("void flush(", 1)[0]
+        self.assertRegex(confirmed, r"if \(round != sRound\) \{\s*return;")
+        self.assertIn("boolean current = (service == null ? null : service.mLink) == link;", confirmed)
+        self.assertRegex(confirmed, r"if \(current && !open && link != null"
+                         r" && service.mAccessibilityEditor != null\) \{\s*"
+                         r"service.mAccessibilityEditor.disconnected\(\);")
 
     def test_recheck_display_after_lookup_and_before_typing(self):
         launch = self.java.files["Apps"].split("void launch(", 1)[1].split("void icon(", 1)[0]

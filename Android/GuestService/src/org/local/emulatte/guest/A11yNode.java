@@ -32,7 +32,7 @@ final class A11yNode {
         }
     }
 
-    /** Only for masking. A window registration can change without the views changing. */
+    /** A window registration can change without the views changing. */
     record Field(long leash, long view) {}
 
     record Mark(long host, Field field, int window) {

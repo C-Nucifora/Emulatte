@@ -119,9 +119,9 @@ final class DisplayMirror {
     let previousFocus: NSAccessibilityElement?
     var accepted = false
     var hadFocus = false
-    var typing = false
   }
   private var fieldPress: FieldPress?
+  private var typingField: ElementState?
   var willPressField: () -> Void = {}
   var setTyping: (ElementState?) -> Void = { _ in }
 
@@ -148,8 +148,7 @@ final class DisplayMirror {
     case .ready: break
     case .snapshot(let snapshot):
       awaitingSnapshot = false
-      tree.apply(snapshot)
-      updateTyping()
+      apply(snapshot)
     case .locked, .disconnected: clear()
     case .announce(let text, let high):
       guard !awaitingSnapshot, !text.isEmpty else { return }
@@ -191,9 +190,41 @@ final class DisplayMirror {
   }
 
   private func cancelTyping() {
-    let wasTyping = fieldPress?.typing == true
     fieldPress = nil
-    if wasTyping { setTyping(nil) }
+    if typingField != nil {
+      typingField = nil
+      setTyping(nil)
+    }
+  }
+
+  // Editing a paragraph with a link can retire its number. The guest can identify
+  // the same editor in the next snapshot. Keep only an existing typing session.
+  // The old element and every action queued against it still expire.
+  private func apply(_ snapshot: GuestAccessibilitySnapshot) {
+    guard let field = typingField else {
+      tree.apply(snapshot)
+      updateTyping()
+      return
+    }
+    let previous = field.node
+    let sequence = tree.sequence
+    let wasComplete = !tree.truncated
+    let isNew = snapshot.focus.map { tree.element(id: $0) == nil } == true
+    tree.apply(snapshot)
+    // AppKit can move focus while the tree posts its notifications.
+    guard typingField === field else { return }
+    guard let previous, tree.canAct(false),
+      let focus = tree.focusedElement as? AndroidElement, let node = focus.state.node,
+      node.isEnabled, node.role == previous.role, (node.password == true) == (previous.password == true)
+    else { return cancelTyping() }
+    guard focus.state !== field else { return }
+    guard isNew, field.tree == nil, let sequence, sequence < Int.max, snapshot.seq == sequence + 1,
+      tree.sequence == snapshot.seq, wasComplete, !tree.truncated,
+      previous.truncated != true, node.truncated != true,
+      previous.focused == true, node.focused == true, node.password != true,
+      node.previousField == previous.id
+    else { return cancelTyping() }
+    typingField = focus.state
   }
 
   /// Preserve edit order without making AppKit wait for a reply.
@@ -205,7 +236,9 @@ final class DisplayMirror {
         fieldPress = FieldPress(request: request, previousFocus: tree.focusedElement)
         updateTyping()
       }
-    } else if request.action == .named("focus"), request.element !== fieldPress?.request.element {
+    } else if request.action == .named("focus"),
+      request.element !== (typingField ?? fieldPress?.request.element)
+    {
       cancelTyping()
     }
     if actions == nil {
@@ -256,8 +289,9 @@ final class DisplayMirror {
       return
     }
     fieldPress?.hadFocus = true
-    guard press.accepted, !press.typing else { return }
-    fieldPress?.typing = true
+    guard press.accepted else { return }
+    fieldPress = nil
+    typingField = field
     setTyping(field)
   }
 }

@@ -101,7 +101,7 @@ package final class AccessibilityTree: InputAccessibility {
   private var rootElements: [AndroidElement] = []
   private(set) var navigation: [Int: GuestAccessibilityNavigation] = [:]
 
-  private var sequence: Int?
+  private(set) var sequence: Int?
   // The window probe’s InputView reads the truncation flag.
   package private(set) var truncated = false
   // The window probe exposes these as AXChildren through InputView.

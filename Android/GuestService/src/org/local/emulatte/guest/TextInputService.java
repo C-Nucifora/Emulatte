@@ -326,6 +326,10 @@ public final class TextInputService extends InputMethodService {
         TextInputService service = sService;
         // An answer from a connection that has been replaced says nothing about the new one.
         boolean current = (service == null ? null : service.mLink) == link;
+        if (current && !open && link != null && service.mAccessibilityEditor != null) {
+            // The app can close the connection before Android calls onFinishInput.
+            service.mAccessibilityEditor.disconnected();
+        }
         long now = SystemClock.uptimeMillis();
         for (int ran = sOrder.confirmed(open || !current, now); ran > 0; ran--) {
             Pending done = sUnconfirmed.removeFirst();
@@ -490,6 +494,8 @@ public final class TextInputService extends InputMethodService {
         A11yEditor ending = mAccessibilityEditor;
         mAccessibilityEditor = null;
         if (ending != null) {
+            // Typing stops immediately even while the password classification stays in force.
+            ending.disconnected();
             // Android can finish one editor and start the next in the same main-thread call.
             mMain.post(() -> {
                 if (ending.finish()) {
@@ -576,6 +582,9 @@ public final class TextInputService extends InputMethodService {
         }
         EditorLink link = new EditorLink(connection);
         mLink = link;
+        if (mAccessibilityEditor != null) {
+            mAccessibilityEditor.connected(display);
+        }
         sConfirms.execute(link::watchCaret);
         // What waited for this editor can go to it now.
         sOrder.editorChanged();
@@ -584,6 +593,9 @@ public final class TextInputService extends InputMethodService {
 
     /** Waits a turn of the main thread before telling the Mac, in case another editor starts. */
     private void leave() {
+        if (mAccessibilityEditor != null) {
+            mAccessibilityEditor.disconnected();
+        }
         if (mPort == NONE) {
             return;
         }

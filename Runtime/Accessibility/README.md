@@ -145,6 +145,12 @@ for Android to confirm the editor on that display with the same password
 status. Passwords also require secure event input. Losing the field, editor
 or keyboard cancels permission. A mouse click still works independently.
 
+Editing a field that contains a link can give the field a new number.
+Android identifies the previous number in the next snapshot so typing
+can continue in the same focused, enabled, non-password field. This does
+not carry over a pending press, a queued edit or a link action. If the
+guest omits the previous number, press the field again to resume typing.
+
 ## Mapping
 
 | Android | AppKit |
