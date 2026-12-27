@@ -22,6 +22,7 @@ import android.provider.DocumentsContract.Root;
 import android.provider.DocumentsProvider;
 import android.system.ErrnoException;
 import android.system.OsConstants;
+import android.util.Log;
 import android.webkit.MimeTypeMap;
 
 import java.io.FileNotFoundException;
@@ -35,10 +36,13 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Exposes only the folder shared by the current Mac session. */
 public final class MacFolderProvider extends DocumentsProvider {
+    private static final String TAG = "EmulatteGuestService";
     private static final String AUTHORITY = "org.local.emulatte.guest.macfolder";
     private static final Uri ROOTS = DocumentsContract.buildRootsUri(AUTHORITY);
     private static final Uri DOCUMENTS = Uri.parse("content://" + AUTHORITY + "/document");
     private static final String UNAVAILABLE = "The Mac folder is unavailable.";
+    private static final String TOO_MANY =
+            "Too many Mac files are open. Close some and try again.";
     private static final String BUSY =
             "This Mac file is still being saved. Try again when that has finished.";
     private static final String[] ROOT_COLUMNS = {
@@ -53,6 +57,13 @@ public final class MacFolderProvider extends DocumentsProvider {
     /** Tests change this. */
     volatile long saveWaitMillis = GuestLimits.FOLDER_SAVE_WAIT_MILLIS;
 
+    private final MacFolderLoops mLoops = new MacFolderLoops(task -> {
+        if (!fileHandler().post(task)) {
+            task.run();
+        }
+    });
+    /** Android has refused the call that lets the guest follow its loops. */
+    private final AtomicBoolean mLoopsRefused = new AtomicBoolean();
     private Handler mHandler;
 
     @Override
@@ -248,9 +259,13 @@ public final class MacFolderProvider extends DocumentsProvider {
         int uid = Binder.getCallingUid();
         long left = TimeUnit.MILLISECONDS.toNanos(saveWaitMillis);
         while (true) {
-            MacFile file = new MacFile(session, documentId, mode, access, truncate, signal);
+            if (!MacFolderOpens.SHARED.reserve(uid)) {
+                throw new FileNotFoundException(TOO_MANY);
+            }
+            // From here on its release gives the room back.
+            MacFile file = new MacFile(session, documentId, mode, access, truncate, signal, uid);
             try {
-                return file.open(storage, uid);
+                return file.open(storage);
             } catch (IOException | ErrnoException e) {
                 if (signal != null) {
                     signal.throwIfCanceled();
@@ -273,13 +288,38 @@ public final class MacFolderProvider extends DocumentsProvider {
         }
     }
 
-    private final class MacFile extends ProxyFileDescriptorCallback {
+    /**
+     * The first call is hidden. Android allows it to an app signed with the platform key, which
+     * Android.bp asks for. If a later Android refuses or drops it, sharing must go on with the
+     * public call. Then a loop that breaks keeps its files open until the service restarts.
+     */
+    private ParcelFileDescriptor openProxy(StorageManager storage, MacFile file)
+            throws IOException {
+        if (!mLoopsRefused.get()) {
+            try {
+                return mLoops.open(file, loops -> storage.openProxyFileDescriptor(
+                        file.mAccess, file, fileHandler(), loops));
+            } catch (LinkageError | SecurityException | UnsupportedOperationException
+                    | IllegalArgumentException e) {
+                // Two apps can be the first at once.
+                if (mLoopsRefused.compareAndSet(false, true)) {
+                    Log.w(TAG, "Android refused the Mac folder's loop thread, using the public "
+                            + "call: " + e.getClass().getSimpleName());
+                }
+            }
+        }
+        return storage.openProxyFileDescriptor(file.mAccess, file, fileHandler());
+    }
+
+    private final class MacFile extends ProxyFileDescriptorCallback
+            implements MacFolderLoops.OpenFile {
         private final MacFolderSession mSession;
         private final String mDocument;
         private final String mMode;
         private final int mAccess;
         private final boolean mTruncate;
         private final CancellationSignal mSignal;
+        private final int mUid;
         private final AtomicBoolean mReleased = new AtomicBoolean();
         /** Null until the Mac has opened the file. No app has the descriptor before that. */
         private volatile String mHandle;
@@ -287,21 +327,21 @@ public final class MacFolderProvider extends DocumentsProvider {
         private volatile boolean mSizeUnknown;
         /**
          * A write, a sync or the open itself failed, on either side. Then the contents may be
-         * incomplete.
-         * No later write or sync goes through, and the release does not save them.
+         * incomplete. Android's loop can also break with the file open. No later write or sync goes through, and the release does not save them.
          */
         private volatile boolean mFailed;
         /** The caller's own save, if that is why the Mac refused this open. It may still end. */
         private CompletableFuture<Void> mOwnSave;
 
         MacFile(MacFolderSession session, String document, String mode, int access,
-                boolean truncate, CancellationSignal signal) {
+                boolean truncate, CancellationSignal signal, int uid) {
             mSession = session;
             mDocument = document;
             mMode = mode;
             mAccess = access;
             mTruncate = truncate;
             mSignal = signal;
+            mUid = uid;
         }
 
         /**
@@ -310,14 +350,13 @@ public final class MacFolderProvider extends DocumentsProvider {
          * lookup comes second unless many other releases are waiting. So an app that saves,
          * closes and opens again usually has its save on the Mac by now.
          */
-        ParcelFileDescriptor open(StorageManager storage, int uid)
-                throws IOException, ErrnoException {
+        ParcelFileDescriptor open(StorageManager storage) throws IOException, ErrnoException {
             ParcelFileDescriptor descriptor = null;
             boolean opened = false;
             try {
                 checkAccess("open");
                 // Proxy setup calls onGetSize, which needs the session monitor.
-                descriptor = storage.openProxyFileDescriptor(mAccess, this, fileHandler());
+                descriptor = openProxy(storage, this);
                 if (descriptor == null || mSizeUnknown) {
                     throw new IOException(UNAVAILABLE);
                 }
@@ -325,16 +364,16 @@ public final class MacFolderProvider extends DocumentsProvider {
                 synchronized (mSession) {
                     checkAccess("open");
                     try {
-                        mHandle = mSession.open(mDocument, mMode, mTruncate, uid);
+                        mHandle = mSession.open(mDocument, mMode, mTruncate);
                         checkAccess("open");
                         if (mTruncate) {
                             // This commits the open. A later cancellation applies to later I/O.
-                            mSession.truncate(mHandle, mDocument, uid,
+                            mSession.truncate(mHandle, mDocument, mUid,
                                     () -> mReleased.get() || cancelled());
                         }
                     } catch (MacFolderSession.BusyException e) {
                         // Decide before that save can end, so another app is always refused.
-                        mOwnSave = mSession.saveBy(uid, mDocument);
+                        mOwnSave = mSession.saveBy(mUid, mDocument);
                         throw e;
                     }
                 }
@@ -349,7 +388,7 @@ public final class MacFolderProvider extends DocumentsProvider {
                             descriptor.close();
                         }
                     } finally {
-                        onRelease();
+                        release();
                     }
                 }
             }
@@ -454,26 +493,45 @@ public final class MacFolderProvider extends DocumentsProvider {
 
         @Override
         public void onRelease() {
+            release();
+        }
+
+        @Override
+        public void abandon() {
+            mFailed = true;
+            release();
+        }
+
+        private void release() {
             if (!mReleased.compareAndSet(false, true)) {
                 return;
             }
-            String handle = mHandle;
-            if (handle == null) {
-                return;
-            }
-            try {
-                // An older Mac ends the share on abandon, so send it only if a save is at stake.
-                if (mFailed && mSession.isSaving(handle)) {
-                    mSession.abandon(handle);
-                } else {
-                    mSession.close(handle);
-                }
-            } catch (IOException ignored) {
-                // The Mac also closes its handles on disconnect.
+            mLoops.closed(this);
+            // The loop can break while an open on another thread waits for its handle.
+            synchronized (mSession) {
+                closeOnMac();
             }
             if ((mAccess & ParcelFileDescriptor.MODE_WRITE_ONLY) != 0
                     && MacFolderSession.current() == mSession) {
                 notifyChange(getContext(), DOCUMENTS);
+            }
+        }
+
+        private void closeOnMac() {
+            try {
+                if (mHandle == null) {
+                    return;
+                }
+                // An older Mac ends the share on abandon, so send it only if a save is at stake.
+                if (mFailed && mSession.isSaving(mHandle)) {
+                    mSession.abandon(mHandle);
+                } else {
+                    mSession.close(mHandle);
+                }
+            } catch (IOException ignored) {
+                // The Mac also closes its handles on disconnect.
+            } finally {
+                MacFolderOpens.SHARED.release(mUid);
             }
         }
     }

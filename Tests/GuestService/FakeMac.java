@@ -35,6 +35,8 @@ final class FakeMac {
     private static final class Pipe extends InputStream {
         private final ArrayDeque<Byte> mBytes = new ArrayDeque<>();
         private boolean mClosed;
+        /** Longer than any wait in the tests. */
+        private static final int IDLE_SECONDS = 90;
 
         final OutputStream output = new OutputStream() {
             @Override
@@ -76,9 +78,13 @@ final class FakeMac {
 
         @Override
         public synchronized int read(byte[] bytes, int offset, int length) throws IOException {
-            while (mBytes.isEmpty() && !mClosed) {
+            for (int i = 0; mBytes.isEmpty() && !mClosed; i++) {
+                if (i == IDLE_SECONDS) {
+                    // The test is stuck. This ends the share, so it fails instead of hanging.
+                    throw new IOException("the other end went quiet");
+                }
                 try {
-                    wait();
+                    wait(1_000);
                 } catch (InterruptedException e) {
                     throw new IOException(e);
                 }

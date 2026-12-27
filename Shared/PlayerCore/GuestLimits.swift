@@ -12,8 +12,8 @@ enum GuestLimits {
 
   /// Files the Mac holds open for Android at once. This is half of what the process may open, so
   /// a share that uses all of it still leaves as many for windows, engine connections and the
-  /// app's own files. The app raises its limit when it starts (`OpenFileLimit`). The guest service
-  /// stops at 128 open files by itself.
+  /// app's own files. The app raises its limit when it starts (`OpenFileLimit`). The guest also
+  /// limits open files based on the heap available for Android's file buffers.
   static var folderHandles: Int {
     var limit = rlimit()
     guard getrlimit(RLIMIT_NOFILE, &limit) == 0 else { return 128 }

@@ -19,7 +19,8 @@ javac --release 17 -encoding UTF-8 -Xlint:all -cp "$work" -d "$work" \
     "$source/LogRequests.java" "$tests/LogRequestsTest.java" \
     "$source/Wire.java" "$source/Arguments.java" "$source/RequestException.java" \
     "$source/WindowRequest.java" "$source/GuestAccess.java" "$tests/GuestAccessTest.java" \
-    "$source/NotificationMirror.java" "$source/GuestLimits.java" "$source/MacFolderUsage.java" "$source/MacFolderWaits.java" \
+    "$source/NotificationMirror.java" "$source/GuestLimits.java" "$source/MacFolderUsage.java" \
+    "$source/MacFolderOpens.java" "$source/MacFolderWaits.java" \
     "$source/ExportStream.java" "$source/HostStateRules.java" "$source/ManageRules.java" \
     "$source/SharingState.java" "$source/WifiRetry.java" "$tests/WifiRetryTest.java" \
     "$source/ListenerRetry.java" "$tests/ListenerRetryTest.java" \
@@ -44,12 +45,15 @@ javac --release 17 -encoding UTF-8 -Xlint:all -cp "$work" -d "$work" \
     "$source/LinkWire.java" "$tests/LinkWireTest.java" \
     "$source/Displays.java" "$source/A11yBridge.java" "$source/A11yReader.java" \
     "$source/A11yWatch.java" "$source/A11yActor.java" "$tests/A11yPlatformTest.java" \
-    "$source/MacFolderProvider.java" "$source/MacFolderSession.java" \
-    "$tests/FakeMac.java" "$tests/MacFolderSaveTest.java"
+    "$source/MacFolderLoops.java" "$source/MacFolderProvider.java" \
+    "$source/MacFolderSession.java" \
+    "$tests/FakeMac.java" "$tests/MacFolderSaveTest.java" "$tests/MacFolderLoopTest.java"
 java -cp "$work" org.local.emulatte.guest.LinkWireTest
 java -cp "$work" org.local.emulatte.guest.VsockServerTest "$work"
 java -cp "$work" org.local.emulatte.guest.A11yPlatformTest
 java -cp "$work" org.local.emulatte.guest.MacFolderSaveTest
+# Android's heap size sets how many files may be open.
+java -Xmx192m -cp "$work" org.local.emulatte.guest.MacFolderLoopTest
 # Replace the watch tests' session double with the real session for the status test.
 javac --release 17 -encoding UTF-8 -Xlint:all -cp "$work" -d "$work" \
     -sourcepath "$tests/platform" "$source/A11ySession.java" "$tests/A11yStatusTest.java"
