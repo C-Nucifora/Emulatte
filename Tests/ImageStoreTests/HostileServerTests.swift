@@ -48,7 +48,9 @@ private final class Recording: ImageTransport {
 
 @Suite("Hostile HTTPS server")
 struct HostileServerTests {
-  // About 8 s, and 35 s with one thread for Swift tasks. The stall's server holds on for 30 s.
+  // About 8 s, and 35 s with one thread for Swift tasks. Only the stall has a short timeout, 2 s.
+  // Slow connecting or slow headers end in that same timeout, and the server closes only after
+  // 30 s, so load would have to delay the timeout by 28 s. The other routes keep the app's 60 s.
   @Test(.timeLimit(.minutes(2))) func repliesStayBounded() async throws {
     let fixture = try Fixture()
     try fixture.run([
@@ -69,11 +71,15 @@ struct HostileServerTests {
     let line = String(decoding: output.fileHandleForReading.availableData, as: UTF8.self)
     let port = try #require(Int(line.trimmingCharacters(in: .whitespacesAndNewlines)))
 
+    let session = URLSession(
+      configuration: ImageSession.configuration, delegate: TrustTestServer(certificate),
+      delegateQueue: nil)
+    defer { session.invalidateAndCancel() }
     let configuration = ImageSession.configuration
     configuration.timeoutIntervalForRequest = 2
-    let session = URLSession(
+    let impatient = URLSession(
       configuration: configuration, delegate: TrustTestServer(certificate), delegateQueue: nil)
-    defer { session.invalidateAndCancel() }
+    defer { impatient.invalidateAndCancel() }
     let cookies = try #require(URL(string: "https://127.0.0.1:\(port)/cookie/x"))
     for _ in 0..<2 {
       var body = Data()
@@ -92,7 +98,7 @@ struct HostileServerTests {
       // Each try of a stall costs a real timeout, and one shows that it ends. `InstallTests`
       // counts the tries of a timeout without waiting. The other routes get three.
       let longestWait: Duration = route == "stall" ? .zero : .seconds(2)
-      let transport = Recording(session)
+      let transport = Recording(route == "stall" ? impatient : session)
       let downloader = Downloader(
         base: try #require(URL(string: "https://127.0.0.1:\(port)/\(route)")),
         transport: transport,
@@ -112,6 +118,9 @@ struct HostileServerTests {
   private static let server = """
     import gzip, http.server, ssl, sys, time
 
+    # Made before the server listens, so that no request waits for it.
+    compressed = gzip.compress(bytes(64 << 20))
+
     class Handler(http.server.BaseHTTPRequestHandler):
         def log_message(self, *_): pass
 
@@ -129,9 +138,8 @@ struct HostileServerTests {
             elif route == "file": reply(302, ("Location", "file:///etc/hosts"), ("Content-Length", "0"))
             elif route == "loop": reply(302, ("Location", self.path), ("Content-Length", "0"))
             elif route == "gzip":
-                data = gzip.compress(bytes(64 << 20))
-                reply(200, ("Content-Encoding", "gzip"), ("Content-Length", str(len(data))))
-                self.wfile.write(data)
+                reply(200, ("Content-Encoding", "gzip"), ("Content-Length", str(len(compressed))))
+                self.wfile.write(compressed)
             elif route == "endless":
                 reply(200)
                 while True: self.wfile.write(bytes(1 << 16))
