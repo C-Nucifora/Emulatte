@@ -2,8 +2,10 @@
   import Darwin
   import FileLocks
   import Foundation
+  import Synchronization
   import Testing
 
+  @testable import EngineClient
   @testable import PlayerCore
 
   @Suite("Display leases", .timeLimit(.minutes(1)))
@@ -67,7 +69,7 @@
         let others = try (1...14).map { _ in try locks.lease() }
         var asked = 0
         let lease = try await DisplayLease.take(
-          session: locks.session, support: support, patience: .seconds(1000)
+          session: locks.session, support: support, clock: .noTime
         ) {
           asked += 1
           return asked == 1 ? Set(1...15) : Set(1...14)
@@ -77,7 +79,7 @@
         // With a window on every display there is nothing to wait for.
         await #expect(throws: PlayerError.self) {
           _ = try await DisplayLease.take(
-            session: locks.session, support: support, patience: .seconds(1000)
+            session: locks.session, support: support, clock: .refusesToWait
           ) { Set(1...15) }
         }
         withExtendedLifetime((others, lease)) {}
@@ -97,7 +99,7 @@
         #expect(!DisplayLease.hasWindow(15, session: locks.session, support: support))
         var asked = 0
         let lease = try await DisplayLease.take(
-          session: locks.session, support: support, patience: .seconds(1000)
+          session: locks.session, support: support, clock: .noTime
         ) {
           asked += 1
           if asked == 2 { hold = nil }
@@ -123,6 +125,8 @@
 
     @Test func oneAtATimeChangesADisplay() throws {
       try withDisplayLocks { locks in
+        // There is no folder yet, and the first change makes it.
+        #expect(!FileManager.default.fileExists(atPath: locks.support.path + "/Displays"))
         // One who waits hears the same holder for as long as nothing moves.
         func holder() -> String? {
           guard case .taken(let holder) = DisplayLease.turn(support: locks.support) else {
@@ -130,17 +134,25 @@
           }
           return holder
         }
-        try withExtendedLifetime(try locks.lease()) { _ in
-          var seen: [String?] = []
-          for _ in 0..<2 {
-            let turn = DisplayLease.turn(support: locks.support)
-            guard case .turn = turn else { throw PlayerError("The turn is not free.") }
-            seen += [holder(), holder()]
-            withExtendedLifetime(turn) {}
-          }
-          #expect(seen[0]?.count == 36 && seen[0] == seen[1])
-          #expect(seen[2]?.count == 36 && seen[2] == seen[3])
-          #expect(seen[0] != seen[2])
+        var seen: [String?] = []
+        for _ in 0..<2 {
+          let turn = DisplayLease.turn(support: locks.support)
+          guard case .turn = turn else { throw PlayerError("The turn is not free.") }
+          seen += [holder(), holder()]
+          withExtendedLifetime(turn) {}
+        }
+        #expect(seen[0]?.count == 36 && seen[0] == seen[1])
+        #expect(seen[2]?.count == 36 && seen[2] == seen[3])
+        #expect(seen[0] != seen[2])
+      }
+    }
+
+    @Test func aTurnThatCannotExistIsNotWaitedFor() throws {
+      try withDisplayLocks { locks in
+        // A file is in the place of the folder.
+        try Data().write(to: locks.support.appending(path: "Displays"))
+        guard case .unavailable = DisplayLease.turn(support: locks.support) else {
+          throw PlayerError("Somebody would wait for this.")
         }
       }
     }
@@ -196,15 +208,16 @@
           session: locks.session, pid: getpid(), support: support, patience: .zero)
         #expect(busy.isEmpty)
 
-        var retried = false
+        let retried = Mutex(false)
         let recovered = await DisplayLease.abandoned(
-          session: locks.session, pid: getpid(), support: support, patience: .seconds(30)
-        ) {
-          guard !retried else { return }
-          retried = true
-          #expect(flock(engine, LOCK_UN) == 0)
-        }
-        #expect(retried)
+          session: locks.session, pid: getpid(), support: support,
+          clock: PanelClock(
+            now: { .zero },
+            pause: { _ in
+              retried.withLock { $0 = true }
+              _ = flock(engine, LOCK_UN)
+            }))
+        #expect(retried.withLock { $0 })
         #expect(recovered.map(\.index) == [index])
       }
     }
@@ -237,6 +250,17 @@
     }
   }
 
+  extension PanelClock {
+    /// Pauses end at once and no time passes, so only what a test changes ends a wait.
+    fileprivate static let noTime = PanelClock(now: { .zero }, pause: { _ in })
+    fileprivate static let refusesToWait = PanelClock(
+      now: { .zero }, pause: { _ in throw CancellationError() })
+  }
+
+  /// Real locks in a folder of their own.
+  ///
+  /// All of them belong to this one process. So this can't show that macOS frees a lock
+  /// when its launcher dies, nor two launchers that start at the same moment.
   private struct DisplayLocks {
     let support: URL
     let session = UUID()

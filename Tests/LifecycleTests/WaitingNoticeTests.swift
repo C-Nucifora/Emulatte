@@ -64,4 +64,14 @@ struct WaitingNoticeTests {
     library.report("13 windows")
     #expect(library.error == "13 windows")
   }
+
+  /// Some failures only show if the line is free, and this one doesn't take it.
+  @Test func itIsKnownFromAFailure() {
+    var library = Library()
+    library.report("14 windows")
+    #expect(library.notice.isShown(as: library.error))
+    library.error = "The disk is full."
+    #expect(!library.notice.isShown(as: library.error))
+    #expect(!WaitingNotice().isShown(as: nil))
+  }
 }

@@ -1,5 +1,6 @@
 import Foundation
 import Synchronization
+import TestSupport
 import Testing
 
 @testable import EngineClient
@@ -8,7 +9,11 @@ import Testing
 /// gone by then, so the manager has to look.
 @Suite("Panels that no window has", .timeLimit(.minutes(1)))
 struct UnheldPanelsTests {
-  /// The locks and Android's list. Time passes only in `pause`, without a clock.
+  /// The locks and Android's list.
+  ///
+  /// It leaves out how a panel is switched off, which `PanelChangesTests` has, and that
+  /// real locks end with their process, which `DisplayLeaseTests` has. Only one thing
+  /// happens at a time here, unless a test does more in `duringHold`.
   private final class Mac: Sendable {
     struct State {
       var listed: Set<Int> = []
@@ -27,7 +32,6 @@ struct UnheldPanelsTests {
       var unplugsHeld = false
     }
     let state = Mutex(State())
-    private let looks = AsyncStream.makeStream(of: Void.self)
 
     /// Holds a lock until it goes.
     final class Lock: Sendable {
@@ -38,6 +42,7 @@ struct UnheldPanelsTests {
 
     func panels() -> UnheldPanels {
       UnheldPanels(
+        clock: StepClock(step: UnheldPanels.interval) { self.step() }.clock,
         listed: { self.state.withLock { $0.listed } },
         claim: { port in
           guard self.state.withLock({ $0.held.insert(port).inserted }) else { return nil }
@@ -56,21 +61,24 @@ struct UnheldPanelsTests {
             }
           }
         },
-        pause: { _ in
-          try Task.checkCancellation()
-          self.state.withLock { state in
-            state.pauses += 1
-            for (port, left) in state.leaving {
-              state.leaving[port] = left - 1
-              if left <= 1 { state.listed.remove(port) }
-            }
-          }
-          await Task.yield()
-        }, onLost: { lost in self.state.withLock { $0.lost.append(lost) } })
+        onLost: { lost in self.state.withLock { $0.lost.append(lost) } })
     }
 
-    func until(_ condition: (borrowing State) -> Bool) async throws {
-      while !state.withLock({ condition($0) }) { try await Task.sleep(for: .milliseconds(1)) }
+    func step() {
+      state.withLock { state in
+        state.pauses += 1
+        for (port, left) in state.leaving {
+          state.leaving[port] = left - 1
+          if left <= 1 { state.listed.remove(port) }
+        }
+      }
+    }
+    /// Looks, and returns once there is nothing left to do.
+    func look(_ panels: UnheldPanels) async throws {
+      try await bounded {
+        await panels.look()
+        await panels.finish()
+      }
     }
   }
 
@@ -82,8 +90,8 @@ struct UnheldPanelsTests {
       $0.deaf = [8: 1]
     }
     let panels = mac.panels()
-    await panels.look()
-    try await mac.until { $0.listed == [0] }
+    try await mac.look(panels)
+    #expect(mac.state.withLock { $0.listed } == [0])
     #expect(mac.state.withLock { $0.off } == [8, 8])
     #expect(mac.state.withLock { $0.lost }.isEmpty)
     #expect(!mac.state.withLock { $0.unplugsHeld })
@@ -95,8 +103,7 @@ struct UnheldPanelsTests {
       $0.listed = Set(0...15)
       $0.held = Set(1...15).subtracting([8])
     }
-    await mac.panels().look()
-    try await mac.until { !$0.listed.contains(8) }
+    try await mac.look(mac.panels())
     #expect(mac.state.withLock { $0.off } == [8])
     #expect(mac.state.withLock { $0.listed } == Set(0...15).subtracting([8]))
   }
@@ -108,8 +115,8 @@ struct UnheldPanelsTests {
       $0.listed = Set(0...15)
       $0.leaving = Dictionary(uniqueKeysWithValues: (1...15).map { ($0, 1) })
     }
-    await mac.panels().look()
-    try await mac.until { $0.listed == [0] }
+    try await mac.look(mac.panels())
+    #expect(mac.state.withLock { $0.listed } == [0])
     #expect(mac.state.withLock { $0.off }.isEmpty)
     #expect(mac.state.withLock { $0.lost }.isEmpty)
   }
@@ -121,14 +128,14 @@ struct UnheldPanelsTests {
       $0.deaf = [8: 1000]
     }
     let panels = mac.panels()
-    await panels.look()
-    try await mac.until { $0.lost == [[8]] }
+    try await mac.look(panels)
+    #expect(mac.state.withLock { $0.lost } == [[8]])
     #expect(mac.state.withLock { $0.pauses } == UnheldPanels.looks - 1)
     #expect(mac.state.withLock { $0.off } == [8, 8])
     // Later looks do nothing about it, but see when it goes by itself.
     mac.state.withLock { $0.leaving = [8: 1] }
-    await panels.look()
-    try await mac.until { $0.lost == [[8], []] }
+    try await mac.look(panels)
+    #expect(mac.state.withLock { $0.lost } == [[8], []])
     #expect(mac.state.withLock { $0.off } == [8, 8])
   }
 
@@ -137,8 +144,7 @@ struct UnheldPanelsTests {
     mac.state.withLock { $0.listed = [0, 8] }
     let panels = mac.panels()
     await panels.stop()
-    await panels.look()
-    for _ in 0..<100 { await Task.yield() }
+    try await mac.look(panels)
     #expect(mac.state.withLock { $0.off.isEmpty && $0.pauses == 0 })
   }
 
@@ -147,52 +153,57 @@ struct UnheldPanelsTests {
   @Test func aNewWindowWaitsThroughTheManagersHold() async throws {
     let mac = Mac()
     let windows = Set(1...15).subtracting([8])
-    let taken = Mutex<[Int?]>([])
+    let taken = Mutex<Int?>(nil)
     mac.state.withLock { state in
       state.listed = Set(0...15)
       state.held = windows
       state.named = windows
       state.duringHold = {
-        // The first look is inside the hold. The rest come after it.
-        let pauses = Mutex(0)
-        let first = AsyncStream.makeStream(of: Void.self)
-        Task {
-          let port = try? await PanelTurnover.take(
-            patience: .seconds(1000),
+        // Its first look is inside the hold. Then the hold ends, and Android lets go.
+        let port = try? await PanelTurnover.take(
+          clock: PanelClock(
+            now: { .zero },
             pause: { _ in
-              if pauses.withLock({ $0 += 1; return $0 }) == 1 { first.continuation.finish() }
-              try await Task.sleep(for: .milliseconds(1))
-            }, ports: { mac.state.withLock { $0.listed } },
-            lease: { ports in
               mac.state.withLock { state in
-                let free = (1...15).first { !ports.contains($0) && !state.held.contains($0) }
-                if let free { state.held.insert(free) }
-                return free
+                state.held.remove(8)
+                state.listed.remove(8)
               }
-            }, hasWindow: { port in mac.state.withLock { $0.named.contains(port) } })
-          taken.withLock { $0.append(port) }
-          first.continuation.finish()
-        }
-        for await _ in first.stream {}
+            }),
+          ports: { mac.state.withLock { $0.listed } },
+          lease: { ports in
+            mac.state.withLock { state in
+              let free = (1...15).first { !ports.contains($0) && !state.held.contains($0) }
+              if let free { state.held.insert(free) }
+              return free
+            }
+          }, hasWindow: { port in mac.state.withLock { $0.named.contains(port) } })
+        taken.withLock { $0 = port }
+        // Only once.
+        mac.state.withLock { $0.duringHold = nil }
       }
     }
-    await mac.panels().look()
-    while taken.withLock({ $0.isEmpty }) { try await Task.sleep(for: .milliseconds(1)) }
-    #expect(taken.withLock { $0 } == [8])
+    try await mac.look(mac.panels())
+    #expect(taken.withLock { $0 } == 8)
   }
+
+  /// A pause would mean that somebody waits.
+  private static let noTime = PanelClock(now: { .zero }, pause: { _ in throw CancellationError() })
 
   @Test func fifteenWindowsAreRefusedAtOnce() async throws {
     let port = try await PanelTurnover.take(
-      patience: .seconds(1000), pause: { _ in throw CancellationError() }, ports: { Set(0...15) },
+      clock: Self.noTime, ports: { Set(0...15) },
       lease: { _ -> Int? in nil }, hasWindow: { _ in true })
     #expect(port == nil)
   }
 
   @Test func theWaitForAPanelEnds() async throws {
+    let time = StepClock(step: PanelTurnover.interval)
     let port = try await PanelTurnover.take(
-      patience: .zero, pause: { _ in throw CancellationError() }, ports: { Set(0...15) },
-      lease: { _ -> Int? in nil }, hasWindow: { $0 != 8 })
+      clock: time.clock, ports: { Set(0...15) }, lease: { _ -> Int? in nil },
+      hasWindow: { $0 != 8 })
     #expect(port == nil)
+    #expect(time.time >= PanelTurnover.patience)
+    #expect(time.time < PanelTurnover.patience + PanelTurnover.interval)
   }
 
   @Test func aLockNamesItsLauncher() {

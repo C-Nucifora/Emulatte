@@ -10,8 +10,12 @@ struct PanelChangesTests {
   private typealias Size = PanelChanges.Size
 
   /// Modelled on the image's composer patch, SurfaceFlinger's `EventThread` and the
-  /// system server's `LocalDisplayAdapter`. Each step, the composer looks at the
-  /// engine once and the system server handles one event.
+  /// system server's `LocalDisplayAdapter`, as read in Android 17. Each step, the
+  /// composer looks at the engine once and the system server handles one event.
+  ///
+  /// It leaves out what only the lab can show: the real size of the socket in the
+  /// guest, other events in it, how long the system server takes, changes that SurfaceFlinger
+  /// joins, windows and pictures in a display, and an engine that refuses or stalls.
   private final class Android: Sendable {
     struct State {
       var engine: [Int: Size] = [:]
@@ -23,20 +27,16 @@ struct PanelChangesTests {
       var listed: [Int: (size: Size, token: Int)] = [:]
       var dropped = 0
       var steps = 0
-      /// How many work at the same time, and when those who wait want to go on. Time
-      /// passes only while all of them wait, however busy the machine is.
-      var active = 1
-      var wakes: [Int: Int] = [:]
-      var lastSleeper = 0
       /// Steps that the system server needs for one event.
       var slowness = 1
       var isDeaf = false
-      /// No time passes until the task is cancelled.
-      var stands = false
       /// The guest service doesn't answer.
       var isSilent = false
       var turnIsTaken = false
       var turns = 0
+      /// The name in the lock changes with every look, and nobody lets go.
+      var churns = false
+      var hasNoLock = false
       var sent: [EngineCommand] = []
 
       mutating func post(_ port: Int, _ connected: Bool) {
@@ -63,18 +63,31 @@ struct PanelChangesTests {
           listed[port] = (size, listed[port]?.token ?? token)
         }
       }
-      mutating func isAwake(_ sleeper: Int) -> Bool {
-        guard !stands, let wake = wakes[sleeper] else { return false }
-        if steps < wake, wakes.count == active, !wakes.values.contains(where: { $0 <= steps }) {
-          step()
-        }
-        return steps >= wake
-      }
       func showsPicture(_ port: Int) -> Bool {
         tokens[port] != nil && listed[port]?.token == tokens[port]
       }
     }
-    let state = Mutex(State())
+    let state: Mutex<State>
+    let time: StepClock
+    /// One for each command that arrives.
+    let commands: AsyncStream<Void>
+    private let command: AsyncStream<Void>.Continuation
+
+    init() {
+      state = Mutex(State())
+      (commands, command) = AsyncStream.makeStream()
+      let me = Weak()
+      time = StepClock(step: PanelChanges.interval) { me.android?.state.withLock { $0.step() } }
+      me.android = self
+    }
+    private final class Weak: Sendable {
+      private let held = Mutex<WeakAndroid>(WeakAndroid())
+      var android: Android? {
+        get { held.withLock { $0.android } }
+        set { held.withLock { $0.android = newValue } }
+      }
+    }
+    private struct WeakAndroid { weak var android: Android? }
 
     final class Turn: Sendable {
       let android: Android
@@ -84,6 +97,7 @@ struct PanelChangesTests {
 
     func changes() -> PanelChanges {
       PanelChanges(
+        clock: time.clock,
         listed: {
           try self.state.withLock { state in
             if state.isSilent { throw EngineError.closed }
@@ -96,27 +110,17 @@ struct PanelChangesTests {
           self.send($0)
         },
         enter: {
-          let holder = self.state.withLock { state -> Int? in
-            if state.turnIsTaken { return state.turns }
+          self.state.withLock { state in
+            if state.hasNoLock { return .unavailable }
+            if state.turnIsTaken {
+              if state.churns { state.turns += 1 }
+              return .taken(holder: "\(state.turns)")
+            }
             state.turnIsTaken = true
             state.turns += 1
-            return nil
+            return .turn(Turn(self))
           }
-          return holder.map { .taken(holder: "\($0)") } ?? .turn(Turn(self))
-        },
-        pause: { _ in
-          let sleeper = self.state.withLock { state in
-            state.lastSleeper += 1
-            state.wakes[state.lastSleeper] = state.steps + 1
-            return state.lastSleeper
-          }
-          defer { self.state.withLock { _ = $0.wakes.removeValue(forKey: sleeper) } }
-          while !self.state.withLock({ $0.isAwake(sleeper) }) {
-            // Not a yield, or fifteen of them keep all processors busy.
-            try await Task.sleep(for: .microseconds(100))
-          }
-          try Task.checkCancellation()
-        }, now: { self.state.withLock { PanelChanges.interval * $0.steps } })
+        })
     }
 
     func send(_ command: EngineCommand) {
@@ -129,15 +133,16 @@ struct PanelChangesTests {
         default: break
         }
       }
+      self.command.yield()
     }
     /// Does this for all panels at the same time.
     func forAll(_ change: @escaping @Sendable (Int) async throws -> Void) async throws {
-      state.withLock { $0.active = 15 }
-      defer { state.withLock { $0.active = 1 } }
+      time.expect(15)
+      defer { time.expect(1) }
       try await withThrowingTaskGroup(of: Void.self) { group in
         for port in 1...15 {
           group.addTask {
-            defer { self.state.withLock { $0.active -= 1 } }
+            defer { self.time.taskEnded() }
             try await change(port)
           }
         }
@@ -250,14 +255,18 @@ struct PanelChangesTests {
 
     // Its task ends in the middle.
     let ended = leaked(size)
-    ended.state.withLock { $0.stands = true }
+    ended.time.stand()
     let changes = ended.changes()
     await withTaskGroup(of: Void.self) { group in
       group.addTask { await changes.reclaim(8) }
-      while !Task.isCancelled, ended.state.withLock({ $0.sent.isEmpty }) { await Task.yield() }
+      // The test's end also ends this, because it cancels the stream.
+      // The first ones in it are from before.
+      for await _ in ended.commands where ended.state.withLock({ !$0.sent.isEmpty }) { break }
       group.cancelAll()
     }
     #expect(ended.state.withLock { $0.engine.isEmpty })
+    // It had been on in between.
+    #expect(ended.state.withLock { $0.sent.count } == 2)
   }
 
   /// A window closes before Android has listed its panel, and the next one takes it at
@@ -276,12 +285,10 @@ struct PanelChangesTests {
   @Test func windowsDoNotWaitForAnAndroidThatStops() async throws {
     let android = Android()
     #expect(try await android.changes().plug(3, size, rate: 60))
-    android.state.withLock {
-      $0.isSilent = true
-      $0.steps = 0
-    }
+    android.state.withLock { $0.isSilent = true }
+    let steps = android.time.steps
     try await android.changes().unplug(3)
-    #expect(android.state.withLock { $0.steps } == 0)
+    #expect(android.time.steps == steps)
     #expect(android.state.withLock { $0.engine.isEmpty })
   }
 
@@ -290,8 +297,66 @@ struct PanelChangesTests {
     let android = Android()
     android.state.withLock { $0.turnIsTaken = true }
     #expect(try await android.changes().plug(3, size, rate: 60))
-    let waited = android.state.withLock { PanelChanges.interval * $0.steps }
-    #expect(waited >= PanelChanges.turn && waited <= PanelChanges.turn + PanelChanges.settles)
+    // One more step for Android to show it.
+    #expect(android.time.time == PanelChanges.turn + PanelChanges.interval)
+  }
+
+  /// Somebody rewrites the lock all the time. That looks like a queue that moves.
+  @Test func aQueueWithoutEndIsLeft() async throws {
+    let android = Android()
+    android.state.withLock {
+      $0.turnIsTaken = true
+      $0.churns = true
+    }
+    #expect(try await android.changes().plug(3, size, rate: 60))
+    #expect(android.time.time == PanelChanges.queue + PanelChanges.interval)
+  }
+
+  @Test func withoutALockNobodyWaits() async throws {
+    let android = Android()
+    android.state.withLock { $0.hasNoLock = true }
+    #expect(try await android.changes().plug(3, size, rate: 60))
+    #expect(android.time.steps == 1)
+  }
+
+  /// Android is slow, and the panel comes while the repair waits for its turn.
+  @Test func aHealthyPanelIsLeftAlone() async throws {
+    let android = Android()
+    android.send(.display(8, width: 1080, height: 1920))
+    android.settle()
+    #expect(try await android.changes().repair(8, size, rate: 60, attempt: 0))
+    #expect(android.state.withLock { $0.sent.count } == 1)
+  }
+
+  /// The way back to the right size got lost, in Android or before the engine.
+  @Test(arguments: [true, false])
+  func aHalfRepairedPanelGetsItsSize(engineHasIt: Bool) async throws {
+    let android = Android()
+    let other = Size(width: size.width, height: size.height + 2)
+    #expect(PanelChanges.isHalfRepaired(other, wanted: size))
+    #expect(!PanelChanges.isHalfRepaired(size, wanted: size))
+    android.send(.display(8, width: other.width, height: other.height))
+    android.settle()
+    if engineHasIt {
+      android.state.withLock { $0.isDeaf = true }
+      android.send(.display(8, width: size.width, height: size.height))
+      android.settle()
+      android.state.withLock { $0.isDeaf = false }
+    }
+    #expect(android.state.withLock { $0.listed[8]?.size } == other)
+    let first = try await android.changes().repair(8, size, rate: 60, attempt: 0)
+    // The same size again is no news, if the engine has it already.
+    #expect(first == !engineHasIt)
+    if !first { #expect(try await android.changes().repair(8, size, rate: 60, attempt: 1)) }
+    #expect(android.state.withLock { $0.listed[8]?.size } == size)
+    #expect(android.pictures == [8])
+  }
+
+  @Test func withoutAnAnswerNothingIsChanged() async throws {
+    let android = Android()
+    android.state.withLock { $0.isSilent = true }
+    #expect(try await !android.changes().repair(8, size, rate: 60, attempt: 0))
+    #expect(android.state.withLock { $0.sent.isEmpty })
   }
 
   /// The next window must not wait for an event that Android dropped.
@@ -299,13 +364,13 @@ struct PanelChangesTests {
     let android = Android()
     android.state.withLock { $0.isDeaf = true }
     #expect(try await !android.changes().plug(3, size, rate: 60))
-    #expect(android.state.withLock { PanelChanges.interval * $0.steps } == PanelChanges.settles)
+    #expect(android.time.time == PanelChanges.settles)
     #expect(!android.state.withLock { $0.turnIsTaken })
   }
 
   @Test func oneWindowWaitsOnlyForAndroid() async throws {
     let android = Android()
     #expect(try await android.changes().plug(3, size, rate: 60))
-    #expect(android.state.withLock { $0.steps } == 1)
+    #expect(android.time.steps == 1)
   }
 }
