@@ -149,7 +149,8 @@ struct DiagnosticsBundleTests {
         try data.write(to: file)
         return try .init(reading: FileHandle(forReadingFrom: file))
       }
-      #expect(try read(#"{"stats":"a"}"#, paddedTo: limit).stats == "a")
+      let reply = try read(#"{"stats":"a"}"#, paddedTo: limit)
+      #expect(reply.stats == "a")
       typealias Problem = DiagnosticsBundle.EngineReport.Problem
       #expect(throws: Problem.tooLarge) { try read(#"{"stats":"a"}"#, paddedTo: limit + 1) }
       let deep = String(repeating: "[", count: 65) + String(repeating: "]", count: 65)
@@ -185,10 +186,12 @@ struct DiagnosticsBundleTests {
       bundle.report = try .init(reading: FileHandle(forReadingFrom: sent))
       let folder = root.appending(path: "report")
       try await bundle.collect(in: folder)
-      #expect(try contents(folder, "session.json").contains("640x480"))
-      #expect(try contents(folder, "session.json").contains("Paused"))
-      #expect(try contents(folder, "stats.json").contains("3"))
-      #expect(try contents(folder, "packages.json").contains("com.example.notes"))
+      let session = try contents(folder, "session.json")
+      #expect(session.contains("640x480") && session.contains("Paused"))
+      let stats = try contents(folder, "stats.json")
+      #expect(stats.contains("3"))
+      let packages = try contents(folder, "packages.json")
+      #expect(packages.contains("com.example.notes"))
       let manifest = try contents(folder, "manifest.json")
       #expect(manifest.contains("own display"))
       #expect(!manifest.contains("Control socket unavailable"))
