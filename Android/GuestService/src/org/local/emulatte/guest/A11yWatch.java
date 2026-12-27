@@ -192,7 +192,8 @@ final class A11yWatch {
                     continue;
                 }
                 mNeedsFresh |= work == A11ySchedule.Work.REREAD;
-                try (A11yBudget.Read room = A11yBudget.SHARED.new Read()) {
+                boolean actionOnly = work == A11ySchedule.Work.EDIT && !mNeedsFresh;
+                try (A11yBudget.Read room = A11yBudget.SHARED.new Read(actionOnly)) {
                     boolean entered = enter(room, in);
                     // A click picked up in the queue still needs its fresh read.
                     if (work == A11ySchedule.Work.EDIT && !room.admittedAction() && !mNeedsFresh) {
@@ -311,6 +312,9 @@ final class A11yWatch {
                 // The editor can disappear while waiting for memory or clearing the cache.
                 return !replaced() && (room.admittedAction()
                         || !schedule.resting(SystemClock.elapsedRealtime()));
+            }
+            if (room.cancelled()) {
+                return false;
             }
             if (A11ySession.closed(in, 0)) {
                 throw new IOException("watch closed");

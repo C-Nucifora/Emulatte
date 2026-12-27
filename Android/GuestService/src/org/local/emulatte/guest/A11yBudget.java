@@ -88,6 +88,7 @@ final class A11yBudget {
         private long mDemand;
         private Cache mWaitingCache;
         private A11ySchedule mWaitingSchedule;
+        private boolean mActionOnly;
         private BooleanSupplier mAction;
         private boolean mProtected;
         private long mReserved;
@@ -109,6 +110,15 @@ final class A11yBudget {
         // A minimal truncated reply fits in the workspace even after a large view used the rest.
         private long mFrame = 1024;
 
+        Read() {
+            this(false);
+        }
+
+        /** Only an edit with no other work due can disappear from the queue. */
+        Read(boolean actionOnly) {
+            mActionOnly = actionOnly;
+        }
+
         boolean enter(long waitMillis) throws InterruptedException {
             return enter(waitMillis, null, null, () -> false, READ);
         }
@@ -126,6 +136,12 @@ final class A11yBudget {
                     }
                     A11yBudget.this.notifyAll();
                 }
+            }
+        }
+
+        boolean cancelled() {
+            synchronized (A11yBudget.this) {
+                return mCancelled;
             }
         }
 
@@ -184,6 +200,10 @@ final class A11yBudget {
             return claimed() || (mWaitingSchedule != null && mWaitingSchedule.actionPending());
         }
 
+        private boolean expired() {
+            return mActionOnly && !interactive();
+        }
+
         /** Did just the action that passed us cause our first handoff? */
         private boolean onlyPromotion() {
             if (mPassedBy == 0 || mHandoffs != 0) {
@@ -231,7 +251,17 @@ final class A11yBudget {
         /** Return the ordinary winner if this read can start, otherwise null. */
         private Read turn() {
             Read first = null;
-            for (Read waiting : mWaiting) {
+            for (var queue = mWaiting.iterator(); queue.hasNext();) {
+                Read waiting = queue.next();
+                // The editor can disconnect while its watch checks the socket. Do not
+                // hold back younger reads to make space for a walk that will never run.
+                if (waiting.expired()) {
+                    queue.remove();
+                    waiting.mWaitingSchedule = null;
+                    waiting.mCancelled = true;
+                    A11yBudget.this.notifyAll();
+                    continue;
+                }
                 if (!waiting.fits(false)) {
                     if (waiting.fits(true)) {
                         if (first == null && waiting == this) {
@@ -297,6 +327,11 @@ final class A11yBudget {
                     long nanos = remainingNanos(waitMillis);
                     Read first = turn();
                     if (first == null) {
+                        // An earlier reader can stop the scan before it reaches us.
+                        if (expired()) {
+                            cancel();
+                            return false;
+                        }
                         // A borrower can win the race after a clear. Android may refill the
                         // cache during the wait, so a fresh read must clear again on admission.
                         mFresh = false;
@@ -310,15 +345,19 @@ final class A11yBudget {
                     }
                     // Keep the schedule visible to turn() through the clear. Only claim a
                     // new action before a clear, even if a settled reread lost its reservation.
-                    if (!mFresh && !claimed()) {
+                    if ((!mFresh || mActionOnly) && !claimed()) {
+                        // A click that replaces an expired edit needs its own clear.
+                        mFresh = false;
                         mAction = mWaitingSchedule == null ? null : mWaitingSchedule.takeAction();
-                        if (first != this && mAction == null) {
+                        if ((first != this || mActionOnly) && mAction == null) {
                             // The editor changed between choosing this turn and claiming it.
                             A11yBudget.this.notifyAll();
                             continue;
                         }
-                        // Consume a click even if an edit already requires a fresh read.
-                        mReread |= reread.getAsBoolean() || mAction != null;
+                        // A click can require a fresh read even without owning a turn.
+                        boolean fresh = reread.getAsBoolean();
+                        mActionOnly &= !fresh;
+                        mReread |= fresh || mAction != null;
                     }
                     long need = need();
                     if (available() >= need && (!mReread || mFresh)) {

@@ -31,7 +31,12 @@ final class A11yQueuedReadTest {
         new A11yQueuedReadTest().slowScreen(true);
         new A11yQueuedReadTest().expiredEdit(false);
         new A11yQueuedReadTest().expiredEdit(true);
+        for (QueuedEdit work : QueuedEdit.values()) {
+            new A11yQueuedReadTest().disconnectWhileWaiting(work);
+        }
         clickDuringExpiredEdit();
+        expireDuringClear(false);
+        expireDuringClear(true);
         new A11yQueuedReadTest().commitIdentity();
         new A11yQueuedReadTest().commitAcrossLock(false);
         new A11yQueuedReadTest().commitAcrossLock(true);
@@ -357,6 +362,90 @@ final class A11yQueuedReadTest {
         check(polls == (afterClick ? 5 : 3));
     }
 
+    private enum QueuedEdit { ALONE, OTHER_CLICK, OWN_CLICK, ORDINARY }
+
+    /** A small read still fits while the editor waits for a larger second walk. */
+    private void disconnectWhileWaiting(QueuedEdit work) throws Exception {
+        A11yBudget budget = A11yBudget.SHARED;
+        for (int i = 0; i < 26; i++) {
+            name.children.add(new AccessibilityNodeInfo(42, 82 + i, "Row") {
+                @Override public void writeToParcel(android.os.Parcel parcel, int flags) {
+                    parcel.size = 500_000;
+                }
+            });
+        }
+        bridge.onWindows = () -> reads.add(name.text);
+        try (A11yBudget.Read held = budget.new Read()) {
+            A11ySession.stop = () -> {
+                switch (++polls) {
+                    case 1 -> {}
+                    case 2 -> {
+                        // The next walk needs 56 MB. A walker leaves 50 MB free
+                        // and prevents reclaiming the 26 MB still in Android's cache.
+                        try {
+                            check(held.enter(0, bridge.cache, () -> false, () -> false, 0));
+                        } catch (InterruptedException e) {
+                            throw new AssertionError(e);
+                        }
+                        SystemClock.now = 100;
+                        if (work == QueuedEdit.ORDINARY) {
+                            schedule().request(100);
+                        }
+                        A11yWatch.committing(A11yEditor.current(), 7).confirmed();
+                    }
+                    case 3 -> {
+                        check(reads.size() == 1 && bridge.clears == 0 && schedule().actionPending());
+                        if (work == QueuedEdit.OTHER_CLICK) {
+                            otherClick(held);
+                            // The original watch must leave the wait and pick up new work.
+                            schedule().request(100);
+                            return false;
+                        }
+                        A11yEditor.current().disconnected();
+                        if (work == QueuedEdit.OWN_CLICK) {
+                            click();
+                        }
+                        held.cached(); // The watch can now fit by clearing the cache.
+                    }
+                    case 4 -> {
+                        if (work == QueuedEdit.OTHER_CLICK) {
+                            return false;
+                        }
+                        check(!schedule().actionPending());
+                        check(schedule().next() == (work == QueuedEdit.OWN_CLICK ? 600 : Long.MAX_VALUE));
+                        held.sending(false);
+                        return true;
+                    }
+                    default -> { return true; }
+                }
+                return false;
+            };
+            watchField();
+            check(polls == (work == QueuedEdit.OTHER_CLICK ? 5 : 4));
+            check(reads.size() == (work == QueuedEdit.ALONE ? 1 : 2));
+            check(bridge.clears == (work == QueuedEdit.ALONE ? 0 : 1));
+        }
+    }
+
+    private void otherClick(A11yBudget.Read held) {
+        A11yBudget budget = A11yBudget.SHARED;
+        A11ySchedule click = new A11ySchedule(0);
+        try (A11yBudget.Read borrower = budget.new Read();
+                A11yBudget.Read press = budget.new Read()) {
+            check(borrower.enter(0, bridge.cache, () -> false, () -> false, 0));
+            held.cached();
+            held.sending(false);
+            // Only the younger borrower now blocks the edit. While it is live, let it drain.
+            click.clicked(100);
+            check(!press.enter(0, bridge.cache, bridge::clearCache, click::takeClick, 0, click));
+            A11yEditor.current().disconnected();
+            check(press.enter(0, bridge.cache, bridge::clearCache, click::takeClick, 0, click));
+            check(press.admittedAction() && press.fresh() && !click.actionPending());
+        } catch (InterruptedException e) {
+            throw new AssertionError(e);
+        }
+    }
+
     /** Only the click still owns a turn after the first clear. */
     private static void clickDuringExpiredEdit() throws Exception {
         A11yBudget budget = new A11yBudget(2 * A11yBudget.READ);
@@ -379,6 +468,27 @@ final class A11yQueuedReadTest {
                 check(clears[0] == 2 && !schedule.actionPending());
             }
             check(first.enter(0));
+        }
+        check(budget.available() == A11yBudget.READ);
+    }
+
+    /** The edit was first in line. A new click must see changes made during its clear. */
+    private static void expireDuringClear(boolean click) throws Exception {
+        A11yBudget budget = new A11yBudget(2 * A11yBudget.READ);
+        A11yBudget.Cache cache = budget.new Cache();
+        A11ySchedule schedule = new A11ySchedule(0);
+        int[] clears = {0};
+        schedule.committed(() -> clears[0] == 0);
+        try (A11yBudget.Read edit = budget.new Read(true)) {
+            boolean entered = edit.enter(0, cache, () -> {
+                if (++clears[0] == 1 && click) {
+                    schedule.clicked(10);
+                }
+                return true;
+            }, schedule::takeClick, 0, schedule);
+            check(entered == click && edit.cancelled() == !click);
+            check(edit.admittedAction() == click && !schedule.actionPending());
+            check(clears[0] == (click ? 2 : 1) && !schedule.takeClick());
         }
         check(budget.available() == A11yBudget.READ);
     }

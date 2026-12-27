@@ -1156,7 +1156,9 @@ The first confirmed Mac text commit on an ordinary input connection can also
 move a read forward. The keyboard must dispatch the edit successfully and
 the editor must then accept a request to keep reporting the caret position.
 The guest checks that the same editor, display, watch and grant still apply
-before claiming the turn. It passes the watch only the identity of the input
+before claiming the turn. If the editor goes away while the read waits,
+the guest drops the edit from the queue. A pending click or an ordinary
+read keeps its place. The watch receives only the identity of the input
 connection. This request adds no settled read. Later edits, password fields,
 focus changes and animations follow the usual order.
 

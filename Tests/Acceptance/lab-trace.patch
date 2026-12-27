@@ -2,7 +2,7 @@ diff --git a/Android/GuestService/src/org/local/emulatte/guest/A11yBridge.java b
 index a4d57d8a..30ed58cc 100644
 --- a/Android/GuestService/src/org/local/emulatte/guest/A11yBridge.java
 +++ b/Android/GuestService/src/org/local/emulatte/guest/A11yBridge.java
-@@ -130,2 +130,5 @@ public final class A11yBridge extends AccessibilityService {
+@@ -175,2 +175,5 @@ public final class A11yBridge extends AccessibilityService {
          int display = event.getDisplayId();
 +        if (event.getEventType() == AccessibilityEvent.TYPE_VIEW_FOCUSED) {
 +            A11yWatch.trace(display, "focus", event.getEventTime());
@@ -11,7 +11,7 @@ index a4d57d8a..30ed58cc 100644
 diff --git a/Android/GuestService/src/org/local/emulatte/guest/A11yReader.java b/Android/GuestService/src/org/local/emulatte/guest/A11yReader.java
 --- a/Android/GuestService/src/org/local/emulatte/guest/A11yReader.java
 +++ b/Android/GuestService/src/org/local/emulatte/guest/A11yReader.java
-@@ -116,2 +116,7 @@ final class A11yReader {
+@@ -144,2 +144,7 @@ final class A11yReader {
  
 +    /** Every view asked for, sent or not. */
 +    int viewsRead() {
@@ -21,22 +21,22 @@ diff --git a/Android/GuestService/src/org/local/emulatte/guest/A11yReader.java b
      /** True if an app stopped answering, so the snapshot lacks some of its views. */
 --- a/Android/GuestService/src/org/local/emulatte/guest/A11yBudget.java
 +++ b/Android/GuestService/src/org/local/emulatte/guest/A11yBudget.java
-@@ -91,2 +91,6 @@
+@@ -93,2 +93,6 @@
          private boolean mProtected;
 +        private boolean mLabDisplaced;
 +        private boolean mLabFits;
 +        boolean labClick;
 +        int labDrain, labDisplaced;
          private long mReserved;
-@@ -316,2 +320,3 @@
+@@ -388,2 +392,3 @@
                              first.mProtected = true;
 +                            first.mLabDisplaced = true; // mDisplacedAt expires before protection does.
                              first.mDisplacedAt = System.nanoTime();
-@@ -320,2 +325,3 @@
+@@ -392,2 +397,3 @@
                          mAdmittedAction = mAction != null;
 +                        labClick = mAdmittedAction && mWaitingSchedule.labClick(true);
                          leaveQueue();
-@@ -325,2 +331,10 @@
+@@ -397,2 +403,10 @@
                          mFullReservation = need == mLimit - mKept;
 +                        // Count only clicks that lose room across this reservation.
 +                        boolean protectedRead = mProtected && !mAdmittedAction;
@@ -47,7 +47,7 @@ diff --git a/Android/GuestService/src/org/local/emulatte/guest/A11yReader.java b
 +                            }
 +                        }
                          mUsed += need;
-@@ -332,2 +346,13 @@
+@@ -404,2 +418,13 @@
                              mEpoch = cache.mEpoch;
 +                        }
 +                        if (protectedRead) {
@@ -82,8 +82,8 @@ diff --git a/Android/GuestService/src/org/local/emulatte/guest/A11yWatch.java b/
 index 9abbe25d..891f9e6a 100644
 --- a/Android/GuestService/src/org/local/emulatte/guest/A11yWatch.java
 +++ b/Android/GuestService/src/org/local/emulatte/guest/A11yWatch.java
-@@ -195,11 +195,18 @@ final class A11yWatch {
-                 try (A11yBudget.Read room = A11yBudget.SHARED.new Read()) {
+@@ -196,11 +196,18 @@ final class A11yWatch {
+                 try (A11yBudget.Read room = A11yBudget.SHARED.new Read(actionOnly)) {
 +                    long queued = SystemClock.uptimeMillis();
                      boolean entered = enter(room, in);
                      // A click picked up in the queue still needs its fresh read.
@@ -101,7 +101,7 @@ index 9abbe25d..891f9e6a 100644
 +                        trace(display, "clickDisplaced", room.labDisplaced);
 +                    }
                      if (room.reread()) {
-@@ -231,2 +234,24 @@ final class A11yWatch {
+@@ -363,2 +370,24 @@ final class A11yWatch {
  
 +    private boolean mFresh;
 +    private long mBudgetWait;
@@ -126,7 +126,7 @@ index 9abbe25d..891f9e6a 100644
 +    }
 +
      private boolean canSend() {
-@@ -325,2 +350,15 @@ final class A11yWatch {
+@@ -532,2 +561,15 @@ final class A11yWatch {
          }
 +        trace(display, mFresh ? "freshRead" : "cachedRead", mReadTook);
 +        if (!nodes.isEmpty()) {
@@ -146,14 +146,14 @@ diff --git a/Android/GuestService/src/org/local/emulatte/guest/TextInputService.
 index dcee982b..afe301a9 100644
 --- a/Android/GuestService/src/org/local/emulatte/guest/TextInputService.java
 +++ b/Android/GuestService/src/org/local/emulatte/guest/TextInputService.java
-@@ -440,2 +440,6 @@ public final class TextInputService extends InputMethodService {
+@@ -491,2 +491,6 @@ public final class TextInputService extends InputMethodService {
          super.onStartInput(info, restarting);
 +        A11yWatch.trace(display, restarting ? "restart" : "start", SystemClock.uptimeMillis());
 +        if (mAccessibilityEditor != null && mAccessibilityEditor.on(display) != A11yEditor.State.NONE) {
 +            A11yWatch.trace(display, "passwordDisplay", display < 0 ? 1 : 0);
 +        }
          try {
-@@ -453,2 +457,7 @@ public final class TextInputService extends InputMethodService {
+@@ -505,2 +509,7 @@ public final class TextInputService extends InputMethodService {
          super.onFinishInput();
 +        try {
 +            A11yWatch.trace(getDisplayId(), "finish", SystemClock.uptimeMillis());
