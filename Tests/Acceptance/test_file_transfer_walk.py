@@ -37,14 +37,15 @@ class UploadSelectionTests(unittest.TestCase):
             return value
 
         with patch.object(walk.subprocess, "run") as driver:
-            driver.return_value.stdout = "tap 22 19 command\n"
+            driver.return_value.stdout = "release-ack 19 command\n"
             states = iter([None, "offscreen column", "112 97"])
-            self.assertEqual(walk.show_list("driver", 22, current, wait), "112 97")
-            driver.assert_called_once_with(["driver", "hid", "events"], input="tap 22 19 command\n",
+            self.assertEqual(walk.show_list("driver", current, wait), "112 97")
+            driver.assert_called_once_with(["driver", "hid", "events"],
+                                           input="press 19 command\nrelease-ack 19 command\n",
                                            text=True, check=True, stdout=walk.subprocess.PIPE)
-            driver.return_value.stdout = "tap 23 19 command\n"
+            driver.return_value.stdout = "release-ack 20 command\n"
             with self.assertRaisesRegex(RuntimeError, "shortcut"):
-                walk.show_list("driver", 22, current, wait)
+                walk.show_list("driver", current, wait)
 
     def test_only_click_when_the_label_and_pointer_still_match(self):
         def wait(description, ready):

@@ -58,12 +58,14 @@ def check_import(rows, name, data, *, image):
     check(rows == [dict(fileImport=request, receipt=receipt)], f"Wrong import for {name}: {rows}")
 
 
-def show_list(driver, manager, current, wait):
+def show_list(driver, current, wait):
     """Switch views once. Read the file's new position from the focused panel."""
-    key = f"tap {manager} 19 command\n"  # Command-2, list view
-    result = subprocess.run([driver, "hid", "events"], input=key, text=True, check=True,
-                            stdout=subprocess.PIPE)
-    check(result.stdout == key, "List view shortcut did not reach the manager")
+    # The panel runs in a view service. The manager's event tap can miss
+    # this shortcut. Verify the effect in the panel before any click.
+    release = "release-ack 19 command\n"  # Command-2
+    result = subprocess.run([driver, "hid", "events"], input="press 19 command\n" + release,
+                            text=True, check=True, stdout=subprocess.PIPE)
+    check(result.stdout == release, "Could not post the list view shortcut")
     return obs.observe(wait, "Upload visible in the open panel", lambda: current("list"),
                        lambda value: value == "ready" or re.fullmatch(r"-?\d+ -?\d+", value))
 
@@ -110,7 +112,7 @@ def walk(driver, manager, tool, wait, events, guest, env, reads):
                                 lambda value: not ticket.exists() and
                                 (prompt == "Send" or value == "ready" and "Android System" in titles()))
         if state == "offscreen column":
-            state = show_list(driver, manager, current, wait)
+            state = show_list(driver, current, wait)
         if state != "ready":
             select_upload(driver, state, current, tool, wait)
         wait(f"{prompt} ready for {path}", lambda: current("selected") == "ready")

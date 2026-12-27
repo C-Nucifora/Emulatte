@@ -114,10 +114,13 @@ func filePoint(_ panel: AXUIElement, selection: String?) -> Never {
   let bounds = frame(label)
   let listFrame = frame(list)
   let panelFrame = frame(panel)
+  let group = value(list, kAXRoleAttribute) as? String ?? "unknown"
+  if args.last == "list" && ![kAXOutlineRole, kAXTableRole].contains(group) {
+    stop("Waiting for list view, file in \(group) \(listFrame)")
+  }
   let visible = bounds.intersection(listFrame).intersection(panelFrame)
   guard !visible.isEmpty else {
     let role = value(label, kAXRoleAttribute) as? String ?? "unknown"
-    let group = value(list, kAXRoleAttribute) as? String ?? "unknown"
     // In column view AppKit can report the unscrolled position of a
     // whole column. Never turn that position into a screen coordinate.
     if group == kAXListRole, !listFrame.intersects(panelFrame), args.count == 5 {
@@ -132,8 +135,11 @@ func filePoint(_ panel: AXUIElement, selection: String?) -> Never {
     let windows = CGWindowListCopyWindowInfo(
       [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]],
     let front = windows.first(where: { windowFrame($0)?.contains(point) == true }),
-    front["kCGWindowOwnerPID"] as? pid_t == pid
-  else { stop("Another process covers the file label at \(point), panel \(panelFrame)") }
+    let owner = front["kCGWindowOwnerPID"] as? pid_t
+  else { stop("Cannot identify the window at \(point), panel \(panelFrame)") }
+  guard owner == pid else {
+    stop("Window of PID \(owner) covers the label at \(point), expected \(pid), panel \(panelFrame)")
+  }
   // WindowServer can omit titles. In that case require the exact bounds
   // of the focused AX window whose title we already checked.
   if let name = front["kCGWindowName"] as? String, !name.isEmpty {
