@@ -94,7 +94,7 @@ public struct InstanceTools: Sendable {
     case inspect, refuse, ask
   }
 
-  /// A launcher can open a saved instance whose image folder is still set.
+  /// A saved instance can still have its image folder after losing its disks.
   /// Pause before writing its record or preparing an empty data disk.
   package struct NeedsDiskConfirmation: Error {
     package let folder: InstanceFolder

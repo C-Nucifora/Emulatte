@@ -29,7 +29,7 @@ While Android is stopped, **Android instance** lists the folders that haven't be
 
 Choosing an installed instance saves its UUID and clears the old image path. On every restart, including a pending update, the app passes the new session’s temporary folder as the engine’s required `IMAGES` argument. That folder has no installation images. If the disks disappear between the status check and launch, the engine stops even when the original download is still available. A download that has yet to start needs its matching signed package and a separate confirmation to start empty.
 
-When a launcher asks to set up an empty disk, Emulatte keeps the original folder open while you decide. If you restore another folder with the same name during the question, Emulatte stops and asks you to check it in Finder. It keeps the saved release details until it has checked the images and storage choice. **Keep Android Ready** alone can’t approve a new disk.
+Emulatte keeps the original folder open while you decide whether to set up an empty disk. If you restore another folder with the same name during the question, Emulatte stops and asks you to check it in Finder. It keeps the saved release details until it has checked the images and storage choice.
 
 ## Rename or remove an instance
 
@@ -77,7 +77,9 @@ You can change **Android storage** before and after the download, up to the firs
 
 Existing disks keep their size, including across updates. Emulatte shows **Checking…** while it looks up the capacity and **Preparing…** while it creates a new disk. If it can’t read the capacity, it shows **Unavailable**. The storage menu returns when you set up a new instance or the engine confirms that the selected instance has no disk yet.
 
-**Keep Android Ready** leaves Android stopped if its disks are missing, even if the download is still available. You can choose the size in **Android Runtime** and click **Start Android**. If you open a saved launcher instead, you’ll see the saved storage choice before you confirm. Cancelling leaves the instance record alone. **Set Up Another Android** and **Set Aside and Start Fresh** also show the storage choice.
+After a download creates a new instance, you can click **Start Android** once without a second setup question. The same applies if you just confirmed an empty disk when choosing an instance. That permission stays with that folder and expires when you start Android, change instances or quit Emulatte.
+
+If a saved instance loses its disks, **Keep Android Ready** leaves it stopped. When the installation files are still available, **Start Android** and saved launchers ask before creating a new disk. Check the storage choice in the question. Cancel leaves the record alone so you can look for the missing disks or change the size in **Android Runtime**. **Set Up Another Android** and **Set Aside and Start Fresh** also show the storage choice.
 
 When you set an instance aside, its disk stays in the renamed folder. If you restore a different folder while the question is open, Emulatte stops. Click **Show in Finder** to check which folder you want to keep.
 

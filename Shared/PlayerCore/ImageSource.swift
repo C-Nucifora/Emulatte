@@ -180,7 +180,7 @@ public struct ImageSource: Sendable {
   func install(
     _ offer: ImageOffer, storageGB: Int, tools: InstanceTools? = nil,
     progress: AsyncStream<ImageProgress>.Continuation
-  ) async throws -> InstanceSelection {
+  ) async throws -> (selection: InstanceSelection, created: InstanceFolder?) {
     // Finish the stream even if the session lock fails before install starts.
     defer { progress.finish() }
     guard offer.canInstall else {
@@ -198,8 +198,8 @@ public struct ImageSource: Sendable {
     try Task.checkCancellation()
     let instances = InstanceStore(support: support)
     guard let id = offer.instance else {
-      return InstanceSelection(
-        id: try instances.create(release: InstanceRecord.Release(release)).id)
+      let setup = try instances.createForSetup(release: InstanceRecord.Release(release))
+      return (InstanceSelection(id: setup.record.id), setup.folder)
     }
     if offer.kind == .repair {
       // Repair replaces the package alone. Never change an instance that may
@@ -207,7 +207,7 @@ public struct ImageSource: Sendable {
       guard try instances.record(of: id).record.release == InstanceRecord.Release(release) else {
         throw PlayerError("This Android instance changed. Check for updates again.")
       }
-      return InstanceSelection(id: id)
+      return (InstanceSelection(id: id), nil)
     }
     guard let tools, tools.store.directory(id) == instances.directory(id) else {
       throw PlayerError("Emulatte couldn’t prepare this Android instance. Check for updates again. If this keeps happening, reinstall Emulatte.")
@@ -224,7 +224,7 @@ public struct ImageSource: Sendable {
         try tools.selectForFirstStart(release, of: id)
       }
     }
-    return InstanceSelection(id: id)
+    return (InstanceSelection(id: id), nil)
   }
 }
 

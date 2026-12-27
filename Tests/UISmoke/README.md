@@ -338,10 +338,13 @@ sends Command-Delete.
   The picker is disabled while Android runs. After stopping, the driver picks
   the original UUID through Accessibility, starts release 2 and checks a note
   on its data disk. No third instance appears.
-* **A launcher with missing disks.** On the hosted Mac the driver moves the
-  second instance’s disks and manifest aside, keeps its download and adds
-  a waiting release to its record. **Keep Android Ready** tries to start
-  that Android and leaves it stopped without asking or preparing a disk.
+* **Missing disks.** On the hosted Mac the driver moves the second instance’s
+  disks and manifest aside and keeps its download. **Start Android** must ask
+  about a new 64 GB instance, even in the session that made the first disk.
+  The driver cancels, adds a waiting release to the record and relaunches
+  with 128 GB selected. **Keep Android Ready** leaves Android stopped without
+  asking or preparing a disk. **Start Android** must ask about 128 GB.
+  Cancelling either question leaves the record and engine log untouched.
   Opening Plum asks about an empty disk and shows the saved 128 GB choice.
   Cancel closes Plum. The record must stay unchanged through the next
   disk check. Accepting on the next attempt opens Plum on the second

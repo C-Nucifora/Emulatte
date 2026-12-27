@@ -72,6 +72,9 @@ final class RuntimeManager: NSObject, ObservableObject {
   /// Fields left empty, which follow this Mac and show its number as a placeholder.
   @Published var emptiedNumbers: Set<RuntimeLabels.Field> = []
   let imageSetup = ImageSourceModel.configured()
+  /// A new download or a confirmed selection covers one manual start in
+  /// this session. Saved settings alone never authorise a replacement disk.
+  private var confirmedSetup: InstanceFolder?
   @Published var settings: RuntimeConfiguration {
     didSet {
       RecoveredSettings.withUserAction { settings.save(testing: imageSetup?.testHost != nil) }
@@ -80,6 +83,7 @@ final class RuntimeManager: NSObject, ObservableObject {
       {
         damagedInstance = nil
         damagedInstanceIsRemovable = false
+        confirmedSetup = nil
       }
       selectHostState()
       if settings.selection != oldValue.selection || settings.mode != oldValue.mode,
@@ -864,12 +868,17 @@ final class RuntimeManager: NSObject, ObservableObject {
         }
         do {
           try checked.folder.check(entry.folder)
-          settings = chosen
+          select(chosen, confirmedSetup: chosen.images == nil ? nil : checked.folder)
         } catch {
           self.error = error.localizedDescription
         }
       }
     }
+  }
+
+  func select(_ chosen: RuntimeConfiguration, confirmedSetup: InstanceFolder?) {
+    settings = chosen
+    self.confirmedSetup = confirmedSetup
   }
 
   func chooseImages(_ images: URL?) {
@@ -929,17 +938,16 @@ final class RuntimeManager: NSObject, ObservableObject {
     let cameraAuthorized = camera.authorized
     let source = imageSetup?.source
     let requested = settings
-    // An automatic start and a launcher for the selected instance both skip
-    // the switch checks. Check for missing disks under the instance lock.
-    let needsDiskConsent = !mayAsk || !waiting.isEmpty
+    let manual = mayAsk && waiting.isEmpty
+    let firstSetup = manual ? confirmedSetup : nil
+    confirmedSetup = nil
     func prepare(
       _ answered: InstanceOrigin.Answered? = nil, confirmed: InstanceFolder? = nil
     ) -> Task<RuntimePlan, Error> {
       let worker = Task.detached(executorPreference: OwnThreadExecutor.shared, priority: .userInitiated) {
         if let answered { try requested.adopt(answered) }
         return try requested.prepare(
-          cameraAuthorized: cameraAuthorized, source: source,
-          confirmNewDisk: needsDiskConsent && confirmed == nil, checking: confirmed)
+          cameraAuthorized: cameraAuthorized, source: source, checking: confirmed ?? firstSetup)
       }
       preparing = worker
       return worker
@@ -960,8 +968,8 @@ final class RuntimeManager: NSObject, ObservableObject {
               return try await worker.value
             }, ask: mayAsk ? askOrigin : nil))
       } catch let question as InstanceTools.NeedsDiskConfirmation {
-        let agreed = await SwitchPreflight.confirmSetupForLauncher(
-          waiting: { current() && self.waiting.values.contains(where: \.isRunning) },
+        let agreed = await SwitchPreflight.confirmSetup(
+          requested: { current() && (manual || self.waiting.values.contains(where: \.isRunning)) },
           enqueue: { await self.ask($0) },
           confirm: { self.confirmNewInstance(storageGB: requested.storageGB) })
         if agreed, current() {

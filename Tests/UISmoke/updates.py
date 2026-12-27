@@ -510,37 +510,63 @@ def walk(driver, program, output, home, stack, *, hosted=False):
 
     if hosted:
         # Keep the download, instance record and launcher, but lose the engine's disks.
-        quit_manager()
         info = plistlib.loads((launcher.parents[1] / "Info.plist").read_bytes())
         check(info["PlayerInstance"] == second.name and info["PlayerLabel"] == "Plum", info)
+        storage_row("capacity", state(second)["data-size"], downloaded=True)
         saved_disks = home / "saved-disks"
         saved_disks.mkdir()
         disks, = second.glob("disks-*")
-        # With the manager gone, move its old lock too. Only a start creates
-        # it again here. A passive check of the selected instance doesn't.
-        manager_lock = support / "Manager.lock"
-        for path in (disks, second / instances.MANIFEST, manager_lock):
+        for path in (disks, second / instances.MANIFEST):
             path.rename(saved_disks / path.name)
-        # Borrow a different release so clearing a waiting update is visible
-        # even on the first read after relaunch.
         note = second / "Instance.json"
-        saved_record = json.dumps(dict(record(second), waiting=record(instance)["release"])).encode()
-        note.write_bytes(saved_record)
+        saved_record = note.read_bytes()
         engine_log = second / "engine.log"
         previous_log = engine_log.read_bytes()
-        images = support / "TestImageStore/Images"
         cursor = len(events())
-        process = launch(program, dict(settings, selection=dict(id=second.name),
-                                       images=images.as_uri(), requestedStorageGB=128), keep_ready=True)
-        manager = process.pid
-        wait("Status item", lambda: tool("status", manager))
 
-        def still_stopped(expected_record=saved_record, expected_log=previous_log):
+        def still_stopped(expected_record=None, expected_log=previous_log):
             check(not session.exists() and len(events()) == cursor, "Android started without consent")
             found = engine_log.read_bytes() if engine_log.exists() else None
             check(found == expected_log, "The manager prepared a start without consent")
             check(instances.read(second) == ("none", None, None), "Disks appeared without consent")
-            check(note.read_bytes() == expected_record, "The instance record changed without consent")
+            expected = saved_record if expected_record is None else expected_record
+            check(note.read_bytes() == expected, "The instance record changed without consent")
+
+        warning = "Android Runtime needs attention"
+        changed = ("Emulatte couldn’t confirm this is the same Android folder. "
+                   "Click Show in Finder to check it before trying again.")
+
+        def storage_question(choice=128):
+            still_stopped()
+            shown = texts()
+            return (question in shown and not {warning, changed}.intersection(shown)
+                    and any(f"storage choice is {choice} GB" in " ".join(text.split()) for text in shown)
+                    and tool("alert-ready", manager, "Set Up Android", question)
+                    and tool("alert-ready", manager, "Cancel", question))
+
+        def cancel_manual_start(choice):
+            tool("menu", manager, "Start Android")
+            wait(f"Start Android asks before creating a {choice} GB instance", lambda: storage_question(choice))
+            with observations.pressed(tool, "press", manager, "Cancel", question):
+                wait("Cancel kept the saved Android stopped",
+                     lambda: question not in texts() and installed(second, 5))
+                still_stopped()
+
+        # The first start used the new download. It cannot authorise a second disk.
+        cancel_manual_start(64)
+        quit_manager()
+        # Only a start creates the manager lock again here. A passive check doesn't.
+        manager_lock = support / "Manager.lock"
+        manager_lock.rename(saved_disks / manager_lock.name)
+        # Borrow a different release so clearing a waiting update is visible
+        # even on the first read after relaunch.
+        saved_record = json.dumps(dict(record(second), waiting=record(instance)["release"])).encode()
+        note.write_bytes(saved_record)
+        images = support / "TestImageStore/Images"
+        process = launch(program, dict(settings, selection=dict(id=second.name),
+                                       images=images.as_uri(), requestedStorageGB=128), keep_ready=True)
+        manager = process.pid
+        wait("Status item", lambda: tool("status", manager))
 
         def automatic_start_finished():
             still_stopped()
@@ -551,18 +577,7 @@ def walk(driver, program, output, home, stack, *, hosted=False):
 
         wait("Keep Android Ready tried to start and returned to stopped", automatic_start_finished)
         open_runtime()
-
-        warning = "Android Runtime needs attention"
-        changed = ("Emulatte couldn’t confirm this is the same Android folder. "
-                   "Click Show in Finder to check it before trying again.")
-
-        def storage_question():
-            still_stopped()
-            shown = texts()
-            return (question in shown and not {warning, changed}.intersection(shown)
-                    and any("storage choice is 128 GB" in " ".join(text.split()) for text in shown)
-                    and tool("alert-ready", manager, "Set Up Android", question)
-                    and tool("alert-ready", manager, "Cancel", question))
+        cancel_manual_start(128)
 
         def ask():
             wait("Second Android selected and stopped", lambda: installed(second, 5)

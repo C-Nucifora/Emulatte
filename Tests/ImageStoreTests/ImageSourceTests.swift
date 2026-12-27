@@ -135,7 +135,9 @@ struct ImageSourceTests {
     #expect(refused == .insufficientSpace(required: offer.spaceBytes, available: 0))
     var settings = RuntimeConfiguration()
     settings.storageGB = 32
-    let task = model.install(settings: settings) { images, selection, updated in
+    var created: InstanceFolder?
+    let task = model.installForStart(settings: settings) { images, selection, updated, folder in
+      created = folder
       settings.images = images
       settings.selection = selection
       #expect(!updated)
@@ -148,6 +150,7 @@ struct ImageSourceTests {
     // The instance is a folder with the app's record. The engine makes the disks.
     let instances = InstanceStore(support: source.support)
     let folder = instances.directory(selected.id)
+    try #require(created).check(folder)
     #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["Instance.json"])
     let record = try #require(try InstanceRecord.read(in: folder))
     #expect(record.release == InstanceRecord.Release(offer.release))
@@ -434,7 +437,7 @@ struct ImageSourceTests {
     let (events, sink) = AsyncStream.makeStream(of: ImageProgress.self)
     let updated = try await next.install(offer, storageGB: 1, tools: tools, progress: sink)
     for await _ in events {}
-    #expect(updated == selection)
+    #expect(updated.selection == selection && updated.created == nil)
     #expect(await !changed.requests.chunks.isEmpty)
     // The store now holds the new package, and the engine keeps both releases.
     #expect(try next.installed()?.sequence == 2)
@@ -575,7 +578,8 @@ struct ImageSourceTests {
     let offer = try #require(model.offer)
     #expect(offer.canInstall && !offer.isUpdate && !offer.leavesInstance)
     var current = settings
-    let task = model.install(settings: current) { images, selected, updated in
+    let task = model.installForStart(settings: current) { images, selected, updated, created in
+      #expect(created == nil)
       current.images = images
       current.selection = selected
       #expect(!updated)

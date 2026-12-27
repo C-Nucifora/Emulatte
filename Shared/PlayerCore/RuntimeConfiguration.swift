@@ -282,14 +282,12 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
   /// The engine makes a new instance's disks when it starts, so nothing here
   /// copies an image.
   /// `source` confirms images that come from its download folder.
-  public func prepare(
-    cameraAuthorized: Bool = false, source: ImageSource? = nil, confirmNewDisk: Bool = false
-  ) throws -> RuntimePlan {
-    try prepare(cameraAuthorized: cameraAuthorized, source: source, confirmNewDisk: confirmNewDisk, checking: nil)
+  public func prepare(cameraAuthorized: Bool = false, source: ImageSource? = nil) throws -> RuntimePlan {
+    try prepare(cameraAuthorized: cameraAuthorized, source: source, checking: nil)
   }
 
   package func prepare(
-    cameraAuthorized: Bool, source: ImageSource?, confirmNewDisk: Bool = false, checking folder: InstanceFolder?
+    cameraAuthorized: Bool, source: ImageSource?, checking folder: InstanceFolder?
   ) throws -> RuntimePlan {
     if let folder {
       guard mode == .managed, let selection else { throw PlayerError(InstanceText.changedInstance) }
@@ -312,28 +310,28 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     if let selection {
       return try plan(
         selection, images: images, files: files, tools: tools, source: source,
-        cameraAuthorized: cameraAuthorized, confirmNewDisk: confirmNewDisk, checking: folder)
+        cameraAuthorized: cameraAuthorized, checking: folder)
     }
     try AndroidStorage.validate(storageGB)
-    var made = try instanceStore.create(release: nil)
+    let setup = try instanceStore.createForSetup(release: nil)
+    var made = setup.record
     do {
       return try plan(
         InstanceSelection(id: made.id), images: images, files: files, tools: tools, source: source,
-        cameraAuthorized: cameraAuthorized
+        cameraAuthorized: cameraAuthorized, checking: setup.folder
       ) { release in
         // Account only for our edit. A change to any other field prevents cleanup.
         made.release = release
       }
     } catch {
-      instanceStore.discardUnstarted(made)
+      instanceStore.discardUnstarted(made, checking: setup.folder)
       throw error
     }
   }
 
   private func plan(
     _ selected: InstanceSelection, images: URL?, files: Files, tools: InstanceTools,
-    source: ImageSource?, cameraAuthorized: Bool, confirmNewDisk: Bool = false,
-    checking folder: InstanceFolder? = nil,
+    source: ImageSource?, cameraAuthorized: Bool, checking folder: InstanceFolder?,
     recorded: (InstanceRecord.Release?) -> Void = { _ in }
   ) throws -> RuntimePlan {
     let features = tools.features
@@ -344,7 +342,7 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     let lock = try InstanceLock(folder: instance, checking: folder)
     var snapshot = try tools.snapshot(
       of: selected.id, known: source?.knownReleases(for: selected.id) ?? [], holding: lock,
-      missingDisks: images == nil ? .refuse : (confirmNewDisk ? .ask : .inspect))
+      missingDisks: images == nil ? .refuse : (folder == nil ? .ask : .inspect))
     try tools.checkOrigin(of: selected.id, snapshot.state)
     if let message = InstanceText.cannotStart(snapshot.state.kind) {
       throw PlayerError(

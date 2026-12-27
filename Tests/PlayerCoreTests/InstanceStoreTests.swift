@@ -56,6 +56,25 @@ struct InstanceStoreTests {
     }
   }
 
+  @Test func firstSetupAndCleanupStayWithTheNewFolder() throws {
+    try withStore { store in
+      let files = FileManager.default
+      let setup = try store.createForSetup(release: TestRelease.make(1))
+      let path = store.directory(setup.record.id)
+      let saved = store.support.appending(path: "New download")
+      try InstanceLock(folder: path, checking: setup.folder).unlock()
+      try files.moveItem(at: path, to: saved)
+      try files.copyItem(at: saved, to: path)
+      #expect(throws: PlayerError.self) { try InstanceLock(folder: path, checking: setup.folder) }
+      store.discardUnstarted(setup.record, checking: setup.folder)
+      #expect(try InstanceRecord.read(in: path) == setup.record)
+      try files.moveItem(at: path, to: store.support.appending(path: "Restored copy"))
+      try files.moveItem(at: saved, to: path)
+      store.discardUnstarted(setup.record, checking: setup.folder)
+      #expect(!files.fileExists(atPath: path.path))
+    }
+  }
+
   @Test func aNewInstanceIsAPrivateFolderWithARecord() throws {
     try withStore { store in
       #expect(store.entries().isEmpty && !store.hasInstance(otherThan: nil))

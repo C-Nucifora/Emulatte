@@ -170,19 +170,19 @@ struct ImageSetupView: View {
   private func install() {
     guard session.canChangeInstance, currentOffer?.canInstall == true else { return }
     let requested = session.settings
-    setup.install(settings: requested, onFailure: {
+    setup.installForStart(settings: requested, onFailure: {
       guard session.settings.mode == .managed, session.settings.selection == requested.selection else {
         return
       }
       updates.refresh()
-    }) { images, selection, updated in
+    }) { images, selection, updated, created in
       // The download can outlive this page. Leave a later selection alone.
       guard session.settings.mode == .managed, session.settings.selection == requested.selection,
         session.settings.images == requested.images else { return }
       var settings = session.settings
       if !updated || requested.images != nil { settings.images = images }
       settings.selection = selection
-      session.settings = settings
+      session.select(settings, confirmedSetup: created)
       if updated {
         // Let the model finish the install before the manager tries to start.
         Task { @MainActor in

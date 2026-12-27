@@ -91,9 +91,19 @@ struct SwitchPreflightTests {
     #expect(try await run(endsDuring: "stop?").outcome == .superseded)
   }
 
+  @Test(arguments: [true, false])
+  func manualStartAsksOnceAboutMissingDisks(accept: Bool) async {
+    var questions = 0
+    let agreed = await SwitchPreflight.confirmSetup(
+      requested: { true },
+      enqueue: { show in show() },
+      confirm: { questions += 1; return accept })
+    #expect(agreed == accept && questions == 1)
+  }
+
   @Test func anAutomaticStartWithoutALauncherNeedsNoRunLoopTurn() async {
-    let agreed = await SwitchPreflight.confirmSetupForLauncher(
-      waiting: { false },
+    let agreed = await SwitchPreflight.confirmSetup(
+      requested: { false },
       enqueue: { _ in Issue.record("A launcher could join before the automatic start finishes"); return nil },
       confirm: { Issue.record("Nobody asked to start"); return true })
     #expect(!agreed)
@@ -104,8 +114,8 @@ struct SwitchPreflightTests {
     var waiting = true
     var turns = 0
     var questions = 0
-    let agreed = await SwitchPreflight.confirmSetupForLauncher(
-      waiting: { waiting },
+    let agreed = await SwitchPreflight.confirmSetup(
+      requested: { waiting },
       enqueue: { show in
         turns += 1
         // The first launcher leaves before the question runs. Another
@@ -122,8 +132,8 @@ struct SwitchPreflightTests {
 
   @Test func leavingBeforeTheQuestionDoesNotApproveADisk() async {
     var waiting = true
-    let agreed = await SwitchPreflight.confirmSetupForLauncher(
-      waiting: { waiting },
+    let agreed = await SwitchPreflight.confirmSetup(
+      requested: { waiting },
       enqueue: { show in waiting = false; return show() },
       confirm: { Issue.record("The launcher already left"); return true })
     #expect(!agreed)

@@ -275,6 +275,14 @@ public struct InstanceStore: Sendable {
   /// Makes the folder and the record of a new instance. The engine makes its
   /// disks at the first start.
   func create(release: InstanceRecord.Release?, now: Date = .now) throws -> InstanceRecord {
+    try createForSetup(release: release, now: now).record
+  }
+
+  /// Keep the folder we created open until the first start. Its UUID alone
+  /// can't distinguish it from a restored copy.
+  func createForSetup(release: InstanceRecord.Release?, now: Date = .now) throws
+    -> (record: InstanceRecord, folder: InstanceFolder)
+  {
     try PlayerPaths.privateDirectory(support)
     try PlayerPaths.privateDirectory(root)
     let others = entries().filter { $0.instance != nil }.count
@@ -282,15 +290,17 @@ public struct InstanceStore: Sendable {
       name: others == 0 ? "Android" : "Android \(others + 1)", created: now, release: release)
     let folder = directory(record.id)
     try PlayerPaths.privateDirectory(folder)
+    let created = try InstanceFolder(folder)
     try record.write(in: folder)
-    return record
+    try created.check(folder)
+    return (record, created)
   }
 
   /// Preparation failed before launch. Only discard the unchanged record and
   /// lock that we made. Never recursively remove an instance or its disks.
-  func discardUnstarted(_ original: InstanceRecord) {
+  func discardUnstarted(_ original: InstanceRecord, checking expected: InstanceFolder? = nil) {
     let folder = directory(original.id)
-    guard let lock = try? InstanceLock(folder: folder) else { return }
+    guard let lock = try? InstanceLock(folder: folder, checking: expected) else { return }
     defer { withExtendedLifetime(lock) {} }
     guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path),
       Set(names) == [InstanceRecord.fileName, InstanceLock.fileName],

@@ -80,6 +80,18 @@ public final class ImageSourceModel {
     onFailure: @escaping @MainActor () -> Void = {},
     use: @escaping @MainActor (URL, InstanceSelection, Bool) -> Void
   ) -> Task<Void, Never>? {
+    installForStart(settings: settings, onFailure: onFailure) { images, selection, updated, _ in
+      use(images, selection, updated)
+    }
+  }
+
+  /// Only a download that created a new instance can supply its first-start folder.
+  @discardableResult
+  package func installForStart(
+    settings: RuntimeConfiguration,
+    onFailure: @escaping @MainActor () -> Void = {},
+    use: @escaping @MainActor (URL, InstanceSelection, Bool, InstanceFolder?) -> Void
+  ) -> Task<Void, Never>? {
     guard !installing, !checking, let offer, offer.canInstall,
       settings.mode == .managed, settings.selection?.id == offer.instance,
       settings.images == nil || manages(settings.images)
@@ -110,10 +122,10 @@ public final class ImageSourceModel {
         bytesTotal = 0
       }
       do {
-        let selection = try await result
+        let (selection, created) = try await result
         if offer.isUpdate { try Task.checkCancellation() }
         self.offer = nil
-        use(source.images, selection, offer.isUpdate)
+        use(source.images, selection, offer.isUpdate, created)
       } catch {
         failed = true
         // Cancellation or a failed state query can come after the engine
@@ -137,7 +149,7 @@ public final class ImageSourceModel {
   private nonisolated static func install(
     _ offer: ImageOffer, from source: ImageSource, settings: RuntimeConfiguration,
     progress: AsyncStream<ImageProgress>.Continuation
-  ) async throws -> InstanceSelection {
+  ) async throws -> (selection: InstanceSelection, created: InstanceFolder?) {
     let tools: InstanceTools?
     do {
       tools = offer.instance != nil && offer.kind != .repair
