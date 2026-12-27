@@ -945,7 +945,9 @@ final class RuntimeManager: NSObject, ObservableObject {
     let requested = settings
     let manual = mayAsk && waiting.isEmpty
     let firstSetup = manual ? confirmedSetup : nil
-    confirmedSetup = nil
+    // A launcher can quit before its question reaches the screen. Only a
+    // manual start can use the confirmation from the download or selection.
+    if manual { confirmedSetup = nil }
     func prepare(
       _ answered: InstanceOrigin.Answered? = nil, confirmed: InstanceFolder? = nil
     ) -> Task<RuntimePlan, Error> {
@@ -976,7 +978,11 @@ final class RuntimeManager: NSObject, ObservableObject {
         let agreed = await SwitchPreflight.confirmSetup(
           requested: { current() && (manual || self.waiting.values.contains(where: \.isRunning)) },
           enqueue: { await self.ask($0) },
-          confirm: { self.confirmNewInstance(storageGB: requested.storageGB) })
+          confirm: {
+            // Even Cancel replaces an earlier decision about this folder.
+            self.confirmedSetup = nil
+            return self.confirmNewInstance(storageGB: requested.storageGB)
+          })
         if agreed, current() {
           // Take the instance lock again and recheck the files after the question.
           let retry = prepare(confirmed: question.folder)
@@ -997,7 +1003,9 @@ final class RuntimeManager: NSObject, ObservableObject {
         return
       }
       switch result {
-      case .success(let plan?): launch(.success(plan), token: token)
+      case .success(let plan?):
+        confirmedSetup = nil
+        launch(.success(plan), token: token)
       case .failure(let error): launch(.failure(error), token: token)
       case .success(nil):
         // Cancelled, so there is nothing to report.
