@@ -1,0 +1,37 @@
+--- a/macOS/Player/LauncherHost.swift
++++ b/macOS/Player/LauncherHost.swift
+@@ -182,6 +182,14 @@
+     }
+   }
+ 
++  // Only in the hosted window test. Each file requests one drop. Renaming it
++  // records the launcher that got the drop before that process can try again.
++  private static func drop(_ step: String, from process: pid_t) -> Bool {
++    guard let trace = ProcessInfo.processInfo.environment["SMOKE_TRACE"] else { return false }
++    let ticket = "\(trace).drop-\(step)"
++    return rename(ticket, "\(ticket).\(process)") == 0
++  }
++
+   private func admit(_ request: ConnectionService.Request, _ number: Int) {
+     let process = request.peer.process
+     guard let bundle = AppLauncher.bundle(ofProcess: request.peer) else {
+@@ -192,6 +200,9 @@
+         ofProcess: request.peer, launcher: bundle, in: PlayerPaths.launchers, executable: program)
+     else { return request.refuse(.notOurs) }
+     guard app.owner == owner else { return request.refuse(.otherAndroid) }
++    if Self.drop("link", from: process) || Self.drop("second-link", from: process) {
++      return request.refuse(nil)
++    }
+     guard let (own, other) = try? OwnedDescriptor.socketPair() else {
+       return request.refuse(.noSocket)
+     }
+@@ -233,6 +244,9 @@
+   private func receive(
+     _ request: LinkRequest, from launcher: Launcher, reply: LauncherConnection.Reply
+   ) {
++    if case .panel = request, Self.drop("panel", from: launcher.process) {
++      return launcher.close()
++    }
+     let drop = launcher.drop.current
+     var names: [String] = []
+     switch request {

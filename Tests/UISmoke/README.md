@@ -9,7 +9,8 @@ Removal clears the account’s Emulatte preferences. It requires the
 `EMULATTE_SMOKE_REMOVE_DATA=1`. Only the app window step sets the last flag.
 
 [UI smoke](../../.github/workflows/ui-smoke.yml) runs on GitHub's hosted
-`xcode-27` image for pushes to `main` and `work/**`, and for pull requests.
+`xcode-27` image for pushes to `main`, `work/batch-*` and `work/train-*`, and for pull requests.
+For other branches, dispatch the workflow on the commit you want to test.
 The [path filters](../../.github/workflows/ui-smoke.yml) cover the Mac app,
 runtime, shared code, package manifest, build script, workflow and related tests.
 A work branch push can skip the Mac job if the branch has no relevant changes.
@@ -157,6 +158,12 @@ sends Command-Delete.
   answers the app list request before the manager publishes its session.
   The driver builds launchers for the returned activities and passes the
   session ID to both with `--session`.
+* On the hosted Mac, [a test patch](launcher-drops.patch) makes the manager
+  drop Lime's first request for a link. For Plum it closes an established
+  link when Plum claims its display. The manager records the requesting PID
+  each time. Both launchers must recover in the same process and show a picture.
+  Later the manager drops both of Lime's requests. Lime must show an error
+  and quit. Opening it again must work in the same Android session.
 * The launchers have separate PIDs, expected bundle IDs and distinct display
   ports. Core Graphics initially reports one normal window per launcher.
   Each title matches its app label. The frame width matches the guest width

@@ -510,17 +510,26 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
     def subscribed(port, cursor):
         return observations.since(events, cursor, lambda e: e.get("subscribed") == [port])
 
-    def open_app(label, launch_services=False):
+    def open_app(label, launch_services=False, *, drop=()):
         package = library[label]["package"]
         activity = library[label]["activity"]
         bundle = Path(tool("make", PROGRAM, record["instance"], package, activity, label))
         key = launchers.key(record["instance"], package, activity)
         check(bundle.parent.samefile(home / "Applications/Emulatte" / key),
               f"Unexpected path {bundle}")
+        # Only the hosted build has the manager patch. A receipt names the process
+        # that actually asked, so an ordinary successful launch cannot pass this check.
+        tickets = [Path(f"{trace}.drop-{step}") for step in drop] if hosted else []
+        for ticket in tickets:
+            ticket.touch(exist_ok=False)
         if launch_services:
-            start(label, "--session", record["id"], bundle=bundle)
+            pid = start(label, "--session", record["id"], bundle=bundle)
         else:
-            start(label, bundle / "Contents/MacOS/PlayerLauncher", "--session", record["id"])
+            pid = start(label, bundle / "Contents/MacOS/PlayerLauncher", "--session", record["id"])
+        for ticket in tickets:
+            receipt = Path(f"{ticket}.{pid}")
+            wait(f"Manager dropped {ticket.name} for {label} pid {pid}", receipt.is_file)
+            receipt.unlink()
         return "org.local.emulatte.launcher.h" + key
 
     if send_input:
@@ -730,8 +739,8 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
     if send_input:
         profile = install_profile(session.parent / "Controls", library["Plum"]["package"])
     bundles = {}
-    for label in ("Lime", "Plum"):
-        bundles[label] = open_app(label, launch_services=label == "Plum")
+    for label, step in (("Lime", "link"), ("Plum", "panel")):
+        bundles[label] = open_app(label, launch_services=label == "Plum", drop=(step,))
         wait(f"{label} opened", lambda: any(e.get("launched") == label for e in events())
              and visible(label, inspect(label)[0]))
 
@@ -746,8 +755,14 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
     places = {"Lime": [40, 70], "Plum": [490, 70]}
     for label, place in places.items():
         tool("place", running[label].pid, *place)
-    launches = {e["launched"]: e for e in events() if "launched" in e}
+    first_launches = [e for e in events() if "launched" in e]
+    launches = {e["launched"]: e for e in first_launches}
     check(len({e["port"] for e in launches.values()}) == 2, "Launchers shared a display")
+    if hosted:
+        labels = [e["launched"] for e in first_launches]
+        check(labels == ["Lime", "Plum"], f"Expected one launch per app after retries, got {labels}")
+        for label, launch in launches.items():
+            check_lease(session, launch["port"], f"{record['id']}:{running[label].pid}")
     dropped = wait("First stream dropped", lambda: next(
         ((i, e["dropped"]) for i, e in enumerate(events()) if "dropped" in e), None))
     for label, launch in launches.items():
@@ -1025,6 +1040,17 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
     check(json.loads(session.read_text()) == record, "A second copy disturbed the session")
     change_phase("Resume Android", "resume", "Pause Android")
     wait("Resumed from the menu", lambda: commands().count("resume") == 3)
+    if hosted:
+        # With the library open the engine stays awake even when the launcher exits.
+        # A third try would succeed, since both drop requests have been consumed.
+        cursor = len(events())
+        open_app("Lime", drop=("link", "second-link"))
+        wait("Lime stopped after two lost requests",
+             lambda: "Cannot open Lime" in texts("Lime", presence=True))
+        with observations.pressed(tool, "press", running["Lime"].pid, "OK"):
+            gone("Lime", LAUNCHER_EXIT)
+        check(not any("launched" in e for e in events()[cursor:]), "A failed launcher opened an app")
+        check(json.loads(session.read_text()) == record, "Two lost requests ended the session")
     open_app("Lime")
     wait("Lime opened over the library",
          lambda: sum(e.get("launched") == "Lime" for e in events()) == 3)

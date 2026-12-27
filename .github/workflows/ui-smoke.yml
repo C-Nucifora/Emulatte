@@ -68,7 +68,10 @@ jobs:
             "$PWD"/Runtime/{FileLocks,Launchers}/*.swift \
             Tests/UISmoke/AndroidWindow.swift Tests/UISmoke/main.swift -o "$RUNNER_TEMP/windows" &
           driver=$!
+          # Only this runner's manager can drop a launcher's request on demand.
+          git apply Tests/UISmoke/launcher-drops.patch
           Tools/build-macos.sh
+          git apply --reverse Tests/UISmoke/launcher-drops.patch
           wait "$driver"
 
       - name: Exercise simulated virtual windows
