@@ -11,9 +11,11 @@ struct MachineDefaults: Equatable, Sendable {
   let cpus: Int
   let memoryMiB: Int
 
-  /// One virtual CPU for each performance core, and a quarter of the memory in whole GiB.
+  /// One virtual CPU for each performance core, and a quarter of the memory in whole GiB. Never
+  /// more CPUs than the hypervisor allows, also where that is fewer than the old number.
   init(performanceCores: Int, maximumCPUs: Int?, memoryBytes: UInt64) {
-    cpus = max(Self.oldCPUs, min(performanceCores, maximumCPUs ?? Self.oldCPUs))
+    let wanted = max(Self.oldCPUs, performanceCores)
+    cpus = maximumCPUs.map { max(1, min(wanted, $0)) } ?? Self.oldCPUs
     let quarterGiB = Int((memoryBytes / 4) >> 30)
     memoryMiB = max(
       Self.oldMemoryMiB, min(quarterGiB * 1024, Self.mostMemoryMiB, Self.graphicsMemoryMiB))

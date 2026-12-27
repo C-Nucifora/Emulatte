@@ -22,6 +22,9 @@ struct MachineDefaultsTests {
     #expect(mac(cores: 0, gib: 16).cpus == 4)
     #expect(mac(cores: 12, gib: 16, maximum: 8).cpus == 8)
     #expect(mac(cores: 12, gib: 16, maximum: nil).cpus == 4)
+    // A hypervisor that allows fewer than the old number is still the limit.
+    #expect(mac(cores: 12, gib: 16, maximum: 2).cpus == 2)
+    #expect(mac(cores: 2, gib: 16, maximum: 3).cpus == 3)
   }
 
   @Test func memoryIsAWholeNumberOfGiBWithinItsBounds() {
