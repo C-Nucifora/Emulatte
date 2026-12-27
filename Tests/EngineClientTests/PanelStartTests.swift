@@ -1,3 +1,4 @@
+import Foundation
 import TestSupport
 import Testing
 
@@ -93,5 +94,69 @@ struct PanelStartTests {
     launcher.resets = false
     await #expect(throws: CancellationError.self) { _ = try await launcher.start() }
     #expect(launcher.steps == [.open(isLast: false), .reset])
+  }
+}
+
+/// What `LauncherDelegate` does with its links, without a window. The real one also has to
+/// ask at the right moment, which only a Mac can show.
+@MainActor
+@Suite("Link of a launcher", .timeLimit(.minutes(1)))
+struct LauncherLinkHolderTests {
+  private final class Link {
+    let id: UUID
+    init(_ id: UUID) { self.id = id }
+  }
+
+  @Test func onlyTheEndOfTheLastLinkEndsTheLauncher() async throws {
+    var made: [Link] = []
+    var closed: [UUID] = []
+    let links = LauncherLinkHolder<Link> { closed.append($0.id) }
+    let panel = try await links.start(
+      open: { id in
+        made.append(Link(id))
+        return made[made.count - 1]
+      },
+      panel: { link in
+        if made.count == 1 {
+          // The manager ends the first one before there is a panel.
+          #expect(!links.endsLauncher(link.id))
+          throw EngineError.disconnected
+        }
+        // From here on there is no other try. The old one's end can still be news.
+        #expect(links.endsLauncher(link.id))
+        #expect(!links.endsLauncher(made[0].id))
+        return "panel"
+      }, canRetry: { #expect(closed == [made[0].id]) })
+    #expect(panel == "panel")
+    #expect(made.count == 2)
+    #expect(links.link === made[1])
+    #expect(links.endsLauncher(made[1].id))
+    links.close()
+    #expect(links.link == nil)
+    #expect(!links.endsLauncher(made[1].id))
+    #expect(closed == made.map(\.id))
+  }
+
+  @Test func aFirstLinkWithAPanelCanEndTheLauncher() async throws {
+    let links = LauncherLinkHolder<Link> { _ in }
+    try await links.start(open: { Link($0) }, panel: { _ in }, canRetry: {})
+    let id = try #require(links.link?.id)
+    #expect(links.endsLauncher(id))
+  }
+
+  /// A dropped request leaves no link to close.
+  @Test func aDroppedRequestHasNoLink() async throws {
+    var tries = 0
+    var closed = 0
+    let links = LauncherLinkHolder<Link> { _ in closed += 1 }
+    try await links.start(
+      open: { id in
+        tries += 1
+        if tries == 1 { throw EngineError.disconnected }
+        return Link(id)
+      }, panel: { _ in }, canRetry: { #expect(links.link == nil) })
+    #expect(tries == 2)
+    #expect(closed == 0)
+    #expect(links.link != nil)
   }
 }

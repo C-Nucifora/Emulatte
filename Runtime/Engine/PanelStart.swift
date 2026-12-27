@@ -1,3 +1,5 @@
+import Foundation
+
 /// How a launcher gets its link and, with that, its panel.
 public enum PanelStart {
   /// Opens a link and takes a panel through it. If the manager drops the request, or the
@@ -19,5 +21,52 @@ public enum PanelStart {
       try reset()
     }
     return try await panel(try await open(true))
+  }
+}
+
+/// The link that a launcher has, from the first request for one until it quits.
+@MainActor
+public final class LauncherLinkHolder<Link: AnyObject> {
+  public private(set) var link: Link?
+  /// Which link that is. The news of an older one's end can come late.
+  private var id: UUID?
+  /// A link that ends now gets a successor.
+  private var opensAgain = false
+  private let closeLink: (Link) -> Void
+
+  public init(close: @escaping (Link) -> Void) { closeLink = close }
+
+  /// `PanelStart.run` with this launcher's link. `open` gets the name to ask `endsLauncher`
+  /// about. `canRetry` runs after the first link is closed, and can throw.
+  public func start<Panel>(
+    open: (_ id: UUID) async throws -> Link,
+    panel: (Link) async throws -> Panel,
+    canRetry: () throws -> Void
+  ) async throws -> Panel {
+    defer { opensAgain = false }
+    return try await PanelStart.run(
+      open: { isLast in
+        opensAgain = !isLast
+        let new = UUID()
+        id = new
+        let opened = try await open(new)
+        link = opened
+        return opened
+      }, panel: panel,
+      reset: {
+        close()
+        try canRetry()
+      })
+  }
+
+  /// Whether the launcher has to quit because the manager has closed this link. Not for one
+  /// that it closed itself, or that gets a successor.
+  public func endsLauncher(_ id: UUID) -> Bool { self.id == id && !opensAgain }
+
+  public func close() {
+    let old = link
+    link = nil
+    id = nil
+    if let old { closeLink(old) }
   }
 }

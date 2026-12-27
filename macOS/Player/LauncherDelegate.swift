@@ -15,11 +15,7 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
   private let owner: LauncherOwner
   private var controller: DisplayWindow?
   /// The only way to the engine, unless that has named sockets.
-  private var link: ManagerLink?
-  /// Which link that is. The news of an older one's end can come late.
-  private var linkID: UUID?
-  /// A link that ends now gets one successor, so its end doesn't quit this launcher.
-  private var opensAgain = false
+  private let links = LauncherLinkHolder<ManagerLink> { $0.close() }
   private var sessionRoute: SessionRoutes.Registration?
   private var pending: Task<Void, Never>?
   private var waiting: NSWindow?
@@ -173,7 +169,7 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         let display = DisplayWindow(
           runtime: record.runtime, route: route, control: control,
           managed: record.refreshRate != nil, title: app.label,
-          lease: lease, refreshRate: record.refreshRate, link: link)
+          lease: lease, refreshRate: record.refreshRate, link: links.link)
         display.sessionPublished(record.id)
         display.onClose = { [weak self] in self?.finished() }
         display.onUnlockNeeded = { [weak self] in self?.openSystem(nil) }
@@ -222,20 +218,16 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
   private func openPanel(
     through service: String, of record: SessionRecord
   ) async throws -> DisplayLease {
-    defer { opensAgain = false }
-    return try await PanelStart.run(
-      open: { isLast in
-        opensAgain = !isLast
-        return try await openLink(to: service, of: record)
-      },
+    try await links.start(
+      open: { try await openLink(to: service, of: record, id: $0) },
       panel: { link in
         let lease = try await Self.takeLease(of: record) { try await link.occupiedPanels() }
         // The manager finds the panel by the lock, so it has to come first.
         try await link.request(.panel)
         return lease
       },
-      reset: {
-        closeLink()
+      canRetry: {
+        sessionRoute = nil
         // Android has stopped, and that is why. Then this quits as it always does.
         guard SessionRecord.current()?.id == record.id else {
           quit()
@@ -245,7 +237,9 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
   }
 
   /// Asks the manager for this launcher's own way to Android.
-  private func openLink(to service: String, of record: SessionRecord) async throws -> ManagerLink {
+  private func openLink(
+    to service: String, of record: SessionRecord, id: UUID
+  ) async throws -> ManagerLink {
     let manager = record.manager
     let isManager: @Sendable (audit_token_t) -> Bool = { token in
       token.process == manager
@@ -268,26 +262,20 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     }
     try Task.checkCancellation()
     let session = record.id
-    let id = UUID()
     let link = ManagerLink(descriptor) { [weak self] _ in
       guard let self else { return }
       Task { @MainActor in
         // Closed by the manager. One that this launcher closed is no longer its own.
-        guard self.linkID == id, !self.opensAgain, self.sessionID == session else { return }
+        guard self.links.endsLauncher(id), self.sessionID == session else { return }
         self.quit()
       }
     }
-    self.link = link
-    linkID = id
     sessionRoute = SessionRoutes.Registration(.passed(link), for: session.uuidString)
     return link
   }
 
   private func closeLink() {
-    let old = link
-    link = nil
-    linkID = nil
-    old?.close()
+    links.close()
     sessionRoute = nil
   }
 
