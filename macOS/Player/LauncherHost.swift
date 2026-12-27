@@ -135,6 +135,32 @@ final class LauncherHost: Sendable {
 
   /// Dropping the request refuses it.
   private func check(_ request: ConnectionService.Request) {
+    switch request.kind {
+    case .link: admit(request)
+    case .report: report(to: request)
+    }
+  }
+
+  /// Only for this same program, which `--diagnostics` runs. A launcher has a
+  /// signature of its own and doesn't pass.
+  private func report(to request: ConnectionService.Request) {
+    guard EngineTrust.isSameProgram(request.peer) else { return }
+    Task {
+      var bundle = DiagnosticsBundle(settings: RuntimeConfiguration())
+      bundle.passedRoute = .passed(channel)
+      bundle.isolatesWindows = isolatesWindows
+      guard let data = try? JSONEncoder().encode(await bundle.engineReport()),
+        let (own, other) = try? OwnedDescriptor.socketPair(), request.accept(other)
+      else { return }
+      // The reader may be slow, so not on Swift's own threads.
+      DispatchQueue.global(qos: .utility).async {
+        try? FileHandle(fileDescriptor: own.descriptor, closeOnDealloc: false).write(contentsOf: data)
+        withExtendedLifetime(own) {}
+      }
+    }
+  }
+
+  private func admit(_ request: ConnectionService.Request) {
     let process = request.peer.process
     guard let bundle = NSRunningApplication(processIdentifier: process)?.bundleURL,
       let program = try? AppLauncher.program,
@@ -173,7 +199,7 @@ final class LauncherHost: Sendable {
       return reply(.done)
     default: break
     }
-    let names: [String] = if case .deliver(nil) = request { launcher.endDrop() } else { [] }
+    let names: [String] = if case .deliver(text: nil) = request { launcher.endDrop() } else { [] }
     Task {
       do {
         try await answer(request, from: launcher, names: names, reply: reply)

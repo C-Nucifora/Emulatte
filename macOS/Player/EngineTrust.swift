@@ -57,6 +57,14 @@ enum EngineTrust {
     }
   }
 
+  /// Whether this process runs the program that runs here. A Developer ID build
+  /// also accepts another version of itself.
+  static func isSameProgram(_ token: audit_token_t) -> Bool {
+    guard let requirement = (try? AppLauncher.program).flatMap(AppLauncher.managerRequirement)
+    else { return false }
+    return AppLauncher.isRunning(token, requirement: requirement)
+  }
+
   /// For a launcher. Whether this process is the copy of Emulatte that made it.
   static func isManager(_ token: audit_token_t, launcher: [String: Any]?) -> Bool {
     guard let requirement = launcher?[AppLauncher.managerKey] as? String else { return false }
