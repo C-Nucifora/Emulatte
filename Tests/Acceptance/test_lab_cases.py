@@ -5,6 +5,7 @@ from contextlib import contextmanager, ExitStack, nullcontext, redirect_stdout
 import io
 import json
 from pathlib import Path
+import queue
 import shlex
 import socket
 import subprocess
@@ -17,6 +18,7 @@ from urllib.request import build_opener, ProxyHandler
 import lab
 import lab_cases
 import lab_install
+import lab_limits
 import lab_sharing
 import lab_tree
 from sim import Simulator, Service
@@ -30,6 +32,8 @@ class CasesTest(unittest.TestCase):
         self.sim = stack.enter_context(Simulator(self.root, primary=True))
         self.kind = "blank"
         self.trace = []
+        self.recorders = []
+        self.guest_pid = "1586"
         self.props = {"ro.debuggable": "1", "ro.build.type": "userdebug",
                       "ro.build.fingerprint": "lab", "log.tag.EmulatteLab": "INFO"}
         self.props[lab_tree.LABEL_MODE] = "INFO"
@@ -46,12 +50,16 @@ class CasesTest(unittest.TestCase):
         self.swipe = False
         self.swipe_disabled = True
         self.other_service = False
+        self.count = 0
+        self.typed = ""
+        self.short_screen = False
         self.commands = []
         self.invocations = []
-        for module in ("lab", "lab_cases", "lab_pin", "lab_sharing", "lab_timing", "lab_tree", "lab_watch"):
+        for module in ("lab", "lab_cases", "lab_limits", "lab_pin", "lab_sharing", "lab_timing", "lab_tree", "lab_watch"):
             stack.enter_context(patch(module + ".adb", self.adb))
         for module in ("lab_cases", "lab_timing"):
             stack.enter_context(patch(module + ".time"))
+        stack.enter_context(patch("lab_limits.open_trace", self.open_trace))
         stack.enter_context(patch.object(self.sim, "operation", self.operation))
         stack.enter_context(patch.object(self.sim, "tree", self.tree))
 
@@ -124,9 +132,27 @@ class CasesTest(unittest.TestCase):
                 actions=[dict(id=1, label="terms"), dict(id=2, label="help")],
                 links=[dict(start=16, end=21, action=1), dict(start=8, end=12, action=2)])
             add("text", "", value=self.status)
-            add("text", "", value="x" * 4096, truncated=True)
+            add("text", "", value="x" * 16_384, truncated=True)
             add("switch", "Alerts", roleDescription="Changer")
             add("tab", "Delivery", roleDescription="Onglet")
+        elif self.kind == "views":
+            add("button", f"Count {self.count}", actions=["click"])
+            add("textField", "", value=self.typed)
+            if self.short_screen and self.count != 3:
+                add("text", "large screen")
+            read = "freshRead" if self.count % 2 else "cachedRead"
+            self.trace.extend(f"{peer.display} {row}" for row in (
+                f"{read} {100 * (self.count + 1)}", "viewsRead 2404", "nodesSent 2403",
+                f"heapKB {80_000 if self.count == 3 else 10_000}"))
+            self.trace.append("99 cachedRead 9000")
+            self.trace.extend([f"{peer.display} budgetWait {peer.display * 10}",
+                               f"{peer.display} readGap {peer.display * 100}",
+                               "99 budgetWait 9000", "99 readGap 9000"])
+        elif self.kind == "long-text":
+            opened = self.status.startswith("Opened")
+            add("text", "", value=self.status if opened else "Read the Terms first. " + "word " * 1_800,
+                **({} if opened else dict(links=[dict(start=9, end=14, action=4)],
+                                          actions=[dict(id=4, label="Terms")])))
         elif self.kind.endswith("-list"):
             add("text", f"Lab rows {self.start}")
             add("button", "Next rows", actions=["click"])
@@ -146,7 +172,8 @@ class CasesTest(unittest.TestCase):
         peer.sequence += 1
         focus = self.focus if any(n["focused"] for n in nodes) else None
         peer.reply(dict(event="snapshot", seq=peer.sequence, roots=[1], focus=focus,
-                        truncated=False, nodes=[root, *nodes]))
+                        truncated=self.short_screen and self.kind == "views" and self.count == 3,
+                        nodes=[root, *nodes]))
 
     def operation(self, op, request):
         if op != "a11y.action" or self.sim.locked or request["node"] == 0:
@@ -164,6 +191,13 @@ class CasesTest(unittest.TestCase):
         elif self.kind == "tree":
             if request["node"] == 6 and request["action"] == {"id": 1}:
                 self.status = "Opened terms"
+        elif self.kind == "long-text":
+            self.assertEqual(request["action"], {"id": 4})
+            self.status = "Opened terms"
+        elif self.kind == "views" and request["action"] == "click":
+            self.assertEqual(request["node"], 2)
+            self.count += 1
+            self.focus = 2
         elif request["action"] == "focus":
             self.focus = request["node"]
             if self.focus == 3 and self.unknown_display is not None:
@@ -179,9 +213,30 @@ class CasesTest(unittest.TestCase):
         self.sim.refresh_trees()
         return {}
 
+    def open_trace(self, args):
+        # Reproduce logcat replay and a stale reading from a different process.
+        lines = queue.SimpleQueue()
+        stream = Mock()
+        stream.stdout.__iter__ = Mock(return_value=iter(lines.get, None))
+        stream.terminate.side_effect = lambda: lines.put(None)
+        stream.lines = lines
+        stream.offset = 0
+        self.recorders.append(stream)
+        return stream
+
     def adb(self, args, command, *parts):
         self.invocations.append(["adb", "-s", args.adb, command, *parts])
         self.commands.append(parts)
+        if parts == ("pidof", lab_limits.GUEST):
+            return self.guest_pid
+        if parts[:5] == ("log", "-p", "i", "-t", "EmulatteMeasure"):
+            stream = self.recorders[-1]
+            for msg in self.trace[stream.offset:]:
+                stream.lines.put(f"12-27 08:41:20.347  1586  6809 D EmulatteLab: {msg}\n")
+            stream.offset = len(self.trace)
+            stream.lines.put(f"12-27 08:41:20.347  1000  6809 I EmulatteMeasure: {parts[-1]}\n")
+            stream.lines.put(f"12-27 08:41:20.348  1599  6809 D EmulatteLab: {args.display} heapKB 99888\n")
+            return ""
         if parts[:2] == ("settings", "get"):
             if self.other_service:
                 return "example/.Other"
@@ -236,10 +291,22 @@ class CasesTest(unittest.TestCase):
                 if self.kind == "fresh":
                     self.assertTrue(self.removed)
                     self.status = "fresh"
+                if self.kind == "views":
+                    self.count, self.typed = 0, ""
                 if self.kind == "blank":
                     self.trace = [f"{args.display} marks 0"]
                 self.sim.refresh_trees()
             return "Status: ok"
+        if parts[:2] == ("dumpsys", "meminfo"):
+            used = 40_000 + 1_000 * len(self.sim.watchers["a11y.watch"])
+            return f"  Native Heap  1 2 3\n  Dalvik Heap  9 8 7 6 196608 {used} 500\n  Dalvik Other 1 2\n"
+        if parts[:2] == ("input", "-d") and self.kind == "views":
+            self.assertEqual(self.focus, 3)
+            self.typed += parts[-1]
+            self.sim.refresh_trees()
+            return ""
+        if command == "logcat" and ("-c" in parts or "-G" in parts):
+            self.fail("A lab measurement must not clear or resize Android logs")
         if parts[0] == "dumpsys":
             return "mInputStarted=true\nmInputEditorInfo:\n  inputType=0x81"
         if parts[0] == "-d":
@@ -673,6 +740,104 @@ class CasesTest(unittest.TestCase):
             with self.subTest(message=message), patch.object(lab_tree, "check_tree", corrupt):
                 with self.assertRaisesRegex(ValueError, message):
                     self.run_cases("tree")
+
+    def test_limits_measures_one_window_and_fifteen(self):
+        preview = self.preview("limits")
+        self.assertIn("--es case views", preview)
+        self.assertIn("dumpsys meminfo org.local.emulatte.guest", preview)
+        self.assertNotIn("logcat -c", preview)
+        self.assertNotIn("logcat -G", preview)
+        self.assertIn("EmulatteMeasure:I", preview)
+        rows = self.run_cases("limits")
+        self.assertEqual(len(self.recorders), 2)
+        for stream in self.recorders:
+            stream.terminate.assert_called_once()
+            stream.wait.assert_called_once()
+        self.assertIn("long-link-opened", [r.get("event") for r in rows])
+        self.assertNotIn("Terms", json.dumps(rows))
+        one, many = [r for r in rows if r.get("event") == "limits"]
+        self.assertEqual((one["windows"], many["windows"]), (1, 15))
+        self.assertEqual((one["heap_kb"], many["heap_kb"]), (80_000, 80_000))
+        self.assertEqual((one["nodes"], len(many["nodes"]), many["cut"]), ([3], 15, 0))
+        for report in (one, many):
+            self.assertEqual(report["click_ms"]["count"], lab_limits.SAMPLES)
+            self.assertEqual(report["typing_ms"]["count"], lab_limits.SAMPLES)
+            # Another display's reads must not count.
+            self.assertLessEqual(report["cachedRead"]["largest"], 1_100)
+            self.assertLessEqual(report["freshRead"]["largest"], 1_000)
+            self.assertEqual(report["viewsRead"]["largest"], 2_404)
+            display = report["active"]["display"]
+            self.assertEqual(report["active"]["budgetWait"]["largest"], display * 10)
+            self.assertEqual(report["active"]["readGap"]["largest"], display * 100)
+        self.assertGreater(many["budgetWait"]["largest"], many["active"]["budgetWait"]["largest"])
+        self.assertEqual([d["port"] for d in self.sim.displays()], [0])
+
+    def test_limits_reports_only_new_numeric_rows_from_this_service(self):
+        args = Namespace(adb="test", display=7, timeout=1)
+        self.trace = ["7 heapKB 90000"]
+        with lab_limits.measurement(args) as rows:
+            self.trace.extend(["7 heapKB 888", "7 heapKB private", "7 other 123", "7 freshRead 11"])
+        self.assertEqual(rows, ["7 heapKB 888", "7 freshRead 11"])
+        self.assertEqual(self.trace[0], "7 heapKB 90000")
+        with lab_limits.measurement(args) as rows:
+            self.trace.append("7 cachedRead 5")
+        self.assertEqual(rows, ["7 cachedRead 5"])
+
+    def test_limits_stops_its_reader_on_failure_or_restart(self):
+        args = Namespace(adb="test", display=7, timeout=1)
+        with self.assertRaisesRegex(ValueError, "closed"):
+            with lab_limits.measurement(args):
+                self.recorders[-1].lines.put(None)
+        with self.assertRaisesRegex(RuntimeError, "cancelled"):
+            with lab_limits.measurement(args):
+                raise RuntimeError("cancelled")
+        with self.assertRaisesRegex(ValueError, "restarted"):
+            with lab_limits.measurement(args):
+                self.guest_pid = "1599"
+        with self.assertRaisesRegex(ValueError, "one guest"):
+            self.guest_pid = "123 456"
+            with lab_limits.measurement(args):
+                self.fail("Accepted two service processes")
+        self.assertEqual(len(self.recorders), 3)
+        for stream in self.recorders:
+            stream.terminate.assert_called_once()
+            stream.wait.assert_called_once()
+            stream.stdout.close.assert_called_once()
+
+    def test_limits_requires_the_start_marker_before_reading(self):
+        args = Namespace(adb="test", display=7, timeout=0.01)
+        with patch.object(lab_limits, "adb", side_effect=[self.guest_pid, ""]):
+            with self.assertRaisesRegex(TimeoutError, "marker"):
+                with lab_limits.measurement(args):
+                    self.fail("Started without seeing the measurement marker")
+        self.recorders[-1].terminate.assert_called_once()
+        self.recorders[-1].wait.assert_called_once()
+        self.recorders[-1].stdout.close.assert_called_once()
+
+    def test_limits_reports_transient_cuts_before_the_last_snapshot(self):
+        self.short_screen = True
+        with patch.object(lab_limits, "WINDOWS", 1):
+            rows = self.run_cases("limits")
+        report = next(row for row in rows if row.get("event") == "limits")
+        self.assertEqual((report["nodes"], report["cut"]), ([4], 0))
+        self.assertEqual(report["min_nodes"], [3])
+        self.assertGreater(report["snapshots"][0], 3)
+        self.assertTrue(report["cuts"])
+        self.assertTrue(all(item["nodes"] == 3 and item["seq"] > 1 for item in report["cuts"]))
+
+    def test_limits_counts_only_initial_empty_frames_as_startup(self):
+        screen = lab_limits.Screen(None, Namespace(timeout=60), "test", 7)
+        for seq, count in enumerate([0, 0, 2_404, 2_404], 1):
+            screen.emit(event="snapshot", seq=seq, nodes=[None] * count, truncated=False)
+        self.assertEqual((screen.snapshots, screen.startup_empty, screen.min_nodes), (4, 2, 2_404))
+        screen.emit(event="snapshot", seq=5, nodes=[], truncated=True)
+        self.assertEqual((screen.startup_empty, screen.min_nodes), (2, 0))
+        self.assertEqual(screen.cuts, [dict(display=7, seq=5, nodes=0)])
+
+    def test_limits_reads_only_the_heap_in_use(self):
+        self.assertEqual(lab_limits.heap_in_use("  Dalvik Heap  5  4  3  300  200  100\n"), 200)
+        with self.assertRaisesRegex(ValueError, "Dalvik heap"):
+            lab_limits.heap_in_use("No process found")
 
     def install_with_existing_prompt(self, *, initially_open):
         apk = self.root / "EmulatteProbe.apk"

@@ -72,7 +72,7 @@ fun treeDetails(context: Context) = LinearLayout(context).apply {
     addView(result)
     addView(TextView(context).apply {
         isSingleLine = true
-        text = "x".repeat(4097)
+        text = "x".repeat(16_385)
     })
     val french = Configuration(context.resources.configuration).apply { setLocale(Locale.FRENCH) }
     addView(ComposeView(context.createConfigurationContext(french)).apply {
@@ -83,4 +83,15 @@ fun treeDetails(context: Context) = LinearLayout(context).apply {
             }
         }
     })
+}
+
+/** One text view with more text than a link near its start could once have. */
+fun longText(context: Context) = TextView(context).apply {
+    val start = "Read the Terms first. "
+    val content = SpannableString(start + "word ".repeat(1_800))
+    val link = start.indexOf("Terms")
+    content.setSpan(object : ClickableSpan() {
+        override fun onClick(widget: View) { text = "Opened terms" }
+    }, link, link + "Terms".length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+    text = content
 }

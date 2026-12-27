@@ -145,8 +145,9 @@ def browser_page(args):
 def launch_command(display, kind, revealed=False, animated=False, signup=False, form=0, page=None):
     command = ["shell", "am", "start", "-W", "--display", str(display),
                "-f", "0x10008000"]
-    if kind == "restart":
-        command[-1] = "0x18000000"  # Isolate each collision from marks in earlier tasks.
+    if kind in ("restart", "views"):
+        # Isolate each collision from marks in earlier tasks, and give each display its own.
+        command[-1] = "0x18000000"
     if kind == "fresh":
         command[-1] = "0x10000000"  # A normal launch after removal from recent apps.
     if kind == "browser":
@@ -474,12 +475,8 @@ def run_cases(lab, args, emit):
     panels = lab.screens()
     port = next((n for n in range(1, 16) if n not in panels), None)
     require(port, "No available app panel")
-    panel = Namespace(command="create", port=port, width=720, height=1280, hz=60, timeout=args.timeout)
     with ExitStack() as stack:
-        lab.change(panel)
-        args.display = lab.screens()[port]["id"]
-        stack.callback(lab.change, Namespace(command="remove", port=port,
-                                            display=args.display, timeout=args.timeout))
+        args.display = lab.panel(stack, port)
         previous = adb(args, "shell", "getprop", "log.tag.EmulatteLab")
         require(re.fullmatch(r"[A-Za-z0-9]*", previous), "Unexpected existing trace tag")
         adb(args, "shell", "setprop", "log.tag.EmulatteLab", "DEBUG")
@@ -494,6 +491,9 @@ def run_cases(lab, args, emit):
             elif name == "tree":
                 from lab_tree import tree
                 tree(cases)
+            elif name == "limits":
+                from lab_limits import limits
+                limits(cases)
             elif name in ("install-locked", "install-lock-pending"):
                 from lab_install import install_locked
                 install_locked(cases)

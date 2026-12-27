@@ -49,6 +49,28 @@ class LabTests(unittest.TestCase):
         self.run_lab("remove", 1, display)
         self.assertFalse(self.sim.screens)
 
+    def test_create_tracks_a_density_change_before_the_first_list(self):
+        real = lab.Lab.screens
+        calls = []
+
+        def current(client):
+            result = real(client)
+            calls.append(result)
+            result[1]["density"] += 1
+            return result
+
+        with patch.object(lab.Lab, "screens", current):
+            screen = self.run_lab("create", 1, 720, 1280, 60)[0]["display"]
+        self.assertEqual(screen, calls[-1][1])
+        self.assertGreaterEqual(len(calls), 2)
+        self.run_lab("remove", 1, screen["id"])
+
+    def test_failed_create_cleans_up_the_panel_it_saw(self):
+        with patch.object(lab.Lab, "screens", side_effect=ValueError("lost list")):
+            with self.assertRaisesRegex(ValueError, "lost list"):
+                self.run_lab("create", 1, 720, 1280, 60)
+        self.assertFalse(self.sim.screens)
+
     def test_window_cases_refuse_an_older_image(self):
         for case in lab.WINDOW_CASES:
             with self.assertRaisesRegex(ValueError, "lacks window-port"):

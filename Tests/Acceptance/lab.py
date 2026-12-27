@@ -5,7 +5,6 @@ from contextlib import ExitStack
 import json
 import math
 from pathlib import Path
-import socket
 import subprocess
 import sys
 import time
@@ -63,20 +62,47 @@ class Lab:
                 self.send(f"display {args.port} off")
             deadline = time.monotonic() + args.timeout
             screen = initial
-            while True:
-                left = deadline - time.monotonic()
-                try:
+            created = None
+            try:
+                while True:
+                    left = deadline - time.monotonic()
                     if left <= 0:
-                        raise TimeoutError
+                        raise TimeoutError(f"Waiting for {args.command} on port {args.port}, "
+                                           f"last display={screen}")
+                    if create == (screen is not None):
+                        # Density and rotation can settle between the event and the list.
+                        # Keep the first identity. Never take over a replacement panel.
+                        current = self.screens().get(args.port)
+                        if current == screen:
+                            emit(port=args.port, display=screen)
+                            return screen
+                        if current is not None:
+                            expected = created if create else args.display
+                            require(current["id"] == expected, "Display ID or port changed")
+                        screen = current
+                        continue
                     sock.settimeout(left)
                     screen = displays(receive(stream)).get(args.port)
-                except (TimeoutError, socket.timeout) as error:
-                    raise TimeoutError(f"Waiting for {args.command} on port {args.port}, "
-                                       f"last display={screen}") from error
-                if create == (screen is not None):
-                    require(self.screens().get(args.port) == screen, "Stale display event")
-                    emit(port=args.port, display=screen)
-                    return screen
+                    if create and screen is not None:
+                        if created is None:
+                            created = screen["id"]
+                        require(screen["id"] == created, "Display ID or port changed")
+            except BaseException:
+                # The caller cannot register its cleanup until we return the ID.
+                if create:
+                    panel = displays(self.guest.call("displays")).get(args.port)
+                    if panel and panel["id"] == created:
+                        self.change(argparse.Namespace(command="remove", port=args.port,
+                                                       display=panel["id"], timeout=args.timeout))
+                raise
+
+    def panel(self, stack, port):
+        """Create a fixture panel and register its removal before any other guest calls."""
+        screen = self.change(argparse.Namespace(command="create", port=port, width=720,
+                                                height=1280, hz=60, timeout=self.args.timeout))
+        stack.callback(self.change, argparse.Namespace(command="remove", port=port,
+                                                       display=screen["id"], timeout=self.args.timeout))
+        return screen["id"]
 
     def launch(self, args):
         apps = self.guest.call("list")["apps"]
@@ -161,7 +187,7 @@ def parse_args(argv):
     cases.add_argument("--dry-run", action="store_true",
                        help="print the steps and adb commands without contacting an engine or device")
     cases.add_argument("case", choices=("all", *CASES, "swipe", "service-off", "install-locked",
-                                        "install-lock-pending", "tree", "browser", "installer-appop",
+                                        "install-lock-pending", "tree", "limits", "browser", "installer-appop",
                                         *WINDOW_CASES),
                        nargs="?", default="all")
     cases.add_argument("--probe", type=Path, help="bundled EmulatteProbe.apk for the install lock cases")

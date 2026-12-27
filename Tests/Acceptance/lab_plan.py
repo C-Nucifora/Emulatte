@@ -194,6 +194,23 @@ def preview(args):
                 print("# Check the label relation and the fresh timing for this mode.")
                 trace()
             shell("setprop", LABEL_MODE, "<previous>")
+        elif name == "limits":
+            from lab_limits import GUEST, SAMPLES, TRACE, WINDOWS
+            launch("long-text")
+            print("# Find the link Terms in the long text, press it and wait for Opened terms.")
+            for count in (1, WINDOWS):
+                print(f"# Measure {count} window(s). Create the missing panels.")
+                print("# Start this on each panel. Stream this service's counters between two markers.")
+                launch("views", animated=True)
+                shell("pidof", GUEST)
+                adb(*TRACE)
+                shell("log", "-p", "i", "-t", "EmulatteMeasure", "<start>")
+                print(f"# Click the button, focus the field again and type a letter {SAMPLES} times in the first window.")
+                shell("input", "-d", DISPLAY, "text", "a")
+                shell("dumpsys", "meminfo", GUEST)
+                shell("log", "-p", "i", "-t", "EmulatteMeasure", "<end>")
+                shell("pidof", GUEST)
+            print("# Remove the panels.")
         elif name in ("install-locked", "install-lock-pending"):
             from lab_install import INSTALLER, PROBE
             print("# Check the probe and installer are absent before setting the temporary PIN.")

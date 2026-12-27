@@ -26,7 +26,7 @@ def check_tree(nodes):
             and {"error", "links", "labeledBy", "roleDescription"}.isdisjoint(secret),
             "Password metadata escaped")
     find(heading=True, paneTitle="Checkout", containerTitle="Contact details")
-    find(value="x" * 4096, truncated=True)
+    find(value="x" * 16_384, truncated=True)
     label = find(value="Postal code")
     find(value="123", label="Postal code", labeledBy=label["id"], error="Too short",
          help="Too short. Enter four digits")
