@@ -258,6 +258,12 @@ struct InstanceEngineTests {
     #expect(ContinuousClock.now - started < .seconds(10))
   }
 
+  /// Keeps the Swift thread that calls it, which is the point. macOS refuses the wait itself in
+  /// an async closure.
+  private static func hold(until release: DispatchSemaphore) {
+    release.wait() // test-wait-ok Only the thread made for the test releases it.
+  }
+
   /// The helper answers the request to stop by becoming another program, as `exec` does, which on
   /// macOS also gives it another identity. Every Swift thread is held while the command is
   /// cancelled. Nothing here is timed against the load: a helper that the cancel missed writes a
@@ -290,7 +296,7 @@ struct InstanceEngineTests {
       for _ in 0..<width {
         Task.detached {
           held.signal()
-          release.wait() // test-wait-ok Only the thread made for this releases it.
+          Self.hold(until: release)
         }
       }
       for _ in 0..<width {
