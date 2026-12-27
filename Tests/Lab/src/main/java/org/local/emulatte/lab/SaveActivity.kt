@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.IBinder
+import android.os.OperationCanceledException
 import android.os.Parcel
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
@@ -24,8 +25,6 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import java.io.FileNotFoundException
-import java.util.concurrent.Callable
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -167,19 +166,18 @@ class SaveActivity : Activity() {
 
     private fun reopen(): String {
         val sides = files.keys.filter { it.startsWith("side-") }
-        check(sides.size == 24) { "${sides.size} side files, not 24" }
-        val closers = Executors.newFixedThreadPool(sides.size)
+        check(sides.size == 40) { "${sides.size} side files, not 40" }
         val times = mutableListOf<Long>()
         try {
             repeat(100) { round ->
-                // Each of these waits for its own close of the last round too.
+                // Each of these can meet its own close of the last round too.
                 val others = sides.map { name -> open(name, "wt").also { write(it, "$name $round") } }
                 val save = open("save.txt", "wt")
                 val text = "round $round " + "x".repeat(round * 100)
                 write(save, text)
-                val go = CountDownLatch(1)
-                val closes = others.map { closers.submit(Callable { go.await(); it.close() }) }
-                go.countDown()
+                // The kernel passes on 12 closes at a time. This one is behind 40, so the
+                // open below comes first.
+                others.forEach { it.close() }
                 save.close()
                 val start = SystemClock.elapsedRealtime()
                 open("save.txt", if (round % 2 == 0) "rw" else "rwt").use {
@@ -188,12 +186,9 @@ class SaveActivity : Activity() {
                     check(found == if (round % 2 == 0) text else "") { "round $round lost its save" }
                     write(it, text)
                 }
-                closes.forEach { it.get(30, TimeUnit.SECONDS) }
             }
         } catch (e: FileNotFoundException) {
             error("refused after ${times.size} rounds: ${e.message}")
-        } finally {
-            closers.shutdown()
         }
         settles("save.txt", "round 99 " + "x".repeat(9_900))
         sides.forEach { settles(it, "$it 99") }
@@ -210,21 +205,44 @@ class SaveActivity : Activity() {
                 write(it, "$HALF it, ")
                 call(holder, HOLD, it)
             }
-            val start = SystemClock.elapsedRealtime()
-            try {
-                open("passed.txt", "rw").close()
-                error("opened a file that the second process is still saving")
-            } catch (expected: FileNotFoundException) {
-                check(expected.message.orEmpty().contains("still being saved")) { "$expected" }
-            }
-            val waited = SystemClock.elapsedRealtime() - start
+            val cancelled = cancelWait()
+            check(cancelled < 1_500) { "cancelled after $cancelled ms" }
+            val waited = refused()
             check(waited >= 2_000) { "refused after only $waited ms" }
+            val again = refused()
+            check(again < 1_000) { "waited again, for $again ms" }
             call(holder, FINISH, null)
             settles("passed.txt", "$HALF it, and the rest")
-            return "refused after $waited ms, then saved whole"
+            return "cancelled after $cancelled ms, refused after $waited ms and then $again ms, " +
+                "saved whole"
         } finally {
             unbindService(connection)
         }
+    }
+
+    /** How long an open of the file that the second process saves takes to fail. */
+    private fun refused(): Long {
+        val start = SystemClock.elapsedRealtime()
+        try {
+            open("passed.txt", "rw").close()
+        } catch (expected: FileNotFoundException) {
+            check(expected.message.orEmpty().contains("still being saved")) { "$expected" }
+            return SystemClock.elapsedRealtime() - start
+        }
+        error("opened a file that the second process is still saving")
+    }
+
+    /** Cancels such an open after half a second. */
+    private fun cancelWait(): Long {
+        val signal = CancellationSignal()
+        val start = SystemClock.elapsedRealtime()
+        results.postDelayed(signal::cancel, 500)
+        try {
+            contentResolver.openFileDescriptor(uri("passed.txt"), "rw", signal)?.close()
+        } catch (expected: OperationCanceledException) {
+            return SystemClock.elapsedRealtime() - start
+        }
+        error("opened a file after cancelling")
     }
 
     private fun call(holder: IBinder, code: Int, file: ParcelFileDescriptor?) {

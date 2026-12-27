@@ -3,7 +3,11 @@
 An Android app that fails to save must not damage the Mac's original. An app that
 saves, closes and opens a file again must not be told that the file is busy. Host
 tests use stand-ins for Android and the Mac. Only a real guest shows the order in
-which Android passes on closed files. **Nobody has run these steps yet.**
+which Android passes on closed files.
+
+On 27 December 2026 all six checks passed on a development instance and no original was
+damaged. Half of the 100 reopens took 18 ms or less and the longest took 37 ms. The first
+two checks have changed since then and **nobody has run them in their present form**.
 
 Allow 30 minutes. You need a Mac with a development instance, Xcode, `adb` and `gh`.
 Use a disposable instance and erase it afterwards.
@@ -39,38 +43,48 @@ Use a disposable instance and erase it afterwards.
    open "$SOURCE/build/Emulatte.app"
    ```
 
-4. Start the instance. Put the new guest service and the lab app on it and restart
-   Android.
+4. Start the instance and connect `adb`. Put the new guest service and the lab app on it.
 
    ```sh
    adb -s "$SERIAL" install -r --allow-persistent "$LAB/apks/EmulatteGuestService-lab.apk"
    adb -s "$SERIAL" install -t -g "$LAB/apks/EmulatteLab.apk"
-   adb -s "$SERIAL" reboot
-   adb -s "$SERIAL" wait-for-device
-   until [ "$(adb -s "$SERIAL" shell getprop sys.boot_completed)" = 1 ]; do sleep 1; done
    ```
 
-5. In the Mac app choose **Android > Show Android System**. In Android's **Settings**
-   set a PIN as the screen lock. Pick one that you use nowhere else.
+   Stop Android in the Mac app and start it again. This starts a new engine, so connect
+   `adb` again in the same way. Do not use `adb reboot`. It ends the engine and its
+   `adb` connection, and `adb wait-for-device` can then wait for ever.
+
+5. Restart `adb` in Android as root and connect it once more, because this drops the
+   connection too. The last line must print `1`. Then set a PIN of digits that you use
+   nowhere else. It does not appear while you type it.
+
+   ```sh
+   adb -s "$SERIAL" root
+   # Connect adb again here.
+   adb -s "$SERIAL" shell getprop sys.boot_completed
+   read -rs PIN
+   adb -s "$SERIAL" shell locksettings set-pin "$PIN"
+   ```
 
 6. Make the files. Run this block again before you repeat any check.
 
    ```sh
    cd "$LAB/shared"
-   for name in save passed held complete locked-sync {locked,cancelled}-{w,wt,rwt} side-{01..24}; do
+   for name in save passed held complete locked-sync {locked,cancelled}-{w,wt,rwt} side-{01..40}; do
      echo original > "$name.txt"
    done
    ls | wc -l
    ```
 
-   It must print `35`.
+   It must print `51`.
 
 7. In the Mac app open **Sharing > Shared folder**. Click **Choose Folder…**, select
    `shared` and click **Share Folder**.
 
-8. Open the checks. They appear in the Android System window. Click **Choose folder**,
+8. Choose **Android > Show Android System** in the Mac app and open the checks. They
+   appear in that window. Click **Choose folder**,
    open **Mac** in the picker's menu and allow access to the folder. The line
-   `PASS folder: 35 files` must appear.
+   `PASS folder: 51 files` must appear.
 
    ```sh
    adb -s "$SERIAL" logcat -c
@@ -82,11 +96,13 @@ Use a disposable instance and erase it afterwards.
 Click the buttons in this order. Wait for `PASS` or `FAIL` before the next one.
 The newest line is at the top. Keep the app open until the end.
 
-1. **Reopen under load** saves `save.txt`, closes it and opens it again at once, while
-   24 other files are being closed. It does that 100 times.
+1. **Reopen under load** closes 40 saved files, then `save.txt`, and opens `save.txt`
+   again at once. It does that 100 times. Android's kernel passes on 12 closes at a time,
+   so the open should overtake the close.
 2. **Pass a descriptor** gives a half saved file to a second process and closes its own
-   copy. Opening the file again must fail after two seconds. Then the second process
-   finishes the save.
+   copy. It cancels one open of the file after half a second. The next open must fail
+   after two seconds and the one after that at once. Then the second process finishes
+   the save.
 3. **Cancel** saves half of a file, cancels the open and writes on. It does that for
    each of the three ways to replace a file.
 4. **Lock** saves half of four files and all of a fifth. When it says **Lock Android
@@ -98,18 +114,21 @@ The newest line is at the top. Keep the app open until the end.
    ```
 
    The app stays visible while Android is locked. When it says **Unlock Android now**,
-   swipe up or press Return in the Android System window and enter the PIN.
-5. **Hold a save** leaves half a save open. Now write to the same file as a second app.
-   The first query prints the folder's `document_id` and the second one the ID of
-   `held.txt`.
+   click Android's Home button, because the app lies over the lock screen. Swipe up, type
+   the PIN and press Return. The lock screen does not take pasted text. Then run the
+   `am start` line from step 8 again. The app comes back with its results.
+5. **Hold a save** leaves half a save open. Now read and write the same file as a second
+   app. The first query prints the folder's `document_id` and the second one the ID and
+   the size of `held.txt`. `content write` exits with 0 even when it is refused, so read
+   its text.
 
    ```sh
-   adb -s "$SERIAL" root && adb -s "$SERIAL" wait-for-device
    DOCS=content://org.local.emulatte.guest.macfolder
    adb -s "$SERIAL" shell content query --uri "$DOCS/root"
    ROOT='paste the folder ID'
    adb -s "$SERIAL" shell content query --uri "$DOCS/document/$ROOT/children" | grep held.txt
    FILE='paste the file ID'
+   adb -s "$SERIAL" shell "content read --uri '$DOCS/document/$FILE'"; echo
    adb -s "$SERIAL" shell "echo second | content write --uri '$DOCS/document/$FILE'"
    cat "$LAB/shared/held.txt"
    ```
@@ -124,26 +143,49 @@ cd "$LAB/shared"
 for name in locked-sync {locked,cancelled}-{w,wt,rwt}; do
   [ "$(cat "$name.txt")" = original ] && echo "kept $name" || echo "DAMAGED $name"
 done
-cat complete.txt passed.txt held.txt
+for name in complete passed held; do echo "$name: $(cat "$name.txt")"; done
 ls -A | wc -l
 ```
 
 | Read | Pass | Fail |
 | --- | --- | --- |
-| `reopen` | `PASS`, with a longest time under 2,000 ms | `refused after` means that Android held the app's own close back for longer than the guest waits. Keep the times |
-| `passed` | `PASS`, refused after 2,000 ms or a little more | `refused after only` means that the guest did not wait |
+| `reopen` | `PASS`. Keep both times | `refused after` means that Android held the app's own close back for longer than the guest waits. Keep the times |
+| `passed` | `PASS`, cancelled after about 500 ms, refused after 2,000 ms or a little more and then at once | `refused after only` means that the guest did not wait, and `waited again` that it did so twice |
 | `cancelled` and `locked` | `PASS` | `went through` means that the guest took a write it had to refuse |
 | `kept` lines | Seven, and no `DAMAGED` | **A Mac file was damaged. Stop and report it** |
 | Error of `content write` | It contains `still being saved` | No error, or another one |
-| `held.txt` while the save is held | `original` | Anything else |
-| `complete.txt` | `complete` | The save was lost |
-| `passed.txt` and `held.txt` at the end | `half of it, and the rest` | A part is missing |
-| Last number | `35` | A higher one means that an unfinished save was left behind |
+| Listing and `content read` while the save is held | A size of 7 and `half of`, the new contents so far | The two do not match |
+| `held.txt` on the Mac while the save is held | `original` | Anything else |
+| `complete:` | `complete` | The save was lost |
+| `passed:` and `held:` | `half of it, and the rest` | A part is missing |
+| Last number | `51` | A higher one means that an unfinished save was left behind |
 
 Report the lines in `results.txt`, the longest reopen time and any line that did not
 pass. If a check says that a file `was used before`, make the files again.
 
+## Prove that the first check needs the wait
+
+`PASS reopen` proves the wait only if an open does overtake a close. The order comes from
+Android's sources, and nobody has seen it on a real guest. To see it, use a guest service
+from before the wait. Install it, restart Android as in step 4 of the set-up, make the
+files again and press **Reopen under load**.
+
+```sh
+(cd "$SOURCE" && gh run download 52032395088 --name emulatte-lab --dir "$LAB/before")
+adb -s "$SERIAL" install -r --allow-persistent "$LAB/before/EmulatteGuestService-lab.apk"
+```
+
+It must say `FAIL reopen` with `refused after`. If it passes, the check says nothing about
+the wait. Report that with both times.
+
 ## Clean up
+
+Remove the PIN if you keep the instance for another run.
+
+```sh
+adb -s "$SERIAL" shell locksettings clear --old "$PIN"
+unset PIN
+```
 
 Click **Stop Sharing** in the Mac app, quit Emulatte and remove the instance. Then
 delete the folder you named in `LAB`.
