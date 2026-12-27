@@ -32,7 +32,7 @@ final class FakeMac {
      * One direction of the socket. Java's own pipes break once the last thread that wrote to them
      * has ended, and here apps come and go.
      */
-    private static final class Pipe extends InputStream {
+    static final class Pipe extends InputStream {
         private final ArrayDeque<Byte> mBytes = new ArrayDeque<>();
         private boolean mClosed;
         /** Longer than any wait in the tests. */
@@ -65,7 +65,7 @@ final class FakeMac {
             notifyAll();
         }
 
-        private synchronized void end() {
+        synchronized void end() {
             mClosed = true;
             notifyAll();
         }
@@ -98,7 +98,7 @@ final class FakeMac {
     }
 
     /** FileInputStream is what the session takes. Only its reads matter here. */
-    private static final class Input extends FileInputStream {
+    static final class Input extends FileInputStream {
         final Pipe pipe;
 
         Input(Pipe pipe) throws IOException {

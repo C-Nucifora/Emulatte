@@ -44,6 +44,7 @@ javac --release 17 -encoding UTF-8 -Xlint:all -cp "$work" -d "$work" \
     -sourcepath "$tests/platform" "$source/VsockServer.java" "$tests/VsockServerTest.java" \
     "$source/GuestLink.java" "$tests/GuestLinkTest.java" \
     "$source/LinkWire.java" "$tests/LinkWireTest.java" \
+    "$source/TextInputService.java" "$source/TextInputSession.java" "$tests/TextInputServiceTest.java" \
     "$source/Displays.java" "$source/A11yBridge.java" "$source/A11yReader.java" \
     "$source/A11yWatch.java" "$source/A11yActor.java" "$tests/A11yPlatformTest.java" "$tests/A11yBudgetTest.java" \
     "$tests/A11yDeliveryTest.java" \
@@ -54,6 +55,7 @@ javac --release 17 -encoding UTF-8 -Xlint:all -cp "$work" -d "$work" \
 java -cp "$work" org.local.emulatte.guest.LinkWireTest
 java -cp "$work" org.local.emulatte.guest.VsockServerTest "$work"
 java -cp "$work" org.local.emulatte.guest.A11yPlatformTest
+java -cp "$work" org.local.emulatte.guest.TextInputServiceTest
 java -Xmx192m -cp "$work" org.local.emulatte.guest.A11yDeliveryTest
 java -Xmx192m -cp "$work" org.local.emulatte.guest.A11yBudgetTest
 java -Xmx192m -cp "$work" org.local.emulatte.guest.A11yParallelTest

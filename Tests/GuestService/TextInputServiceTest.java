@@ -1,0 +1,221 @@
+package org.local.emulatte.guest;
+
+import android.os.Looper;
+import android.os.SystemClock;
+import android.system.Os;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
+
+import org.json.JSONObject;
+import org.json.JSONTokener;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+
+/** Change the editor or its owner between commitText and the app's answer. */
+final class TextInputServiceTest {
+    private enum Change {
+        NONE, DISPLAY, MOVED, CLOSED, NO_CARET, REFUSED, PASSWORD, CONNECTION, RESTART,
+        FINISH, UNBIND, DETACH, REMOVE, TWO_FIELDS;
+
+        boolean endsInput() { return this == FINISH || this == UNBIND; }
+    }
+
+    private static final class Editor implements InputConnection {
+        String text = "";
+        boolean renew = true;
+        boolean refuse;
+        boolean batch;
+
+        public boolean beginBatchEdit() { batch = true; return true; }
+        public boolean endBatchEdit() { batch = false; return false; }
+        public boolean commitText(CharSequence value, int cursor) {
+            check(batch && cursor == 1);
+            if (refuse) return false;
+            text += value;
+            return true;
+        }
+        public int getCursorCapsMode(int modes) { return 0; }
+        public boolean requestCursorUpdates(int mode) { return renew; }
+    }
+
+    private final TextInputService ime = new TextInputService();
+    private final A11yBridge bridge = new A11yBridge();
+    private final FakeMac.Pipe requests = new FakeMac.Pipe();
+    private final FakeMac.Pipe events = new FakeMac.Pipe();
+    private final Editor first = new Editor();
+    private final Editor next = new Editor();
+    private final AccessibilityNodeInfo city = new AccessibilityNodeInfo(42, 82, "City");
+    private int polls;
+    private Runnable answer;
+
+    private static void check(boolean condition) {
+        if (!condition) throw new AssertionError();
+    }
+
+    private JSONObject event(String name) throws Exception {
+        JSONObject frame = (JSONObject) new JSONTokener(Wire.readRequest(events)).nextValue();
+        check(name.equals(frame.opt("event")));
+        return frame;
+    }
+
+    private void start(Editor editor, boolean restart, boolean password) throws Exception {
+        EditorInfo info = new EditorInfo();
+        info.inputType = password ? 0x81 : 1; // Text password or plain text.
+        info.initialSelStart = info.initialSelEnd = restart ? 1 : 0;
+        ime.connection = editor;
+        ime.onStartInput(info, restart);
+        Looper.drain();
+        JSONObject frame = event("editor");
+        check(frame.opt("display").equals(7L) && frame.opt("restart").equals(restart));
+        check(frame.opt("password").equals(password));
+    }
+
+    private void commit(int seq, String text) throws Exception {
+        Wire.writeReply(requests.output, new JSONObject(Map.of("v", 1, "op", "commit",
+                "seq", seq, "text", text)).toString());
+        Looper.take().run(); // The session submits the operation.
+        answer = Looper.take(); // The editor has replied. The IME has yet to hear it.
+    }
+
+    private void confirm() {
+        answer.run();
+        Looper.drain();
+    }
+
+    private boolean poll(Change change) throws Exception {
+        if (++polls == 1) return false; // Observe one focused field first.
+        A11ySchedule schedule = bridge.watches.iterator().next().schedule;
+        if (polls == 2) {
+            // A late refusal must disconnect only the editor that refused.
+            first.renew = change != Change.CLOSED && change != Change.RESTART;
+            first.refuse = change == Change.REFUSED;
+            if (change == Change.DISPLAY) ime.display = ime.displays.getDisplay(12);
+            commit(11, "é");
+            check(first.text.equals(change == Change.DISPLAY || first.refuse ? "" : "é"));
+            check(!first.batch && !schedule.actionPending());
+            switch (change) {
+                case MOVED -> ime.display = ime.displays.getDisplay(12);
+                case CONNECTION -> ime.connection = next;
+                case RESTART -> start(next, true, false);
+                case FINISH, UNBIND -> {
+                    if (change == Change.FINISH) ime.onFinishInput();
+                    else ime.onUnbindInput();
+                    check(A11yEditor.current().input(7) == null);
+                    Looper.drain();
+                    event("idle");
+                    check(event("applied").opt("seq").equals(11L));
+                    start(next, false, false);
+                }
+                case DETACH -> {
+                    requests.output.close();
+                    Looper.take().run();
+                }
+                case REMOVE -> ime.displays.listener.onDisplayRemoved(7);
+                case TWO_FIELDS -> {
+                    city.focused = true;
+                    schedule.request(SystemClock.asleep = A11ySchedule.INTERVAL_MS);
+                    return false;
+                }
+                case NONE, DISPLAY, CLOSED, NO_CARET, REFUSED, PASSWORD -> {}
+            }
+        }
+        confirm();
+        boolean noInput = change == Change.CLOSED || change == Change.PASSWORD;
+        check((A11yEditor.current().input(7) == null) == noInput);
+        check(schedule.actionPending() == (change == Change.NONE));
+        if (change == Change.REMOVE) {
+            check(events.read() == -1); // The session closed instead of writing to a lost display.
+        } else if (!change.endsInput() && change != Change.DETACH) {
+            check(event("applied").opt("seq").equals(11L));
+        }
+        if (change == Change.RESTART || change.endsInput()) {
+            Looper.take().run(); // The replacement's initial probe.
+            Looper.drain();
+            commit(12, "猫");
+            check(next.text.equals("猫") && first.text.equals("é") && !schedule.actionPending());
+            confirm();
+            check(event("applied").opt("seq").equals(12L) && schedule.actionPending());
+        }
+        return true;
+    }
+
+    private void run(Change change) throws Exception {
+        SystemClock.asleep = 0;
+        ime.display = ime.displays.getDisplay(7);
+        ime.onCreate();
+        bridge.onServiceConnected();
+        AccessibilityNodeInfo form = new AccessibilityNodeInfo(42, 80, "Form");
+        // Password marks survive bridge restarts. Give the password its own view.
+        boolean password = change == Change.PASSWORD;
+        AccessibilityNodeInfo name = new AccessibilityNodeInfo(42, password ? 83 : 81, "Name");
+        name.focused = name.editable = city.editable = true;
+        form.children.addAll(List.of(name, city));
+        bridge.windows.put(7, List.of(new AccessibilityWindowInfo(42, 7, form)));
+        GuestAccess window = GuestAccess.read(GuestAccess.WINDOW_PORT,
+                new ByteArrayInputStream(new byte[] {3}));
+        try (Displays lease = new Displays(ime).forAccess(window);
+                FakeMac.Input input = new FakeMac.Input(requests)) {
+            // Keep the Mac attached during removal to exercise the session's own lease checks.
+            lease.monitor(Runnable::run, () -> {});
+            Os.onShutdown = events::end;
+            FutureTask<Void> session = new FutureTask<>(() -> {
+                TextInputSession.attach(ime, lease, new JSONObject(Map.of("port", 3)),
+                        input, events.output);
+                return null;
+            });
+            new Thread(session).start();
+            try {
+                Looper.take().run(); // Attach the window.
+                event("ready");
+                event("idle");
+                // A field that never supported cursor updates cannot positively confirm a commit.
+                first.renew = change != Change.NO_CARET;
+                start(first, false, password);
+                Looper.take().run(); // The initial probe.
+                Looper.drain();
+                A11ySession.stop = () -> {
+                    try {
+                        return poll(change);
+                    } catch (Exception e) {
+                        throw new AssertionError(change.name(), e);
+                    }
+                };
+                ByteArrayOutputStream frames = new ByteArrayOutputStream();
+                A11yWatch.stream(bridge, new Displays(bridge),
+                        new JSONObject(Map.of("display", 7, "grant", "test")), null, frames);
+                check(polls == (change == Change.TWO_FIELDS ? 3 : 2));
+                String wire = frames.toString(StandardCharsets.UTF_8);
+                check(wire.contains("snapshot") && wire.contains("Name") == !password);
+                check(wire.contains("\"password\":true") == password);
+            } finally {
+                requests.output.close();
+                session.get(5, TimeUnit.SECONDS);
+                if (change != Change.DETACH) Looper.take().run();
+            }
+        } finally {
+            Os.onShutdown = null;
+            ime.onDestroy();
+            Looper.drain();
+            bridge.onDestroy();
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        for (Change change : Change.values()) {
+            try {
+                new TextInputServiceTest().run(change);
+            } catch (AssertionError e) {
+                throw new AssertionError(change.name(), e);
+            }
+        }
+        System.out.println("pass: Mac commits, editor replies and window ownership");
+    }
+}

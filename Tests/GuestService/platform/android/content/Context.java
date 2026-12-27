@@ -8,6 +8,8 @@ public class Context {
     public final SharedPreferences prefs = new SharedPreferences();
 
     public Context createDeviceProtectedStorageContext() { return this; }
+    public Context getApplicationContext() { return this; }
+    public void unregisterReceiver(BroadcastReceiver receiver) {}
     public ContentResolver getContentResolver() { return resolver; }
     public SharedPreferences getSharedPreferences(String name, int mode) { return prefs; }
     public String getPackageName() { return "org.local.emulatte.guest"; }

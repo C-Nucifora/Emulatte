@@ -11,6 +11,8 @@ public class Display {
     }
 
     public int getDisplayId() { return id; }
+    public DisplayAddress getAddress() { return new DisplayAddress(port); }
+    public int getRotation() { return 0; }
     public boolean getDisplayInfo(DisplayInfo info) {
         info.address = new DisplayAddress(port);
         return true;
