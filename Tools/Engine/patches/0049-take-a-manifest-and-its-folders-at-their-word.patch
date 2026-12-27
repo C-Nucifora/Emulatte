@@ -1,0 +1,301 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Sat, 26 Dec 2026 11:08:33 +1000
+Subject: [PATCH] take a manifest and its folders at their word
+
+---
+ engine/hvf/vmm/src/instance.rs               |  33 ++-
+ engine/hvf/vmm/src/instance/tests/updates.rs | 199 +++++++++++++++++++
+ 2 files changed, 228 insertions(+), 4 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/instance.rs b/engine/hvf/vmm/src/instance.rs
+index e6f1b74f4508d26572362c19bca146dcf863351c..e79d3b07ee5ba0cf28094471d39386538adf6752 100644
+--- a/engine/hvf/vmm/src/instance.rs
++++ b/engine/hvf/vmm/src/instance.rs
+@@ -258,6 +258,21 @@ fn is_digest(text: &str) -> bool {
+     text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+ }
+ 
++/// An Android version and a security patch level, as avb.rs takes them from
++/// signed properties, and a rollback location. `state` prints them between
++/// spaces and after an `=`, so nothing else may be in a manifest.
++fn is_version(text: &str) -> bool {
++    (1..=32).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_digit() || b == b'.')
++}
++
++fn is_date(text: &str) -> bool {
++    text.len() == 10 && text.bytes().enumerate().all(|(at, b)| if at == 4 || at == 7 { b == b'-' } else { b.is_ascii_digit() })
++}
++
++fn is_location(text: &str) -> bool {
++    (1..=64).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
++}
++
+ fn digest(bytes: &[u8]) -> String {
+     android::sha256(bytes).iter().map(|b| format!("{b:02x}")).collect()
+ }
+@@ -276,6 +291,9 @@ impl Release {
+         let patches: [&str; 3] = patches.try_into().ok()?;
+         let facts = Facts { android: android.to_string(), patches: patches.map(String::from) };
+         let known = *android != "-";
++        if known && !(is_version(android) && patches.iter().all(|patch| is_date(patch))) {
++            return None;
++        }
+         (is_label(label) && is_digest(vbmeta)).then_some(Release {
+             number: number.parse().ok()?,
+             label: label.to_string(),
+@@ -355,7 +373,7 @@ impl Manifest {
+                 ["boot", "orange"] => boot = Some(Boot::Orange),
+                 ["boot", "green", key] if is_digest(key) => boot = Some(Boot::Green(key.into())),
+                 ["size", _, size] => sizes.push(size.parse().ok()?),
+-                ["rollback", location, index] => _ = rollback.insert(location.to_string(), index.parse().ok()?),
++                ["rollback", location, index] if is_location(location) => _ = rollback.insert(location.to_string(), index.parse().ok()?),
+                 ["end", _] => {}
+                 _ => return None,
+             }
+@@ -414,13 +432,17 @@ fn manifest_text(instance: &Path) -> io::Result<Option<Vec<u8>>> {
+     }
+ }
+ 
+-/// The numbers of the `disks-` folders, or of whatever has such a name.
++/// The numbers of the `disks-` folders, or of whatever has such a name. A
++/// number that is written in another way than `folder` writes it, or that is
++/// too large, counts as 0: no manifest names that, so nobody overlooks the
++/// folder and nobody removes it.
+ fn numbers(instance: &Path) -> io::Result<Vec<u32>> {
+     let mut found = Vec::new();
+     for entry in fs::read_dir(instance)? {
+         let name = entry?.file_name();
+         let digits = name.to_str().and_then(|name| name.strip_prefix("disks-"));
+-        found.extend(digits.filter(|digits| digits.bytes().all(|b| b.is_ascii_digit())).and_then(|digits| digits.parse::<u32>().ok()));
++        let digits = digits.filter(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()));
++        found.extend(digits.map(|digits| digits.parse::<u32>().ok().filter(|number| number.to_string() == digits).unwrap_or(0)));
+     }
+     Ok(found)
+ }
+@@ -495,7 +517,9 @@ fn look(instance: &Path) -> io::Result<Look> {
+ 
+ fn settled<T>(mut read: impl FnMut() -> io::Result<Option<Vec<u8>>>, mut judge: impl FnMut(Option<&[u8]>) -> io::Result<T>) -> io::Result<T> {
+     let mut text = read()?;
+-    loop {
++    // An engine changes the manifest a few times in its life. Something that
++    // changes it without end is no engine, and gets no answer.
++    for _ in 0..64 {
+         let found = judge(text.as_deref());
+         let now = read()?;
+         if now == text {
+@@ -503,6 +527,7 @@ fn settled<T>(mut read: impl FnMut() -> io::Result<Option<Vec<u8>>>, mut judge:
+         }
+         text = now;
+     }
++    Err(io::Error::other("instance.manifest keeps changing"))
+ }
+ 
+ /// Whether Android has certainly never run from the current disks of an update
+diff --git a/engine/hvf/vmm/src/instance/tests/updates.rs b/engine/hvf/vmm/src/instance/tests/updates.rs
+index a8652f545b7f1e098766506627fbad0c128cf0c9..240c82c76b2cf6caf9080aa80b10b201e18e578b 100644
+--- a/engine/hvf/vmm/src/instance/tests/updates.rs
++++ b/engine/hvf/vmm/src/instance/tests/updates.rs
+@@ -701,3 +701,202 @@ fn an_engine_writes_only_into_the_folder_it_holds() {
+     engine.confirm(2).unwrap();
+     assert_eq!(place.folders(), [2]);
+ }
++
++fn private(path: &Path) {
++    fs::DirBuilder::new().mode(0o700).create(path).unwrap();
++}
++
++/// A `disks-` folder is one whatever way its number is written.
++#[test]
++fn a_disks_folder_under_another_spelling_is_not_overlooked() {
++    let place = Place::new("spelling");
++    private(&place.instance);
++    private(&place.instance.join("disks-4294967296"));
++    fs::write(place.instance.join("vm.lock"), b"").unwrap();
++    place.is_refused("state=damaged reason=no-manifest", "damaged");
++    for name in ["disks-01", "disks-00000000000000000001", "disks-99999999999999999999"] {
++        let place = Place::new("spelling-beside");
++        place.start();
++        private(&place.instance.join(name));
++        place.is_refused("state=damaged reason=unknown-disks", "damaged");
++    }
++}
++
++/// `state` prints what the manifest says, so the manifest may say
++/// only what fits in a line of `key=value` pairs.
++#[test]
++fn a_manifest_holds_only_words_that_state_can_print() {
++    let place = Place::new("words");
++    place.start();
++    let whole = place.manifest();
++    let body = &whole[..whole.rfind("end ").unwrap()];
++    assert!(body.contains(" - - - -\n"));
++    let date = "2026-12-05";
++    let odd = [
++        format!("17=x {date} {date} {date}"),
++        format!("17 {date} {date} state=none"),
++        format!(" {date} {date} {date}"),
++        format!("1\t7 {date} {date} {date}"),
++        format!("17 {date} {date} 2026\u{2028}12"),
++        format!("17 {date} {date} 2026\r12"),
++    ];
++    for facts in odd {
++        place.set_manifest(with_sum(&body.replace("- - - -", &facts)));
++        place.is_refused("state=damaged reason=manifest", "damaged");
++    }
++    for location in ["a=b", "", "\u{a0}"] {
++        place.set_manifest(with_sum(&format!("{body}rollback {location} 5\n")));
++        place.is_refused("state=damaged reason=manifest", "damaged");
++    }
++    // What the engine writes itself still reads.
++    place.set_manifest(with_sum(&format!("{}rollback 0 5\nrollback system_other 5\n", body.replace("- - - -", &format!("17.1 {date} {date} {date}")))));
++    assert!(place.state().contains(" android=17.1 patch-system=2026-12-05 patch-vendor=2026-12-05 patch-boot=2026-12-05 rollback=5 "), "{}", place.state());
++}
++
++/// The numbers of folders never wrap.
++#[test]
++fn the_last_number_is_the_last() {
++    let place = Place::new("last");
++    private(&place.instance);
++    place.set_manifest(with_sum(&format!("emulatte-instance 1\nstate new\nlast {}\n", u32::MAX)));
++    assert_eq!(place.state(), "state=none clone=yes");
++    assert!(matches!(prepare(&place.request()), Err(Problem::Io(_))));
++    assert_eq!(place.folders(), [0u32; 0]);
++}
++
++/// A link where a folder or a disk should be makes the instance damaged, and
++/// nothing behind the link is touched.
++#[test]
++fn links_are_not_followed() {
++    let place = Place::new("links");
++    place.start();
++    let (disks, aside) = (place.instance.join("disks-1"), place.root.join("aside"));
++    fs::rename(&disks, &aside).unwrap();
++    std::os::unix::fs::symlink(&aside, &disks).unwrap();
++    place.is_refused("state=damaged reason=disks", "damaged");
++    fs::remove_file(&disks).unwrap();
++    fs::rename(&aside, &disks).unwrap();
++    fs::rename(disks.join("userdata.img"), &aside).unwrap();
++    std::os::unix::fs::symlink(&aside, disks.join("userdata.img")).unwrap();
++    place.is_refused("state=damaged reason=disks", "damaged");
++    // A cut-off first start whose folder is a link: the link's target stays.
++    let place = Place::new("links-making");
++    private(&place.instance);
++    private(&place.root.join("elsewhere"));
++    fs::write(place.root.join("elsewhere/precious"), b"data").unwrap();
++    std::os::unix::fs::symlink(place.root.join("elsewhere"), place.instance.join("disks-1")).unwrap();
++    place.set_manifest(with_sum("emulatte-instance 1\nstate new\nlast 1\nmaking 1\n"));
++    fs::write(place.instance.join("vm.lock"), b"").unwrap();
++    place.is_refused("state=damaged reason=unknown-disks", "damaged");
++    assert_eq!(fs::read(place.root.join("elsewhere/precious")).unwrap(), b"data");
++}
++
++/// The same numbers for every run.
++fn random(state: &mut u64, below: usize) -> usize {
++    *state ^= *state << 13;
++    *state ^= *state >> 7;
++    *state ^= *state << 17;
++    (*state >> 11) as usize % below.max(1)
++}
++
++/// A manifest with one or two things wrong, as bytes.
++fn spoiled(good: &str, state: &mut u64) -> Vec<u8> {
++    let mut text = good.as_bytes().to_vec();
++    for _ in 0..1 + random(state, 2) {
++        if text.is_empty() {
++            break;
++        }
++        let at = random(state, text.len());
++        match random(state, 7) {
++            0 => text[at] ^= 1 << random(state, 8),
++            1 => text[at] = [0, b'\n', b' ', b'9', 0xff, b'-'][random(state, 6)],
++            2 => text.truncate(at),
++            3 => text.extend_from_slice(&good.as_bytes()[at.min(good.len())..]),
++            4 => {
++                // A whole line again, or gone.
++                let lines: Vec<&str> = good.split_inclusive('\n').collect();
++                let line = random(state, lines.len());
++                let mut all = lines.clone();
++                if random(state, 2) == 0 {
++                    all.insert(line, lines[line]);
++                } else {
++                    all.remove(line);
++                }
++                text = all.concat().into_bytes();
++            }
++            5 => {
++                // A number at the edge of its range.
++                let edge = ["0", "4294967295", "4294967296", "18446744073709551615", "18446744073709551616", "-1", "+1", "01"][random(state, 8)];
++                let digits = text[at..].iter().take_while(|b| b.is_ascii_digit()).count();
++                text.splice(at..at + digits, edge.bytes());
++            }
++            _ => text.insert(at, [b' ', b'\n', b'\r', b'\t', b'='][random(state, 5)]),
++        }
++    }
++    text
++}
++
++/// A manifest that got damaged makes the instance `damaged`, or
++/// `new-layout` if its first line counts up. It ends in no panic and no wait,
++/// and no start, update or revert after it removes or changes a thing.
++#[test]
++fn a_damaged_manifest_costs_nothing() {
++    let place = Place::installed("spoiled");
++    place.update_to(&SECOND).unwrap();
++    drop(place.run("written by 2"));
++    let good = place.manifest();
++    assert!(good.contains("state pending 1\n") && good.contains("previous 1\n"), "{good}");
++    let mut state = 0x9e37_79b9_7f4a_7c15u64;
++    let (mut damaged, mut newer) = (0, 0);
++    for round in 0..2000 {
++        let text = spoiled(&good, &mut state);
++        if text == good.as_bytes() {
++            continue;
++        }
++        place.set_manifest(&text);
++        let before = place.everything();
++        let said = place.state();
++        match said.as_str() {
++            "state=damaged reason=manifest" => damaged += 1,
++            "state=new-layout" => newer += 1,
++            other => panic!("round {round}: {other}\n{}", String::from_utf8_lossy(&text)),
++        }
++        let start = prepare(&Request { boot: green(), check: &check, ..place.request() });
++        assert!(matches!(start, Err(Problem::Refused("damaged" | "new-layout", _))), "round {round}");
++        assert!(matches!(place.update_to(&SECOND), Err(Problem::Refused("damaged" | "new-layout", _))), "round {round}");
++        assert!(matches!(place.revert(), Err(Problem::Refused("damaged" | "new-layout", _))), "round {round}");
++        assert!(matches!(place.revert_unused(2), Err(Problem::Update("not-unused", _) | Problem::Refused("new-layout", _))), "round {round}");
++        // `update_to` writes its images into the image folder, outside the instance.
++        assert_eq!(place.everything(), before, "round {round}: {said}");
++    }
++    assert!(damaged > 1500, "{damaged} damaged and {newer} of a newer layout");
++    // And with the right manifest back, everything is as it was.
++    place.set_manifest(&good);
++    assert!(place.state().starts_with("state=pending attempts=1 started=yes current=2 "), "{}", place.state());
++    assert_eq!((place.data(1), place.data(2)), ("written by 1".into(), "written by 2".into()));
++}
++
++/// The parser alone, on many more manifests, also ones whose sum
++/// is right: it takes exactly what the engine would write, and numbers that
++/// make sense together.
++#[test]
++fn the_parser_takes_its_own_text_and_nothing_else() {
++    let place = Place::installed("parser");
++    place.update_to(&SECOND).unwrap();
++    let good = place.manifest();
++    let body = &good[..good.rfind("end ").unwrap()];
++    let mut state = 0x2545_f491_4f6c_dd1du64;
++    let mut taken = 0;
++    for _ in 0..300_000 {
++        let text = spoiled(body, &mut state);
++        let Ok(text) = String::from_utf8(text) else { continue };
++        let text = with_sum(&text);
++        let Ok(Some(manifest)) = Manifest::parse(&text) else { continue };
++        taken += 1;
++        assert_eq!(manifest.text(), text);
++        let named: Vec<u32> = manifest.making.into_iter().chain(manifest.dropping).chain(manifest.ready.iter().flat_map(Ready::releases).map(|release| release.number)).collect();
++        assert!(named.iter().all(|number| (1..=manifest.last).contains(number)), "{text}");
++        assert!((1..named.len()).all(|at| !named[..at].contains(&named[at])), "{text}");
++    }
++    assert!(taken > 100, "{taken}");
++}

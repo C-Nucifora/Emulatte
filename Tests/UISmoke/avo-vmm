@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Acceptance"))
 import sim
 from sim import Simulator
 
-FEATURES = "min-rollback stats subscribe-displays verified-boot instance-state updates-in-place milestones guarded-revert local-network-guard return-free-space output-gain passed-connections"
+FEATURES = "min-rollback stats subscribe-displays verified-boot instance-state updates-in-place milestones guarded-revert local-network-guard return-free-space output-gain passed-connections instance-adopt instance-held"
 
 # A real engine exits while clients are still connected. The manager keeps its event
 # subscription until then, so shutdown must not wait for that connection to close.
@@ -264,11 +264,25 @@ class WindowSimulator(Simulator):
         if line.startswith("update-confirm "):
             # The driver makes this file to stand for a disk that can't take the manifest.
             unsaved = Path(self.trace.name + ".unsaved").exists()
+            # This one for a confirm that comes before Android runs. The engine listens
+            # before that too, and takes a confirm only once the start is counted on the
+            # disk and Android's processors run.
+            begun = getattr(self, "running", True) and not Path(self.trace.name + ".early").exists()
+            # And this one for a disk that renames the manifest and then cannot sync.
+            instances.SYNC_FAILS = Path(self.trace.name + ".unsynced").exists()
+            # The engine's own folder, open since the start. A path may lead to another
+            # instance by now, and that one is not this engine's to change.
+            held = getattr(self, "instance_lock", None)
             try:
-                instances.confirm(self.instance, int(line.split()[1]), unsaved=unsaved)
+                # Android says itself that it reached its data. Until then a confirm waits,
+                # and with an image that sends no milestones it waits for good.
+                instances.confirm(self.instance, int(line.split()[1]), held, begun, unsaved=unsaved,
+                                  reached_data="data" in self.milestones)
             except (instances.Refusal, OSError) as error:
                 raise ValueError(f"not saved: {error}") from error
-            self.log(confirmed=instances.state_line(self.instance))
+            finally:
+                instances.SYNC_FAILS = False
+            self.log(confirmed=instances.state_of(held) if held else instances.state_line(self.instance))
             drop = Path(self.trace.name + ".drop-confirm")
             if drop.exists():
                 drop.unlink()
@@ -455,8 +469,61 @@ def removal_state(instance, trace):
     return True
 
 
+def rollback_index(text):
+    if not text.isascii() or not text.isdecimal() or int(text) >= 2**64:
+        raise ValueError("expected a non-negative rollback index")
+    return int(text)
+
+
+def parse_adopt(argv):
+    """Reads `adopt`'s flags apart from their values, so a path may have a flag's name."""
+    instance = key = None
+    minimum = 0
+    words = iter(argv[1:])
+    for word in words:
+        if word in ("--revert", "--label", "--if-unstarted"):
+            raise ValueError(f"adopt does not take {word}")
+        if word == "--instance":
+            value = next(words, None)
+            if value is None:
+                raise ValueError("--instance needs a value")
+            instance = Path(value)
+        elif word == "--avb-key":
+            value = next(words, None)
+            if value is None:
+                raise ValueError("--avb-key needs a value")
+            key = Path(value)
+        elif word == "--avb-min-rollback":
+            value = next(words, None)
+            if value is None:
+                raise ValueError("--avb-min-rollback needs a value")
+            minimum = rollback_index(value)
+        else:
+            raise ValueError(f"unknown argument {word}")
+    if instance is None or key is None:
+        raise ValueError("adopt takes --instance and --avb-key")
+    return argparse.Namespace(instance=instance, avb_key=key, avb_min_rollback=minimum)
+
+
+def usage_error(message):
+    print(f"error: {message}", file=sys.stderr)
+    raise SystemExit(2)
+
+
 def change(argv):
-    """`state`, `update` and `update --revert`, which start nothing."""
+    """`state`, `adopt`, `update` and `update --revert`, which start nothing."""
+    if argv[:1] == ["adopt"]:
+        try:
+            args = parse_adopt(argv)
+        except ValueError as error:
+            usage_error(error)
+        check_smoke_settings(argparse.Namespace(error=usage_error), args)
+        try:
+            return print(instances.adopt(args.instance, args.avb_key, args.avb_min_rollback))
+        except instances.Refusal as refusal:
+            fail(refusal)
+        except OSError as error:
+            fail(instances.Refusal(80, "update", "io", str(error)))
     parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("mode", choices=["state", "update"])
     parser.add_argument("images", type=Path, nargs="?")
@@ -469,7 +536,6 @@ def change(argv):
     args = parser.parse_args(argv)
     if args.if_unstarted is not None and (args.mode != "update" or not args.revert):
         parser.error("--if-unstarted requires update --revert")
-    instances.check_folder(args.instance)
     if args.mode == "state" and (trace := os.environ.get("SMOKE_TRACE")):
         if removal_state(args.instance, trace):
             return
@@ -479,16 +545,24 @@ def change(argv):
         check_smoke_settings(parser, args)
         try:
             if args.revert:
-                instances.revert(args.instance, args.avb_key, args.avb_min_rollback, args.if_unstarted)
+                line = instances.revert(args.instance, args.avb_key, args.avb_min_rollback, args.if_unstarted)
                 if path := os.environ.get("SMOKE_TRACE"):
                     with open(path, "a") as trace:
                         print(json.dumps(dict(ifUnstarted=args.if_unstarted)), file=trace)
             else:
-                instances.update(args.instance, args.images, args.avb_key, args.label,
-                                 args.avb_min_rollback)
+                line = instances.update(args.instance, args.images, args.avb_key, args.label,
+                                        args.avb_min_rollback)
         except instances.Refusal as refusal:
             fail(refusal)
-    print(instances.state_line(args.instance))
+        except OSError as error:
+            fail(instances.Refusal(80, "update", "io", str(error)))
+        # The state of the folder that was changed, wherever the path leads by now.
+        return print(line)
+    try:
+        print(instances.state_line(args.instance))
+    except OSError as error:
+        print(f"error: {args.instance}: {error}", file=sys.stderr)
+        raise SystemExit(1)
 
 
 def main():
@@ -517,15 +591,36 @@ def main():
     parser.add_argument("--connections-stdin", action="store_true")
     args, _ = parser.parse_known_args()
     check_smoke_settings(parser, args)
-    instances.check_folder(args.instance)
+    # The sockets are made by their paths, so they never go into an instance's folder.
+    runtime, instance = args.runtime.resolve(), args.instance.resolve()
+    if runtime == instance or instance in runtime.parents:
+        print("error: --runtime must not be the instance's folder, or a folder in it", file=sys.stderr)
+        raise SystemExit(1)
     try:
-        held, release, pending = instances.start(
+        runtime_folder, _ = instances.private_directory(args.runtime, create=True)
+        runtime_folder.close()
+        if not os.access(args.runtime, os.W_OK | os.X_OK):
+            raise OSError("runtime folder is not writable")
+    except OSError as error:
+        print(f"error: {args.runtime}: {error}", file=sys.stderr)
+        raise SystemExit(1)
+    try:
+        held, manifest, migrated = instances.prepare(
             args.instance, args.images, args.avb_key, args.label, args.data_size_gib,
             args.avb_min_rollback)
+        with held:
+            release = instances.verify(held, manifest, args.avb_min_rollback)
+            run(args, held, manifest, migrated, release)
     except instances.Refusal as refusal:
         fail(refusal)
+    except OSError as error:
+        print(f"error: {args.instance}: {error}", file=sys.stderr)
+        raise SystemExit(1)
+
+
+def run(args, held, manifest, migrated, release):
     # The same file takes every start of one test, so it grows.
-    with held, open(os.environ.get("SMOKE_TRACE", os.devnull), "a") as trace:
+    with open(os.environ.get("SMOKE_TRACE", os.devnull), "a") as trace:
         engine = WindowSimulator(args.runtime)
         engine.trace = trace
         engine.gain = args.output_gain
@@ -542,12 +637,10 @@ def main():
             if system:
                 engine.apps = [dict(app, system=True) for app in engine.apps]
         engine.instance = args.instance
+        engine.instance_lock = held
+        # The control socket listens from here on, and Android does not run yet.
+        engine.running = False
         engine.release = release
-        engine.log(pid=os.getpid(), runtime=str(args.runtime), instance=str(args.instance),
-                   outputGain=engine.gain, outputMuted=engine.muted,
-                   returnFreeSpace=args.return_free_space,
-                   images=str(args.images), allowLocalNetwork=args.allow_local_network, pending=pending,
-                   state=instances.state_line(args.instance), behaviour=release["behaviour"])
 
         def terminate(*_):
             engine.asked = True
@@ -561,9 +654,23 @@ def main():
             # Closing the channel asks for a stop.
             terminate()
 
+        # Binding either listener can still fail. Leave the disks alone until both are ready.
         with engine:
+            pending = instances.begin(held, manifest, migrated, release)
+            engine.log(pid=os.getpid(), runtime=str(args.runtime), instance=str(args.instance),
+                       outputGain=engine.gain, outputMuted=engine.muted,
+                       returnFreeSpace=args.return_free_space,
+                       images=str(args.images), allowLocalNetwork=args.allow_local_network, pending=pending,
+                       state=instances.state_of(held), behaviour=release["behaviour"])
             if args.connections_stdin:
                 threading.Thread(target=serve_channel, daemon=True).start()
+            hold = os.environ.get("SMOKE_HOLD_START")
+            # A test keeps Android from running for as long as this file is there.
+            while hold and os.path.exists(hold) and not engine.stop.wait(0.02):
+                pass
+            engine.running = True
+            if hold:
+                engine.log(running=True)
             engine.reach("start")
             if release["behaviour"] != "hang":
                 engine.reach("data", "boot")
@@ -578,14 +685,14 @@ def main():
                     engine.unlock()
                 if os.getppid() == 1:
                     # The end of the parent process counts as asked, too.
-                    instances.asked_to_stop(args.instance)
+                    instances.asked_to_stop(args.instance, held)
                     raise SystemExit("Manager exited before shutdown")
             # Put the socket back under the name that the simulator removes.
             if engine.hidden_service.exists():
                 engine.hidden_service.rename(args.runtime / "vsock.sock")
         if engine.asked:
-            instances.asked_to_stop(args.instance)
-        engine.log(stopped=True, state=instances.state_line(args.instance))
+            instances.asked_to_stop(args.instance, held)
+        engine.log(stopped=True, state=instances.state_of(held))
 
 
 if __name__ == "__main__":

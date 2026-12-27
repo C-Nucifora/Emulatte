@@ -1,0 +1,228 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Sat, 26 Dec 2026 07:22:30 +0000
+Subject: [PATCH] test partial restores and late arrivals
+
+---
+ engine/hvf/vmm/src/instance.rs                |   7 +
+ engine/hvf/vmm/src/instance/tests.rs          |   3 +
+ engine/hvf/vmm/src/instance/tests/updates.rs  |   1 +
+ .../vmm/src/instance/tests/updates/between.rs | 158 ++++++++++++++++++
+ 4 files changed, 169 insertions(+)
+ create mode 100644 engine/hvf/vmm/src/instance/tests/updates/between.rs
+
+diff --git a/engine/hvf/vmm/src/instance.rs b/engine/hvf/vmm/src/instance.rs
+index af0f81357744cb24040bf601b2196baad594a981..d8241017d9454d874d8f0425000e42943ba3f330 100644
+--- a/engine/hvf/vmm/src/instance.rs
++++ b/engine/hvf/vmm/src/instance.rs
+@@ -995,6 +995,7 @@ fn going(instance: &Folder, number: u32, recorded: Option<u64>, making: bool) ->
+             Some(inode) => found.ino() == inode,
+             None => making && folder.names()?.is_empty(),
+         };
++
+     Ok(if ours { Going::Ours(folder) } else { Going::Other })
+ }
+ 
+@@ -1722,6 +1723,12 @@ fn clear(instance: &Folder, manifest: Manifest) -> io::Result<Manifest> {
+             // from now on, and nothing starts until somebody has looked.
+             Going::Other => return Err(io::Error::other(format!("{name} is not the folder that this instance gave up. It was not removed"))),
+             Going::Ours(folder) => {
++                #[cfg(test)]
++                if recorded.is_none()
++                    && let Some(arrives) = tests::UNRECORDED.take()
++                {
++                    arrives();
++                }
+                 eprintln!("[vmm] removing {name}");
+                 for entry in folder.names()? {
+                     // Still that folder, right before each thing that goes.
+diff --git a/engine/hvf/vmm/src/instance/tests.rs b/engine/hvf/vmm/src/instance/tests.rs
+index 0ea473d7d0247c350ed858df85686f759339a1a7..bf7eb8306acdc64a4cdf9ec7888dd4b3fd3b0929 100644
+--- a/engine/hvf/vmm/src/instance/tests.rs
++++ b/engine/hvf/vmm/src/instance/tests.rs
+@@ -12,6 +12,9 @@ mod updates;
+ thread_local! {
+     /// What a restore does after directory creation and before the first open.
+     pub static CREATED: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
++    /// What another program puts into a folder that is on nobody's record,
++    /// once the engine has decided that the folder may go.
++    pub static UNRECORDED: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+     /// What `free` finds, if a test says so.
+     pub static FREE: Cell<Option<u64>> = const { Cell::new(None) };
+     /// Whether a folder's sync fails, as on a disk that gives up.
+diff --git a/engine/hvf/vmm/src/instance/tests/updates.rs b/engine/hvf/vmm/src/instance/tests/updates.rs
+index 7589b86b470701ae985aa523697689635e3ed76e..439cd275414cb027a3d273c52a6c49a066b48584 100644
+--- a/engine/hvf/vmm/src/instance/tests/updates.rs
++++ b/engine/hvf/vmm/src/instance/tests/updates.rs
+@@ -2,6 +2,7 @@
+ 
+ use super::*;
+ 
++mod between;
+ mod replacements;
+ 
+ /// A place whose images say what they are: `index` in vbmeta's header, and
+diff --git a/engine/hvf/vmm/src/instance/tests/updates/between.rs b/engine/hvf/vmm/src/instance/tests/updates/between.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..d3e8e5b45ec2a081d4b659d1df673301b1a55a3a
+--- /dev/null
++++ b/engine/hvf/vmm/src/instance/tests/updates/between.rs
+@@ -0,0 +1,158 @@
++//! What another program did to an instance between two of the engine's
++//! operations, and what arrives right before the engine removes something.
++//! The third review's findings.
++
++use super::*;
++
++/// A restore that is only half one: a new instance folder, this instance's
++/// own newest disks, and in the place of its old ones another instance's.
++fn partly_restored(name: &str, layout: u32) -> (Place, PathBuf, BTreeMap<PathBuf, Vec<u8>>) {
++    let place = Place::installed(name);
++    place.update_to(&SECOND).unwrap();
++    drop(place.run("the newest data"));
++    let donor = Place::installed(&format!("{name}-donor"));
++    drop(donor.run("the donor's only copy"));
++    let restored = place.root.join("restored");
++    private(&restored);
++    let manifest = place.manifest();
++    let manifest = if layout == 1 {
++        let lines: Vec<&str> = manifest.lines().filter(|line| !["folder ", "inode ", "end "].iter().any(|start| line.starts_with(start))).collect();
++        with_sum(&(lines.join("\n") + "\n").replace("emulatte-instance 2", "emulatte-instance 1"))
++    } else {
++        manifest
++    };
++    fs::write(restored.join(MANIFEST), manifest).unwrap();
++    fs::rename(folder(&place.instance, 2), folder(&restored, 2)).unwrap();
++    fs::rename(folder(&donor.instance, 1), folder(&restored, 1)).unwrap();
++    let theirs = contents(&folder(&restored, 1));
++    (place, restored, theirs)
++}
++
++fn confirmed_as_found(name: &str, layout: u32) {
++    let (place, restored, theirs) = partly_restored(name, layout);
++    let before = contents(&restored);
++    let confirmed = match prepare(&Request { instance: &restored, boot: green(), check: &check, ..place.request() }) {
++        Ok(engine) => engine.begin(check(engine.disks(), &Indexes::new()).unwrap().rollback).is_ok() && engine.confirm(2, true).is_ok(),
++        Err(_) => false,
++    };
++    let gone_back = revert(&restored, &green(), &check, None).is_ok();
++    assert_eq!(
++        (confirmed, gone_back, contents(&folder(&restored, 1)) == theirs, contents(&restored) == before),
++        (false, false, true, true),
++        "confirmed, gone back, the donor's copy intact, nothing changed"
++    );
++}
++
++// Finding 1
++#[test]
++fn a_partly_restored_instance_is_not_taken_as_it_is() {
++    confirmed_as_found("partly", 2);
++}
++
++// Finding 1
++#[test]
++fn a_partly_restored_instance_of_the_older_layout_is_not_taken_as_it_is() {
++    confirmed_as_found("partly-old", 1);
++}
++
++/// An update that nothing ran from, and another instance's used data disk
++/// with its mark.
++fn used_data(name: &str) -> (Place, impl Fn() + 'static, Vec<u8>) {
++    let place = Place::installed(name);
++    place.update_to(&SECOND).unwrap();
++    let donor = Place::installed(&format!("{name}-donor"));
++    drop(donor.run("the donor's only copy"));
++    let (from, to) = (folder(&donor.instance, 1), folder(&place.instance, 2));
++    let theirs = fs::read(from.join("userdata.img")).unwrap();
++    std::mem::forget(donor);
++    let arrive = move || {
++        for name in ["userdata.img", STARTED] {
++            fs::rename(from.join(name), to.join(name)).unwrap();
++        }
++    };
++    (place, arrive, theirs)
++}
++
++// Finding 2
++#[test]
++fn a_guarded_revert_keeps_used_data_that_was_put_there_between_runs() {
++    let (place, arrive, theirs) = used_data("between-runs");
++    arrive();
++    let refused = place.revert_unused(2).is_err();
++    let new = folder(&place.instance, 2);
++    assert_eq!((refused, fs::read(new.join("userdata.img")).ok(), new.join(STARTED).exists()), (true, Some(theirs), true));
++}
++
++// Finding 2
++#[test]
++fn a_guarded_revert_keeps_used_data_that_arrives_before_the_removal() {
++    // Before each change up to the first thing that the revert removes.
++    for at in 0..=4 {
++        let (place, arrive, theirs) = used_data("before-removal");
++        let (_, reached) = meanwhile(at, arrive, || place.revert_unused(2).is_ok());
++        let new = folder(&place.instance, 2);
++        assert_eq!((reached, fs::read(new.join("userdata.img")).ok(), new.join(STARTED).exists()), (true, Some(theirs), true), "before change {at}");
++    }
++}
++
++// Finding 3
++#[test]
++fn nothing_goes_once_the_release_that_stays_has_moved() {
++    type Work = fn(&Place, Option<Instance>) -> bool;
++    let confirm: Work = |_, engine| engine.unwrap().confirm(2, true).is_ok();
++    let back: Work = |place, _| place.revert().is_ok();
++    let unasked: Work = |place, _| place.revert_unused(2).is_ok();
++    for (name, work, stays) in [("confirm", confirm, 2), ("go back", back, 1), ("go back unasked", unasked, 1)] {
++        // Right before the manifest is published, while it is, and right after.
++        for at in 0..=4 {
++            let place = Place::installed("stays");
++            place.update_to(&SECOND).unwrap();
++            if name != "go back unasked" {
++                drop(place.run("the newest data"));
++            }
++            let engine = (name == "confirm").then(|| place.begin());
++            let (kept, other, away) = (folder(&place.instance, stays), folder(&place.instance, 3 - stays), place.root.join("away"));
++            let (staying, going) = (contents(&kept), contents(&other));
++            let moved = away.clone();
++            let (_, reached) = meanwhile(at, move || fs::rename(kept, moved).unwrap(), || work(&place, engine));
++            assert_eq!(
++                (reached, other.is_dir() && contents(&other) == going, away.is_dir() && contents(&away) == staying),
++                (true, true, true),
++                "{name}, before change {at}: the other release and the one that moved"
++            );
++        }
++    }
++}
++
++// Finding 4
++#[test]
++fn a_folder_on_nobodys_record_goes_only_while_it_is_empty() {
++    let place = Place::installed("unrecorded");
++    // As after a start that ended between naming a folder and making it.
++    let manifest = Manifest::parse(&place.manifest()).unwrap().unwrap();
++    Manifest { last: 2, making: Some(2), ..manifest }.write(&opened(&place.instance)).unwrap();
++    let new = folder(&place.instance, 2);
++    private(&new);
++    let arrives = new.join("userdata.img");
++    UNRECORDED.set(Some(Box::new(move || fs::write(arrives, b"arrived").unwrap())));
++    let _ = prepare(&Request { boot: green(), check: &check, ..place.request() });
++    assert!(UNRECORDED.take().is_none(), "the engine came to the folder");
++    assert_eq!(fs::read(new.join("userdata.img")).ok(), Some(b"arrived".to_vec()));
++}
++
++// From the third review's notes
++#[test]
++fn an_operation_that_is_refused_leaves_an_older_manifest_as_it_was() {
++    let place = Place::installed("refused-old");
++    let new = place.manifest();
++    let lines: Vec<&str> = new.lines().filter(|line| !["folder ", "inode ", "end "].iter().any(|start| line.starts_with(start))).collect();
++    let old = with_sum(&(lines.join("\n") + "\n").replace("emulatte-instance 2", "emulatte-instance 1"));
++    place.set_manifest(&old);
++    FREE.set(Some(0));
++    let refused = word(place.update_to(&SECOND));
++    FREE.set(None);
++    assert_eq!((refused, place.manifest()), ("no-space", old.clone()));
++    // One that goes ahead writes the layout of this engine.
++    place.update_to(&SECOND).unwrap();
++    assert!(place.manifest().starts_with("emulatte-instance 2\n"));
++}

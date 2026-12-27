@@ -86,7 +86,7 @@ the request for Lime on display 0 while Android System was open. Only a real
 guest can display Android's language choices.
 
 The simulated engine also keeps instances as the real one does. [instances.py](instances.py)
-has the `disks-<n>` layout, `state`, `update`, `update --revert`, `update-confirm`,
+has the `disks-<n>` layout, `state`, `adopt`, `update`, `update --revert`, `update-confirm`,
 `attempts`, the milestones and exit codes 78 to 82. The driver asks it for the
 `state` of each instance and checks the key digest there.
 

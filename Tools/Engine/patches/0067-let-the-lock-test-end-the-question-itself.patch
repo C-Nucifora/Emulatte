@@ -1,0 +1,81 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Sun, 27 Dec 2026 04:55:38 +0000
+Subject: [PATCH] let the lock test end the question itself
+
+---
+ engine/hvf/vmm/src/instance.rs               | 11 ++++++++++-
+ engine/hvf/vmm/src/instance/tests.rs         |  2 ++
+ engine/hvf/vmm/src/instance/tests/updates.rs | 14 +++++++++-----
+ 3 files changed, 21 insertions(+), 6 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/instance.rs b/engine/hvf/vmm/src/instance.rs
+index 16ed18f3a403a6108e0db8ccf57718a356efb9ce..d8f3c87bc7f700694e7472d83ac9fb515e56d2aa 100644
+--- a/engine/hvf/vmm/src/instance.rs
++++ b/engine/hvf/vmm/src/instance.rs
+@@ -1539,7 +1539,16 @@ fn take(file: &File) -> Result<(), Problem> {
+     for _ in 0..20 {
+         match file.try_lock() {
+             Ok(()) => return Ok(()),
+-            Err(fs::TryLockError::WouldBlock) => std::thread::sleep(std::time::Duration::from_millis(5)),
++            Err(fs::TryLockError::WouldBlock) => {
++                // A test lets go of the lock here, as `state` does when its
++                // moment is over, so that the next look needs no clock.
++                #[cfg(test)]
++                if let Some(lets_go) = tests::BUSY.take() {
++                    lets_go();
++                    continue;
++                }
++                std::thread::sleep(std::time::Duration::from_millis(5))
++            }
+             Err(fs::TryLockError::Error(e)) => return Err(e.into()),
+         }
+     }
+diff --git a/engine/hvf/vmm/src/instance/tests.rs b/engine/hvf/vmm/src/instance/tests.rs
+index fcadd762e3c7574abdf329d337c130b0fe51e37c..b03adc54e624764ea8b47130427f0f0b21587672 100644
+--- a/engine/hvf/vmm/src/instance/tests.rs
++++ b/engine/hvf/vmm/src/instance/tests.rs
+@@ -18,6 +18,8 @@ thread_local! {
+     /// Runs once between the finding of a folder that is left over and the
+     /// look for its name.
+     pub static NAMED: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
++    /// What happens when a start finds a lock taken, before it looks again.
++    pub static BUSY: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+     /// What `free` finds, if a test says so.
+     pub static FREE: Cell<Option<u64>> = const { Cell::new(None) };
+     /// Whether the sync fails of a folder that is no release's, as the
+diff --git a/engine/hvf/vmm/src/instance/tests/updates.rs b/engine/hvf/vmm/src/instance/tests/updates.rs
+index 961b2c15755efac75b0e037d1f325ef77e8f5551..135a05dea467a3a8919f1ef2fdc23fd981c3b54f 100644
+--- a/engine/hvf/vmm/src/instance/tests/updates.rs
++++ b/engine/hvf/vmm/src/instance/tests/updates.rs
+@@ -863,14 +863,14 @@ fn state_says_when_an_engine_holds_the_instance() {
+     place.set_manifest(manifest);
+     // The question is a shared lock of a moment. A start that meets it waits
+     // that moment, and is not refused.
++    // No clock decides here: the question ends when the start has found
++    // the lock taken, and before it looks again. What this cannot show is
++    // how long a start goes on looking (20 times, 5 ms apart).
+     let asking = File::open(place.instance.join("vm.lock")).unwrap();
+     asking.lock_shared().unwrap();
+-    let asked = std::thread::spawn(move || {
+-        std::thread::sleep(std::time::Duration::from_millis(30));
+-        drop(asking);
+-    });
++    BUSY.set(Some(Box::new(move || drop(asking))));
+     drop(place.hold());
+-    asked.join().unwrap();
++    assert!(BUSY.take().is_none(), "the start met the question");
+     // Asking makes no lock file where there is none.
+     let place = Place::new("held-none");
+     assert_eq!(place.state(), "state=none clone=yes");
+@@ -1197,6 +1197,10 @@ fn a_ticket_that_may_not_be_on_the_disk_gives_no_folder_up() {
+ }
+ 
+ /// Ends the test if `work` waits for something, as an open of a FIFO does.
++/// It cannot tell a wait from a machine on which `work` takes more than ten
++/// seconds: both fail the test. The limit is only there so that a wait ends
++/// the run, and no test passes or fails by how close it comes. The thread
++/// stays behind after a failure, with whatever it has open.
+ fn promptly<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+     let (done, wait) = std::sync::mpsc::channel();
+     std::thread::spawn(move || done.send(work()));

@@ -1,0 +1,696 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Sat, 26 Dec 2026 07:30:01 +0000
+Subject: [PATCH] take an instance only when somebody asks
+
+---
+ engine/hvf/vmm/src/cuttlefish.rs             |   5 +-
+ engine/hvf/vmm/src/features.rs               |   5 +-
+ engine/hvf/vmm/src/instance.rs               | 215 +++++++++++++++----
+ engine/hvf/vmm/src/instance/tests.rs         |   6 +-
+ engine/hvf/vmm/src/instance/tests/updates.rs |  97 ++++++---
+ engine/hvf/vmm/src/main.rs                   |  37 +++-
+ 6 files changed, 281 insertions(+), 84 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
+index ac74c78af4d4a194f0926f02dee7d78c1271ef36..73b03603f705c2f45b1f81a8aa7e2d31a31a984e 100644
+--- a/engine/hvf/vmm/src/cuttlefish.rs
++++ b/engine/hvf/vmm/src/cuttlefish.rs
+@@ -146,13 +146,16 @@ pub struct UpdateOptions {
+     pub label: String,
+     /// Go back only if these are the current disks and nothing ran from them.
+     pub if_unstarted: Option<u32>,
++    /// `avo-vmm adopt`: take the instance as it is, and change nothing else.
++    pub adopt: bool,
+ }
+ 
+ /// Prints the new state of the instance last.
+ pub fn update(options: UpdateOptions) -> Result<(), String> {
+-    let UpdateOptions { images, instance, label, if_unstarted } = &options;
++    let UpdateOptions { images, instance, label, if_unstarted, adopt } = &options;
+     let (boot, check): (_, instance::Check) = (boot_state(), &|images, _| check_release(images));
+     let done = match images {
++        _ if *adopt => instance::adopt(instance, &boot, check),
+         Some(images) => instance::update(&instance::Update { instance, images, label, boot, check }),
+         None => instance::revert(instance, &boot, check, *if_unstarted),
+     };
+diff --git a/engine/hvf/vmm/src/features.rs b/engine/hvf/vmm/src/features.rs
+index f2d335e9ae3321aa8a4cd81a6a05836793710550..8190ebe2a3fa867bd1add67761703d9d3610b7f4 100644
+--- a/engine/hvf/vmm/src/features.rs
++++ b/engine/hvf/vmm/src/features.rs
+@@ -5,7 +5,7 @@
+ //! from before `features` answers with an error, and has none of them.
+ 
+ /// Every word, in alphabetical order.
+-pub const FEATURES: [&str; 19] = [
++pub const FEATURES: [&str; 20] = [
+     // Cameras of `--cameras` tell Android which way they look (virtio/media.rs).
+     "camera-facing",
+     // A frame event means new pixels, so an idle display sends none (frames.rs).
+@@ -14,6 +14,9 @@ pub const FEATURES: [&str; 19] = [
+     "data-size",
+     // SIGTERM and the end of the parent ask Android's guest service to shut down.
+     "guest-shutdown",
++    // `avo-vmm adopt` takes an instance as it is, when somebody asks. Nothing
++    // else does: a copy or a restore is `replaced` until then (instance.rs).
++    "instance-adopt",
+     // `state` ends with `held=yes` while an engine or an update holds the
+     // instance, and a moved folder is no longer written to (instance.rs).
+     "instance-held",
+diff --git a/engine/hvf/vmm/src/instance.rs b/engine/hvf/vmm/src/instance.rs
+index d8241017d9454d874d8f0425000e42943ba3f330..daf89bf45efb3390f3c867337b62c7c48bb05ba3 100644
+--- a/engine/hvf/vmm/src/instance.rs
++++ b/engine/hvf/vmm/src/instance.rs
+@@ -513,6 +513,14 @@ impl Folder {
+         done(unsafe { libc::unlinkat(self.fd(), name.as_ptr(), libc::AT_REMOVEDIR) }).map(drop)
+     }
+ 
++    /// Removes the folder under `name` if it is empty. The call takes nothing
++    /// else, and nothing is listed or removed to make it so.
++    fn remove_empty(&self, name: &str) -> io::Result<()> {
++        let c_name = one_name(name.as_ref())?;
++        // SAFETY: a C string.
++        done(unsafe { libc::unlinkat(self.fd(), c_name.as_ptr(), libc::AT_REMOVEDIR) }).map(drop).map_err(|e| io::Error::new(e.kind(), format!("{name}: {e}")))
++    }
++
+     /// Both names are in this folder.
+     pub fn rename(&self, from: impl AsRef<OsStr>, to: impl AsRef<OsStr>) -> io::Result<()> {
+         let (from, to) = (one_name(from.as_ref())?, one_name(to.as_ref())?);
+@@ -918,6 +926,12 @@ fn whole_folder(folder: &Folder, ready: &Ready) -> io::Result<bool> {
+ }
+ 
+ fn judge(instance: &Folder, text: Option<&[u8]>) -> io::Result<Look> {
++    judge_as(instance, text, false)
++}
++
++/// `taking` is for `adopt` alone: it looks at everything but which folder each
++/// one is, because that is what it is asked to put on record.
++fn judge_as(instance: &Folder, text: Option<&[u8]>, taking: bool) -> io::Result<Look> {
+     let there = numbers(instance)?;
+     let Some(text) = text else {
+         if !there.is_empty() {
+@@ -939,18 +953,23 @@ fn judge(instance: &Folder, text: Option<&[u8]>) -> io::Result<Look> {
+         if !whole(instance, ready)? {
+             return Ok(Look::Damaged("disks"));
+         }
+-        // While the instance's own folder is the one that was recorded, so is
+-        // each release's. A copy or a restore of the whole instance has new
+-        // folders throughout, and the next start takes those as they are.
++        // The instance's own folder and each release's have to be the ones on
++        // record. Nothing else says that a folder is this instance's: not its
++        // name, and not what is in it. A copy or a restore has other folders,
++        // whole or in part, and only `adopt` takes those. A manifest of the
++        // older layout has no record. Its one release is taken at the first
++        // operation that goes ahead. With two, nobody can say which is whose.
+         let own = instance.0.metadata()?;
+-        if manifest.folder == Some(own.ino()) {
++        let mut on_record = if manifest.old { ready.waiting.is_none() } else { manifest.folder == Some(own.ino()) };
++        if !manifest.old {
+             for release in ready.releases() {
+                 let now = instance.found(disks(release.number))?.map(|found| found.place);
+-                if manifest.inodes.get(&release.number).is_some_and(|inode| now != Some((own.dev(), *inode))) {
+-                    return Ok(Look::Damaged("replaced-disks"));
+-                }
++                on_record &= manifest.inodes.get(&release.number).is_some_and(|inode| now == Some((own.dev(), *inode)));
+             }
+         }
++        if !taking && !on_record {
++            return Ok(Look::Damaged("replaced-disks"));
++        }
+     }
+     for number in there {
+         let removable = manifest.making == Some(number) || manifest.dropping == Some(number);
+@@ -962,7 +981,7 @@ fn judge(instance: &Folder, text: Option<&[u8]>) -> io::Result<Look> {
+             return Ok(Look::Damaged("unknown-disks"));
+         }
+     }
+-    if leftover(instance, &manifest)? {
++    if !taking && leftover(instance, &manifest)? {
+         return Ok(Look::Damaged("leftover-disks"));
+     }
+     Ok(Look::Manifest(manifest))
+@@ -973,15 +992,16 @@ enum Going {
+     Gone,
+     /// The folder that the engine recorded, open.
+     Ours(Folder),
++    /// A folder under a number that the manifest reserved, and on nobody's
++    /// record: the engine ended between naming it and making it, or
++    /// something else took the name first.
++    Unrecorded(Folder),
+     /// Something else. It is not the engine's to touch.
+     Other,
+ }
+ 
+-/// Opens such a folder, through no link, if it is the one with the inode that
+-/// the engine recorded, on the instance's own volume. A folder that was named
+-/// before it was made has no inode on record if the engine ended in between,
+-/// or if something else took the name first. Then only an empty one counts:
+-/// removing that loses nothing.
++/// Opens such a folder, through no link, and says whether it is the one with
++/// the inode that the engine recorded, on the instance's own volume.
+ fn going(instance: &Folder, number: u32, recorded: Option<u64>, making: bool) -> io::Result<Going> {
+     let folder = match instance.sub(disks(number)) {
+         Ok(None) => return Ok(Going::Gone),
+@@ -990,20 +1010,25 @@ fn going(instance: &Folder, number: u32, recorded: Option<u64>, making: bool) ->
+         Err(e) => return Err(e),
+     };
+     let found = folder.0.metadata()?;
+-    let ours = found.dev() == instance.0.metadata()?.dev()
+-        && match recorded {
+-            Some(inode) => found.ino() == inode,
+-            None => making && folder.names()?.is_empty(),
+-        };
+-
+-    Ok(if ours { Going::Ours(folder) } else { Going::Other })
++    let here = found.dev() == instance.0.metadata()?.dev();
++    Ok(match recorded {
++        Some(inode) if here && found.ino() == inode => Going::Ours(folder),
++        None if here && making => Going::Unrecorded(folder),
++        _ => Going::Other,
++    })
+ }
+ 
+ /// Whether a folder that the manifest gives up is still there as something
+ /// else than the engine recorded. It stays until a person has looked at it.
+ fn leftover(instance: &Folder, manifest: &Manifest) -> io::Result<bool> {
+     for (number, recorded, making) in manifest.going() {
+-        if matches!(going(instance, number, recorded, making)?, Going::Other) {
++        let left = match going(instance, number, recorded, making)? {
++            Going::Other => true,
++            // Only to say so. What removes such a folder does not list it.
++            Going::Unrecorded(folder) => !folder.names()?.is_empty(),
++            Going::Gone | Going::Ours(_) => false,
++        };
++        if left {
+             return Ok(true);
+         }
+     }
+@@ -1013,7 +1038,11 @@ fn leftover(instance: &Folder, manifest: &Manifest) -> io::Result<bool> {
+ /// Reads the instance without its lock. An engine may change it meanwhile, so
+ /// a finding only counts if the manifest is the same afterwards.
+ fn look(instance: &Folder) -> io::Result<Look> {
+-    settled(|| manifest_text(instance), |text| judge(instance, text))
++    look_as(instance, false)
++}
++
++fn look_as(instance: &Folder, taking: bool) -> io::Result<Look> {
++    settled(|| manifest_text(instance), |text| judge_as(instance, text, taking))
+ }
+ 
+ fn settled<T>(mut read: impl FnMut() -> io::Result<Option<Vec<u8>>>, mut judge: impl FnMut(Option<&[u8]>) -> io::Result<T>) -> io::Result<T> {
+@@ -1179,18 +1208,16 @@ fn lock(instance: &Folder) -> Result<File, Problem> {
+     Ok(file)
+ }
+ 
+-/// Takes the instance's folders as they are, once: for a manifest from an
+-/// engine that recorded none, and for an instance that was copied or restored
+-/// as a whole, where every folder is a new one. What the manifest gives up
+-/// keeps no record through that. Nobody can say any more whether such a
+-/// folder is the instance's, so it stays.
+-fn adopt(instance: &Folder, manifest: &mut Manifest) -> io::Result<()> {
+-    let own = instance.inode()?;
+-    if !manifest.old && manifest.folder == Some(own) {
+-        return Ok(());
++/// Puts the folders of an instance from an older engine on record, in memory:
++/// that engine knew a folder by its name alone. `judge` lets such a manifest
++/// through only with one release. Nothing is written here. The operation that
++/// goes ahead writes this with its first change, and one that is refused
++/// leaves the manifest as it was.
++fn migrate(instance: &Folder, manifest: &mut Manifest) -> io::Result<bool> {
++    if !manifest.old {
++        return Ok(false);
+     }
+-    let written = manifest.ready.is_some() || manifest.last > 0;
+-    (manifest.old, manifest.folder) = (false, Some(own));
++    (manifest.old, manifest.folder) = (false, Some(instance.inode()?));
+     manifest.inodes.clear();
+     let releases: Vec<u32> = manifest.ready.iter().flat_map(Ready::releases).map(|release| release.number).collect();
+     for number in releases {
+@@ -1198,7 +1225,7 @@ fn adopt(instance: &Folder, manifest: &mut Manifest) -> io::Result<()> {
+             manifest.inodes.insert(number, found.inode());
+         }
+     }
+-    if written { manifest.write(instance) } else { Ok(()) }
++    Ok(true)
+ }
+ 
+ /// Opens a release's folder if it is the one that the manifest records.
+@@ -1223,7 +1250,7 @@ pub fn prepare(request: &Request) -> Result<Instance, Problem> {
+     let lock = lock(&instance)?;
+     let mut manifest = checked(&instance)?;
+     same_boot_state(&manifest, &request.boot)?;
+-    adopt(&instance, &mut manifest)?;
++    let migrated = migrate(&instance, &mut manifest)?;
+     let mut manifest = clear(&instance, manifest)?;
+     if manifest.ready.is_none() {
+         let made = Images::open(request.images).and_then(|images| make(&instance, &images, request, &mut manifest));
+@@ -1249,6 +1276,10 @@ pub fn prepare(request: &Request) -> Result<Instance, Problem> {
+             return Err(damaged());
+         }
+     }
++    // The start goes ahead. Only now is an older manifest written anew.
++    if migrated {
++        manifest.write(&instance)?;
++    }
+     let held = Held { manifest, running: Indexes::new(), counted: false, asked: false, begun: false };
+     Ok(Instance { folder: Arc::new(instance), disks: Arc::new(disks), number, previous, held: Mutex::new(held), _lock: lock })
+ }
+@@ -1442,11 +1473,54 @@ fn open(path: &Path, boot: &Boot) -> Result<(Folder, File, Manifest, Ready), Pro
+     let lock = lock(&instance)?;
+     let mut manifest = checked(&instance)?;
+     same_boot_state(&manifest, boot)?;
+-    adopt(&instance, &mut manifest)?;
++    migrate(&instance, &mut manifest)?;
+     let ready = manifest.ready.clone().ok_or_else(none)?;
+     Ok((instance, lock, manifest, ready))
+ }
+ 
++/// Takes an instance as it is: puts its own folder and the folder of each
++/// release on record, whichever folders those are. This is the one thing that
++/// does so, and it happens only because somebody asked. An instance that was
++/// copied, restored or put together by hand is `replaced` until then, and
++/// nothing in it is removed, emptied or written.
++///
++/// It checks first what can be checked: that the manifest is one of this
++/// engine's layouts and fits the folders that are there, that every disk is
++/// whole, that the boot state is the instance's, and that the images of each
++/// release are signed and are the release that the manifest says. A folder
++/// that the manifest had given up is on no record afterwards, and stays.
++pub fn adopt(instance: &Path, boot: &Boot, check: Check) -> Result<String, Problem> {
++    let none = || Problem::Refused("none", "there is no instance in this folder".into());
++    let instance = match Folder::open(instance) {
++        Ok(instance) => instance,
++        Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(none()),
++        Err(e) => return Err(real_folder(e).into()),
++    };
++    instance.check_private()?;
++    if checked_as(&instance, true)?.ready.is_none() {
++        return Err(none());
++    }
++    let lock = lock(&instance)?;
++    let mut manifest = checked_as(&instance, true)?;
++    same_boot_state(&manifest, boot)?;
++    let ready = manifest.ready.clone().ok_or_else(none)?;
++    let mut inodes = BTreeMap::new();
++    for found in ready.releases() {
++        let missing = || Problem::Refused("damaged", "a disk is missing or has another size. Restore the whole folder".into());
++        let folder = release(&instance, found.number)?.ok_or_else(missing)?;
++        if !whole_folder(&folder, &ready)? {
++            return Err(missing());
++        }
++        if check(&folder, &ready.rollback)?.vbmeta != found.vbmeta {
++            return Err(another_release());
++        }
++        inodes.insert(found.number, folder.inode()?);
++    }
++    manifest = Manifest { old: false, folder: Some(instance.inode()?), inodes, ..manifest };
++    manifest.write(&instance)?;
++    changed(instance, lock)
++}
++
+ /// What `state` says about an instance that an update or a going back has
+ /// just changed: about the folder they worked in, wherever its path leads by
+ /// now. Their locks go first.
+@@ -1537,9 +1611,15 @@ pub fn revert(instance: &Path, boot: &Boot, check: Check, if_unstarted: Option<u
+         return Err(another_release());
+     }
+     let manifest = clear(&instance, manifest)?;
+-    // Verifying takes a while, and a restore can come in that time. Both
+-    // names still have to lead to the folders that are open here, right
+-    // before the manifest gives one of them up.
++    // Verifying takes a while, and a restore can come in that time. Right
++    // before the manifest gives a folder up, what that rests on is looked at
++    // once more: for an unasked going back that nothing ran from the disks,
++    // and for every one that both names still lead to the folders open here.
++    let waiting = ready.clone();
++    let still_unused = || unused(&now, &waiting);
++    if if_unstarted.is_some() && !still_unused() {
++        return Err(not_unused("Android may have run from these disks. Ask before going back".into()));
++    }
+     for (number, folder) in [(ready.current.number, &now), (previous.number, &before)] {
+         if !instance.found(disks(number))?.is_some_and(|found| folder.is(&found).unwrap_or(false)) {
+             return Err(guarded(replaced(number)));
+@@ -1550,7 +1630,11 @@ pub fn revert(instance: &Path, boot: &Boot, check: Check, if_unstarted: Option<u
+     let manifest = Manifest { dropping, ready, ..manifest };
+     manifest.save(&instance)?;
+     // It is done. The next start clears up otherwise.
+-    if let Err(e) = clear(&instance, manifest) {
++    // And before each thing that goes, that no mark has come: by then the
++    // folder is no longer whole, so that is all there is to look at.
++    let unmarked = || matches!(now.found(STARTED), Ok(None));
++    let guard: Option<&dyn Fn() -> bool> = if if_unstarted.is_some() { Some(&unmarked) } else { None };
++    if let Err(e) = clear_while(&instance, manifest, guard) {
+         eprintln!("[vmm] the new disks are still there: {e}");
+     }
+     changed(instance, lock)
+@@ -1670,8 +1754,12 @@ fn named(path: &Path, e: io::Error) -> io::Error {
+ 
+ /// The manifest of an instance that is sound, or a new one.
+ fn checked(instance: &Folder) -> Result<Manifest, Problem> {
++    checked_as(instance, false)
++}
++
++fn checked_as(instance: &Folder, taking: bool) -> Result<Manifest, Problem> {
+     let refused = |word, why: &str| Err(Problem::Refused(word, why.into()));
+-    match look(instance)? {
++    match look_as(instance, taking)? {
+         Look::Manifest(manifest) => Ok(manifest),
+         Look::Nothing => Ok(Manifest::default()),
+         Look::OldLayout => refused("old-layout", "an earlier engine made it, and this one cannot use its disks"),
+@@ -1680,7 +1768,7 @@ fn checked(instance: &Folder) -> Result<Manifest, Problem> {
+         Look::Damaged("manifest") => refused("damaged", "instance.manifest is unreadable. Restore the whole folder"),
+         Look::Damaged("disks") => refused("damaged", "a disk is missing or has another size. Restore the whole folder"),
+         Look::Damaged("leftover-disks") => refused("leftover", "a disks folder that this instance gave up is still there, and is not the one it made. It was not removed. Look at what is in it and move it out of the instance"),
+-        Look::Damaged("replaced-disks") => refused("replaced", "a disks folder is not the one that this instance made. Put the right one back, or restore the whole instance. Nothing was removed"),
++        Look::Damaged("replaced-disks") => refused("replaced", "this instance's folders are not the ones on its record: it was copied, restored or put together by hand. Nothing was removed. `avo-vmm adopt` takes it as it is"),
+         Look::Damaged(_) => refused("damaged", "there are disks that instance.manifest does not know. Restore the whole folder"),
+     }
+ }
+@@ -1710,10 +1798,29 @@ fn same_boot_state(manifest: &Manifest, is: &Boot) -> Result<(), Problem> {
+ /// empty folder. What has the name and is something else stays as it is, and
+ /// stays in the manifest, so that `state` can say so.
+ fn clear(instance: &Folder, manifest: Manifest) -> io::Result<Manifest> {
++    clear_while(instance, manifest, None)
++}
++
++/// `guard` is what else the caller decided by. It has to hold right before
++/// each thing that goes.
++fn clear_while(instance: &Folder, manifest: Manifest, guard: Option<&dyn Fn() -> bool>) -> io::Result<Manifest> {
+     if manifest.making.is_none() && manifest.dropping.is_none() {
+         return Ok(manifest);
+     }
+     instance.sync()?;
++    // What a removal rests on, looked at right before each thing that goes:
++    // the releases that stay are where the record says, and whatever else
++    // the caller decided by still holds, such as that nothing ran from the
++    // disks. If a release that stays is not there, nothing goes. The other
++    // one may be the last copy of somebody's data.
++    let stays = || -> io::Result<()> {
++        for release in manifest.ready.iter().flat_map(Ready::releases) {
++            if proven(instance, &manifest, release.number).is_err() {
++                return Err(io::Error::other(format!("disks-{} is not where the record says. Nothing was removed", release.number)));
++            }
++        }
++        Ok(())
++    };
+     let mut left = manifest.clone();
+     for (number, recorded, making) in manifest.going() {
+         let name = disks(number);
+@@ -1722,23 +1829,37 @@ fn clear(instance: &Folder, manifest: Manifest) -> io::Result<Manifest> {
+             // It stays as it is, and so does the manifest: `state` says so
+             // from now on, and nothing starts until somebody has looked.
+             Going::Other => return Err(io::Error::other(format!("{name} is not the folder that this instance gave up. It was not removed"))),
+-            Going::Ours(folder) => {
++            // Nobody can say whose this folder is. It goes only by a call
++            // that takes nothing but an empty folder, and is never emptied.
++            Going::Unrecorded(_) => {
+                 #[cfg(test)]
+-                if recorded.is_none()
+-                    && let Some(arrives) = tests::UNRECORDED.take()
+-                {
++                if let Some(arrives) = tests::UNRECORDED.take() {
+                     arrives();
+                 }
++                step();
++                stays()?;
++                instance.remove_empty(&name)?;
++            }
++            Going::Ours(folder) => {
+                 eprintln!("[vmm] removing {name}");
+                 for entry in folder.names()? {
++                    step();
++                    stays()?;
++                    if guard.is_some_and(|holds| !holds()) {
++                        // Somebody's data after all. The folder goes off the
++                        // record, so that no later start takes it for given up.
++                        left.inodes.remove(&number);
++                        left.write(instance)?;
++                        return Err(io::Error::other(format!("{name} may hold data that Android wrote. It was not removed")));
++                    }
+                     // Still that folder, right before each thing that goes.
+                     if recorded.is_some_and(|inode| folder.inode().ok() != Some(inode)) {
+                         return Err(io::Error::other(format!("{name} is another folder than it was")));
+                     }
+-                    step();
+                     folder.remove(&entry)?;
+                 }
+                 step();
++                stays()?;
+                 instance.remove_folder(&name, &folder)?;
+             }
+         }
+diff --git a/engine/hvf/vmm/src/instance/tests.rs b/engine/hvf/vmm/src/instance/tests.rs
+index bf7eb8306acdc64a4cdf9ec7888dd4b3fd3b0929..3e4c1d720c55af9032801f3a9f823dc6e6f2513a 100644
+--- a/engine/hvf/vmm/src/instance/tests.rs
++++ b/engine/hvf/vmm/src/instance/tests.rs
+@@ -386,9 +386,11 @@ fn a_lost_or_older_manifest_costs_no_data() {
+         place.set_manifest(history[making].as_ref().unwrap());
+         place.is_refused("state=damaged reason=unknown-disks", "damaged");
+     }
+-    // This one is of another instance's folders, as after a restore of the
+-    // whole instance. The start takes these as they are.
++    // This one is of another instance's folders, as after a restore. Nobody
++    // takes the disks as they are, unless somebody asks for that.
+     place.set_manifest(history[3].as_ref().unwrap());
++    place.is_refused("state=damaged reason=replaced-disks", "replaced");
++    assert!(adopt(&place.instance, &Boot::Orange, &unsigned).ok().unwrap().starts_with("state=confirmed"));
+     assert!(place.state().starts_with("state=confirmed"));
+     assert_eq!(
+         fs::read(place.start().join("userdata.img")).unwrap(),
+diff --git a/engine/hvf/vmm/src/instance/tests/updates.rs b/engine/hvf/vmm/src/instance/tests/updates.rs
+index 439cd275414cb027a3d273c52a6c49a066b48584..bb973ace03e3978154cd017989f47cb578b21429 100644
+--- a/engine/hvf/vmm/src/instance/tests/updates.rs
++++ b/engine/hvf/vmm/src/instance/tests/updates.rs
+@@ -426,6 +426,15 @@ fn newer_is_by_number_and_date() {
+ 
+ /// A copy of an instance, much faster than another first start.
+ fn copied(from: &Place, name: &str) -> Place {
++    let place = duplicate(from, name);
++    // A copy has folders of its own, and is nobody's instance until somebody
++    // says so.
++    adopt(&place.instance, &green(), &check).unwrap();
++    place
++}
++
++/// The files of an instance in new folders, as a copy or a restore makes them.
++fn duplicate(from: &Place, name: &str) -> Place {
+     let place = Place::new(name);
+     let copy = |from: &Path, to: &Path| {
+         fs::DirBuilder::new().mode(0o700).create(to).unwrap();
+@@ -449,12 +458,10 @@ fn a_crash_at_any_moment_leaves_one_release_with_its_own_data() {
+     let back: Step = |place| place.revert().unwrap();
+     let base = Place::installed("cuts");
+     for (name, before, step, changes) in [
+-        // Four more in each than the work itself takes: every copy here has
+-        // new folders, which its first start or update puts on record.
+-        ("update", &[][..], new, 30),
+-        ("first start", &[new], run, 10),
+-        ("confirm", &[new, run], confirm, 31),
+-        ("go back", &[new, run], back, 27),
++        ("update", &[][..], new, 26),
++        ("first start", &[new], run, 6),
++        ("confirm", &[new, run], confirm, 27),
++        ("go back", &[new, run], back, 23),
+     ] {
+         let from = copied(&base, "cuts-from");
+         before.iter().for_each(|step| step(&from));
+@@ -1458,56 +1465,84 @@ fn a_folder_that_the_engine_did_not_make_stays() {
+         let place = if number == 1 { Place::new("made-empty") } else { copied(&installed, "made-empty") };
+         place.release(if number == 1 { &FIRST } else { &SECOND });
+         let empty = folder(&place.instance, number);
+-        let (done, swapped) = meanwhile(if number == 1 { 4 } else { 8 }, move || private(&empty), || work(&place));
++        let (done, swapped) = meanwhile(4, move || private(&empty), || work(&place));
+         assert!(swapped && !done && work(&place), "{name}: the next try makes its own");
+     }
+ }
+ 
+ #[test]
+-fn a_manifest_without_folders_on_record_is_taken_once() {
+-    let place = Place::installed("layout-1");
+-    place.update_to(&SECOND).unwrap();
++fn an_instance_is_taken_as_it_is_only_when_somebody_asks() {
+     // What an engine wrote that knew a folder by its name alone.
+     let old = |text: &str| {
+         let lines: Vec<&str> = text.lines().filter(|line| !["folder ", "inode ", "end "].iter().any(|start| line.starts_with(start))).collect();
+         with_sum(&(lines.join("\n") + "\n").replace("emulatte-instance 2", "emulatte-instance 1"))
+     };
++    let refused = |place: &Place| {
++        let before = place.everything();
++        assert_eq!(place.state(), "state=damaged reason=replaced-disks");
++        assert_eq!(word(prepare(&Request { boot: green(), check: &check, ..place.request() }).map(drop)), "replaced");
++        assert_eq!((word(place.update_to(&SECOND)), word(place.revert()), word(place.revert_unused(2))), ("replaced", "replaced", "not-unused"));
++        assert_eq!(place.everything(), before, "nothing is removed, emptied or written");
++    };
++    let place = Place::installed("layout-1");
+     let new = place.manifest();
++    // The older layout with one release: the first operation that goes ahead
++    // puts its folder on record.
+     place.set_manifest(old(&new));
+-    assert!(place.state().starts_with("state=pending attempts=0 started=no current=2 "), "{}", place.state());
++    assert!(place.state().starts_with("state=confirmed current=1 "), "{}", place.state());
+     assert!(place.manifest().starts_with("emulatte-instance 1\n"), "`state` changes nothing");
+-    // The first start or update puts the folders on record as they are.
+     drop(place.hold());
+     assert_eq!(place.manifest(), new);
+     // A folder of this layout cannot be on record in that one.
+     place.set_manifest(with_sum(&new[..new.find("end ").unwrap()].replace("emulatte-instance 2", "emulatte-instance 1")));
+     assert_eq!(place.state(), "state=damaged reason=manifest");
+     place.set_manifest(&new);
+-    // An instance that was copied or restored as a whole has new folders
+-    // throughout, and its first start takes those too.
+-    let copy = copied(&place, "layout-copy");
+-    assert_eq!(copy.manifest(), new);
+-    assert!(copy.state().starts_with("state=pending "), "{}", copy.state());
+-    drop(copy.hold());
+-    assert_ne!(copy.manifest(), new);
+-    assert_eq!(copy.manifest().lines().filter(|line| line.starts_with("inode ")).count(), 2);
+-    // What such a manifest gives up is not on record any more, and stays.
+-    let place = Place::installed("layout-going");
++    // With an update that waits, nobody can say which folder is whose.
+     place.update_to(&SECOND).unwrap();
++    let waiting = place.manifest();
++    place.set_manifest(old(&waiting));
++    refused(&place);
++    // Somebody asks. The engine checks what it can and then takes the folders.
++    let line = adopt(&place.instance, &green(), &check).unwrap();
++    assert!(line.starts_with("state=pending attempts=0 started=no current=2 "), "{line}");
++    assert_eq!(place.manifest(), waiting);
++    // A copy or a restore has new folders throughout, and waits to be asked
++    // about as well.
++    let copy = duplicate(&place, "layout-copy");
++    assert_eq!(copy.manifest(), waiting);
++    refused(&copy);
++    // Not with another key, with images of another release, or without a disk.
++    let before = copy.everything();
++    assert!(matches!(adopt(&copy.instance, &Boot::Green("b".repeat(64)), &check), Err(Problem::BootState(_))));
++    let vbmeta = folder(&copy.instance, 1).join("vbmeta.img");
++    let good = fs::read(&vbmeta).unwrap();
++    let mut other = good.clone();
++    other[200] ^= 1;
++    fs::write(&vbmeta, other).unwrap();
++    assert_eq!(word(adopt(&copy.instance, &green(), &check)), "hash");
++    fs::write(&vbmeta, good).unwrap();
++    fs::rename(folder(&copy.instance, 1).join("frp.img"), copy.root.join("frp.img")).unwrap();
++    assert_eq!(word(adopt(&copy.instance, &green(), &check)), "damaged");
++    fs::rename(copy.root.join("frp.img"), folder(&copy.instance, 1).join("frp.img")).unwrap();
++    assert_eq!(copy.everything(), before);
++    let engine = place.hold();
++    assert_eq!(word(adopt(&place.instance, &green(), &check)), "busy");
++    drop(engine);
++    assert_eq!(word(adopt(&Place::new("layout-none").instance, &green(), &check)), "none");
++    adopt(&copy.instance, &green(), &check).unwrap();
++    assert_ne!(copy.manifest(), waiting);
++    assert_eq!(copy.manifest().lines().filter(|line| line.starts_with("inode ")).count(), 2);
++    drop(copy.run("written by 2"));
++    // What the manifest had given up is on no record afterwards, and stays.
+     let engine = place.run("written by 2");
+     SYNC_FAILS.set(true);
+     engine.confirm(2, true).unwrap();
+     SYNC_FAILS.set(false);
+     drop(engine);
+-    for restored in [false, true] {
+-        let place = if restored { copied(&place, "layout-restored") } else { copied(&place, "layout-old") };
+-        if !restored {
+-            let text = place.manifest();
+-            place.set_manifest(old(&text));
+-        }
+-        assert_eq!(word(prepare(&Request { boot: green(), check: &check, ..place.request() }).map(drop)), "leftover", "{restored}");
+-        assert_eq!((place.state().as_str(), place.folders(), place.data(1)), ("state=damaged reason=leftover-disks", vec![1, 2], "written by 1".into()), "{restored}");
+-    }
++    let restored = duplicate(&place, "layout-restored");
++    assert_eq!(restored.state(), "state=damaged reason=replaced-disks");
++    assert_eq!(adopt(&restored.instance, &green(), &check).unwrap(), "state=damaged reason=leftover-disks");
++    assert_eq!((restored.folders(), restored.data(1)), (vec![1, 2], "written by 1".into()));
+ }
+ 
+ #[test]
+diff --git a/engine/hvf/vmm/src/main.rs b/engine/hvf/vmm/src/main.rs
+index 7912500cd02265bac0ee799fe5d194ffa7cc84ba..e91946995f8455328d6f07d4b598a59e041fa9b2 100644
+--- a/engine/hvf/vmm/src/main.rs
++++ b/engine/hvf/vmm/src/main.rs
+@@ -13,6 +13,7 @@
+ //!                       [--allow-host-loopback] [--allow-local-network] [--return-free-memory] [--return-free-space] [--support-dir DIR]
+ //!   avo-vmm state --instance DIR
+ //!   avo-vmm update <image dir> | --revert [--if-unstarted N] --instance DIR [--label TEXT]
++//!   avo-vmm adopt --instance DIR
+ //!   avo-vmm --version
+ //!   avo-vmm --features
+ //!
+@@ -26,6 +27,15 @@
+ //! Android has certainly never run from them. The engine must
+ //! not run. This one answers `developer`: an update needs signed images.
+ //!
++//! adopt takes an instance as it is: it puts the instance's folder and the
++//! folder of each release on record, after it has checked the manifest, the
++//! disks and the images. An instance that was copied, restored or put
++//! together by hand is `replaced` and starts nothing until then. An app asks
++//! the person first. An instance that an engine or an update holds answers
++//! `busy`. The release engine verifies the images against --avb-key. The
++//! developer engine has no key: it checks that each release's images have
++//! the vbmeta digest that the manifest names, and cannot say who made them.
++//!
+ //! --version prints a line like the first one of the log, which ends with
+ //! the engine's variant: `avo-vmm 0.1.0 developer` or `avo-vmm 0.1.0 release`.
+ //!
+@@ -183,7 +193,8 @@ const USAGE: &str = "usage: avo-vmm cuttlefish <image dir> --runtime DIR [--inst
+ [--hwc client|host] [--shared-dir DIR] [--refresh-rate HZ] [--cellular TYPE:BARS] [--cameras LIST] [--no-microphone] [--cpu-clusters LIST] \
+ [--output-gain GAIN] [--output-muted] [--hardware NAME] [--exit-on-reboot] [--allow-host-loopback] [--allow-local-network] [--return-free-memory] [--return-free-space] [--support-dir DIR]
+        avo-vmm state --instance DIR
+-       avo-vmm update <image dir> | --revert [--if-unstarted N] --instance DIR --avb-key FILE [--label TEXT] [--avb-min-rollback INDEX]";
++       avo-vmm update <image dir> | --revert [--if-unstarted N] --instance DIR --avb-key FILE [--label TEXT] [--avb-min-rollback INDEX]
++       avo-vmm adopt --instance DIR --avb-key FILE [--avb-min-rollback INDEX]";
+ 
+ /// `--gpu`, `--gfxstream-dir` and `--hwc` together.
+ fn gpu_mode(gpu: Option<&str>, dir: Option<PathBuf>, hwc: Option<&str>) -> Result<GpuMode, String> {
+@@ -369,6 +380,15 @@ fn parse_label(text: String) -> Result<String, String> {
+     Ok(text)
+ }
+ 
++/// `adopt` takes what a going back takes, and neither a label nor a number.
++fn parse_adopt(args: &[String]) -> Result<UpdateOptions, String> {
++    if args.iter().any(|word| word == "--revert" || word == "--label" || word == "--if-unstarted") {
++        return Err(USAGE.into());
++    }
++    let options = parse_update(&[&["--revert".to_string()][..], args].concat())?;
++    Ok(UpdateOptions { adopt: true, ..options })
++}
++
+ fn parse_update(args: &[String]) -> Result<UpdateOptions, String> {
+     let (mut images, mut revert, mut instance, mut label) = (None, false, None, "-".to_string());
+     let mut if_unstarted = None;
+@@ -396,7 +416,7 @@ fn parse_update(args: &[String]) -> Result<UpdateOptions, String> {
+     if if_unstarted.is_some() && !revert {
+         return Err("--if-unstarted needs --revert".into());
+     }
+-    Ok(UpdateOptions { images, instance: instance.ok_or("update needs --instance")?, label, if_unstarted })
++    Ok(UpdateOptions { images, instance: instance.ok_or("update needs --instance")?, label, if_unstarted, adopt: false })
+ }
+ 
+ /// A name `ro.hardware` can hold that is also safe in a bootconfig value and
+@@ -459,6 +479,7 @@ fn main() -> ExitCode {
+             _ => Err(USAGE.into()),
+         },
+         Some("update") => parse_update(&args[1..]).and_then(cuttlefish::update),
++        Some("adopt") => parse_adopt(&args[1..]).and_then(cuttlefish::update),
+         Some("--version") => {
+             println!("{}", version());
+             Ok(())
+@@ -577,6 +598,18 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn adopt_takes_an_instance_and_nothing_to_change_it_by() {
++        let parse = |line: &str| parse_adopt(&line.split_whitespace().map(String::from).collect::<Vec<_>>());
++        let taken = parse("--instance /i --avb-key /k").unwrap();
++        assert!(taken.adopt && taken.images.is_none() && taken.if_unstarted.is_none());
++        assert_eq!(taken.instance, PathBuf::from("/i"));
++        for bad in ["", "--avb-key /k", "/new --instance /i --avb-key /k", "--revert --instance /i --avb-key /k", "--instance /i --avb-key /k --label a",
++                    "--instance /i --avb-key /k --if-unstarted 2"] {
++            assert!(parse(bad).is_err(), "{bad}");
++        }
++    }
++
+     #[test]
+     fn only_going_back_can_ask_for_unused_disks() {
+         let words = |line: &str| line.split_whitespace().map(String::from).collect::<Vec<_>>();

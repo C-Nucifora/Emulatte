@@ -1,0 +1,183 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Sun, 27 Dec 2026 04:59:32 +0000
+Subject: [PATCH] leave a refused start's instance as found
+
+---
+ engine/hvf/vmm/src/cuttlefish.rs | 94 ++++++++++++++++++++++++++++++--
+ engine/hvf/vmm/src/instance.rs   | 15 +++--
+ 2 files changed, 101 insertions(+), 8 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
+index 73b03603f705c2f45b1f81a8aa7e2d31a31a984e..5c63fba67aa24fd7678aab809f8efec5af104954 100644
+--- a/engine/hvf/vmm/src/cuttlefish.rs
++++ b/engine/hvf/vmm/src/cuttlefish.rs
+@@ -735,7 +735,8 @@ fn read_bcb(misc: &fs::File) -> Option<Vec<u8>> {
+ 
+ /// Drops a recovery request left on misc before a boot: no recovery runs
+ /// here, and one an older avo-vmm ignored must not wipe the data at some
+-/// later reboot. Only a request made during a boot counts (`run`).
++/// later reboot. Only a request made during a boot counts (`run`). It comes
++/// after `Instance::begin`, as the first write to a disk of the release.
+ fn clear_recovery_request(misc: &fs::File) -> Result<(), String> {
+     use std::os::unix::fs::FileExt;
+     let Some(bcb) = read_bcb(misc) else { return Ok(()) };
+@@ -758,6 +759,12 @@ static BLUETOOTH: Mutex<Option<Arc<Bluetooth>>> = Mutex::new(None);
+ /// skips the frames' destructors): with the daemon gone, nobody else would
+ /// remove them before the Mac restarts.
+ pub fn exit(code: i32) -> ! {
++    // A start that ends before Android runs leaves the instance as it found
++    // it. `INSTANCE` is never dropped, and neither way out below runs what a
++    // drop would, so the lock file that this start made goes here.
++    if let Some(instance) = INSTANCE.get() {
++        instance.give_back();
++    }
+     if let Some(bluetooth) = BLUETOOTH.lock().unwrap().take() {
+         bluetooth.stop();
+     }
+@@ -852,8 +859,7 @@ pub fn run(options: Options) -> Result<(), String> {
+     // A guest reboot (PSCI SYSTEM_RESET) builds a fresh machine.
+     let misc = instance.disks().disk("misc.img", true).map_err(|e| format!("misc: {e}"))?;
+     loop {
+-        clear_recovery_request(&misc)?;
+-        let stop = boot(&options, instance, renderer.as_ref(), bluetooth.as_ref())?;
++        let stop = boot(&options, instance, &misc, renderer.as_ref(), bluetooth.as_ref())?;
+         if read_bcb(&misc).is_some_and(|bcb| bcb_wipes_data(&bcb)) {
+             if instance.is_pending() {
+                 eprintln!("error: android: wipe: it wants to erase its data after an update. The data from before is untouched");
+@@ -885,7 +891,7 @@ pub fn run(options: Options) -> Result<(), String> {
+     }
+ }
+ 
+-fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, bluetooth: Option<&Arc<Bluetooth>>) -> Result<machine::Stop, String> {
++fn boot(options: &Options, instance: &Instance, misc: &fs::File, renderer: Option<&RenderHost>, bluetooth: Option<&Arc<Bluetooth>>) -> Result<machine::Stop, String> {
+     let runtime = options.runtime.as_path();
+     let disks = instance.disks();
+     let image = |name: &str| disks.read(name).map_err(|e| format!("{name}: {e}"));
+@@ -1101,6 +1107,9 @@ fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, b
+     }
+ 
+     instance.begin(instance::Indexes::new()).map_err(|e| format!("{}: {e}", options.instance.display()))?;
++    // Only now, when nothing refuses this start any more: a start that is
++    // refused has written to no disk of the release.
++    clear_recovery_request(misc)?;
+     let stop = machine.run(&images.kernel, &initrd, &cmdline, options.timeout)?;
+     eprintln!("[vmm] {stop:?}");
+     Ok(stop)
+@@ -1368,6 +1377,83 @@ mod exit_tests {
+     }
+ }
+ 
++#[cfg(test)]
++mod refused_start_tests {
++    use super::*;
++
++    /// Set in a child run of this test binary: the words of its start, one
++    /// on a line.
++    const WORDS: &str = "AVO_VMM_TEST_START";
++
++    /// Makes an instance in `root/instance` that is there and that no start
++    /// gets through. The words that start it, without the instance's and the
++    /// runtime's folders, and the status that such a start ends with.
++    fn instance_that_does_not_start(root: &Path) -> (Vec<String>, i32) {
++        let (images, instance) = (root.join("images"), root.join("instance"));
++        fs::create_dir_all(&images).unwrap();
++        // A vbmeta struct with nothing in it is all that an unsigned first
++        // start reads. A kernel it is not, and that ends the next start.
++        let mut image = vec![0u8; 4096];
++        image[..4].copy_from_slice(b"AVB0");
++        for name in ["boot", "init_boot", "vendor_boot", "super", "vbmeta", "vbmeta_system", "vbmeta_system_dlkm", "vbmeta_vendor_dlkm"] {
++            fs::write(images.join(format!("{name}.img")), &image).unwrap();
++        }
++        let request = instance::Request { instance: &instance, images: &images, data_size: Some(1 << 20), label: "a", boot: boot_state(), check: &|images, _| check_release(images) };
++        drop(instance::prepare(&request).ok().expect("a first start that goes no further than its disks"));
++        (vec![images.display().to_string()], 1)
++    }
++
++    /// What the test below runs as its child (nothing in a normal run): a
++    /// start as `main` does it, to its end.
++    #[test]
++    fn a_child_that_starts() {
++        let Ok(words) = std::env::var(WORDS) else { return };
++        let words: Vec<String> = words.lines().map(String::from).collect();
++        match crate::parse(&words).and_then(run) {
++            Ok(()) => exit(0),
++            Err(e) => {
++                eprintln!("error: {e}");
++                exit(1)
++            }
++        }
++    }
++
++    // The outside reader's first finding on round 7. The engine keeps its
++    // instance in a static, which nothing drops, and leaves through `exit`.
++    // So a start that was refused after `prepare` left the vm.lock that it
++    // had made, and it had dropped a recovery request from misc.img by then.
++    #[test]
++    fn a_start_that_ends_before_android_runs_leaves_the_instance_as_it_was() {
++        let root = std::env::temp_dir().join(format!("avo-refused-{}", std::process::id()));
++        let _ = fs::remove_dir_all(&root);
++        fs::create_dir_all(&root).unwrap();
++        let (mut words, status) = instance_that_does_not_start(&root);
++        let instance = root.join("instance");
++        for (flag, folder) in [("--instance", &instance), ("--runtime", &root.join("run"))] {
++            words.extend([flag.to_string(), folder.display().to_string()]);
++        }
++        // Android left a request for recovery, which a start drops before it boots.
++        let misc = instance.join("disks-1/misc.img");
++        let mut disk = fs::read(&misc).unwrap();
++        disk[..13].copy_from_slice(b"boot-recovery");
++        disk[64..73].copy_from_slice(b"recovery\n");
++        fs::write(&misc, &disk).unwrap();
++        let before = instance::state(&instance).unwrap();
++        assert!(!instance.join("vm.lock").exists(), "the first start went no further, and took its lock file back");
++        let child = std::process::Command::new(std::env::current_exe().unwrap())
++            .args(["--exact", "cuttlefish::refused_start_tests::a_child_that_starts", "--nocapture", "--test-threads=1"])
++            .env(WORDS, words.join("\n"))
++            .output()
++            .unwrap();
++        let said = String::from_utf8_lossy(&child.stderr);
++        assert_eq!(child.status.code(), Some(status), "{said}");
++        assert!(!instance.join("vm.lock").exists(), "the start left the vm.lock that it made: {said}");
++        assert!(fs::read(&misc).unwrap() == disk, "the start wrote to misc.img before it went ahead: {said}");
++        assert_eq!(instance::state(&instance).unwrap(), before);
++        fs::remove_dir_all(&root).unwrap();
++    }
++}
++
+ #[cfg(test)]
+ mod log_tests {
+     use super::*;
+diff --git a/engine/hvf/vmm/src/instance.rs b/engine/hvf/vmm/src/instance.rs
+index d8f3c87bc7f700694e7472d83ac9fb515e56d2aa..3a05249713f9440f8ff14e7a9a037ac1b5018d99 100644
+--- a/engine/hvf/vmm/src/instance.rs
++++ b/engine/hvf/vmm/src/instance.rs
+@@ -1722,10 +1722,7 @@ pub struct Instance {
+ /// held.
+ impl Drop for Instance {
+     fn drop(&mut self) {
+-        let ahead = self.held.get_mut().map_or(true, |held| held.ahead);
+-        if !ahead && self.lock.made {
+-            let _ = self.folder.remove("vm.lock");
+-        }
++        self.give_back();
+     }
+ }
+ 
+@@ -1835,6 +1832,16 @@ impl Instance {
+         Ok(())
+     }
+ 
++    /// What `drop` does, for a process that ends without it: an engine keeps
++    /// its instance where nothing drops it, and leaves through `exit`. If
++    /// somebody is at work on the instance at this moment, nothing goes.
++    pub fn give_back(&self) {
++        let ahead = self.held.try_lock().map_or(true, |held| held.ahead);
++        if !ahead && self.lock.made {
++            let _ = self.folder.remove("vm.lock");
++        }
++    }
++
+     /// Comes right before Android runs, from images with these indexes.
+     pub fn begin(&self, running: Indexes) -> io::Result<()> {
+         self.ahead()?;

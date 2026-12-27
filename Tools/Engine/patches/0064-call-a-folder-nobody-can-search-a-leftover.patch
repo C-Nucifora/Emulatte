@@ -1,0 +1,116 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Sun, 27 Dec 2026 04:48:10 +0000
+Subject: [PATCH] call a folder nobody can search a leftover
+
+---
+ engine/hvf/vmm/src/instance.rs                | 25 +++++++++--
+ .../vmm/src/instance/tests/updates/stale.rs   | 44 +++++++++++++++++++
+ 2 files changed, 66 insertions(+), 3 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/instance.rs b/engine/hvf/vmm/src/instance.rs
+index 808328e9fd5778d0b0634927b0452999c28c396d..53e1769c28057723c18f4355be9528f129a1ca33 100644
+--- a/engine/hvf/vmm/src/instance.rs
++++ b/engine/hvf/vmm/src/instance.rs
+@@ -1128,12 +1128,17 @@ fn judge_as(instance: &Folder, text: Option<&[u8]>, taking: bool) -> io::Result<
+         // What the engine may remove has to be a folder, or it is not ours.
+         let known = manifest.ready.iter().flat_map(Ready::releases).any(|release| release.number == number) || removable && instance.found(disks(number))?.is_none_or(|folder| folder.is_folder());
+         // An older manifest calls disks unfinished that Android has run from.
+-        // A folder that nobody can open is said to be left over, below.
++        // A folder that nobody can open, or that opens and lets nobody look
++        // for a name in it (mode 0400), is said to be left over, below.
+         let made = match release(instance, number) {
+             Err(e) if e.kind() == io::ErrorKind::PermissionDenied => None,
+             made => made?,
+         };
+-        let ran = manifest.making.contains(&number) && made.is_some_and(|folder| !matches!(folder.found(STARTED), Ok(None)));
++        let ran = manifest.making.contains(&number)
++            && made.is_some_and(|folder| match folder.found(STARTED) {
++                Ok(found) => found.is_some(),
++                Err(e) => e.kind() != io::ErrorKind::PermissionDenied,
++            });
+         if !known || ran {
+             return Ok(Look::Damaged("unknown-disks"));
+         }
+@@ -1267,7 +1272,16 @@ fn leftover(instance: &Folder, manifest: &Manifest) -> io::Result<Option<String>
+                 // An engine that makes the folder at this moment puts its
+                 // ticket there between the two looks, so the first is not
+                 // the last word: `state` waits for no lock.
+-                Permit::Denied(folder) => !folder.names()?.is_empty() && matches!(permit(instance, manifest, number, &name)?, Permit::Denied(_) | Permit::Other),
++                Permit::Denied(folder) => {
++                    // One that opens and cannot be listed shows nothing that
++                    // lets it go either, like one that does not open.
++                    let empty = match folder.names() {
++                        Ok(names) => names.is_empty(),
++                        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => false,
++                        Err(e) => return Err(e),
++                    };
++                    !empty && matches!(permit(instance, manifest, number, &name)?, Permit::Denied(_) | Permit::Other)
++                }
+                 Permit::Gone | Permit::Granted(_) => false,
+             };
+             if left {
+@@ -1992,6 +2006,11 @@ fn take_as_found(instance: &Folder, boot: &Boot, check: Check) -> Result<(), Pro
+     for (number, _, _) in manifest.going() {
+         for name in names_of(&manifest, number) {
+             if let Ok(Some(folder)) = instance.sub(&name) {
++                // A folder that lets nobody look for its ticket is left as
++                // one that does not open is: a leftover, on no record.
++                if folder.found(TICKET).is_err_and(|e| e.kind() == io::ErrorKind::PermissionDenied) {
++                    continue;
++                }
+                 spend(&folder)?;
+             }
+         }
+diff --git a/engine/hvf/vmm/src/instance/tests/updates/stale.rs b/engine/hvf/vmm/src/instance/tests/updates/stale.rs
+index 8c0c92dc4250ea925faf3a2679a4e6d645229c0b..f02fbbc4b54cfe7f24fca11bee1877bb0447506c 100644
+--- a/engine/hvf/vmm/src/instance/tests/updates/stale.rs
++++ b/engine/hvf/vmm/src/instance/tests/updates/stale.rs
+@@ -506,3 +506,47 @@ fn a_folder_that_was_away_when_a_manifest_was_written_is_on_no_record() {
+     fs::rename(&away, &made).unwrap();
+     assert_eq!(place.state(), "state=damaged reason=unknown-disks");
+ }
++
++// The outside reader's second finding on round 7: a folder with mode 0400
++// opens, and no name in it can be looked for. `state` and a start then had no
++// answer where the folder went away, and said `unknown-disks` where it was
++// being made, which `adopt` could not get past either.
++#[test]
++fn a_folder_that_cannot_be_searched_is_a_leftover() {
++    let named = |name: &str| format!("state=damaged reason=leftover-disks leftover={name}");
++    // One that a confirm gave up and that is still there, with its ticket.
++    let place = Place::installed("unsearchable-going");
++    place.update_to(&SECOND).unwrap();
++    let running = place.begin();
++    SYNC_FAILS.set(true);
++    running.confirm(2, true).unwrap();
++    SYNC_FAILS.set(false);
++    drop(running);
++    let old = folder(&place.instance, 1);
++    assert!(place.manifest().contains("dropping 1") && place.state().starts_with("state=confirmed "), "{}", place.state());
++    for mode in [0o400, 0] {
++        fs::set_permissions(&old, fs::Permissions::from_mode(mode)).unwrap();
++        assert_eq!(place.state(), named("disks-1"), "mode {mode:o}");
++        assert_eq!(word(prepare(&request(&place)).map(drop)), "leftover", "mode {mode:o}");
++    }
++    // Once somebody can look again, it has its ticket and goes.
++    fs::set_permissions(&old, fs::Permissions::from_mode(0o700)).unwrap();
++    drop(place.hold());
++    assert_eq!(place.folders(), [2]);
++
++    // One that an update was making when it was cut off.
++    let place = Place::installed("unsearchable-made");
++    assert!(crash(13, || place.update_to(&SECOND)).is_none());
++    let new = folder(&place.instance, 2);
++    assert!(place.manifest().contains("making 2") && new.join("boot.img").exists());
++    for mode in [0o400, 0] {
++        fs::set_permissions(&new, fs::Permissions::from_mode(mode)).unwrap();
++        assert_eq!(place.state(), named("disks-2"), "mode {mode:o}");
++        assert_eq!(word(prepare(&request(&place)).map(drop)), "leftover", "mode {mode:o}");
++        // `adopt` takes the instance, and leaves that folder where it is.
++        adopt(&place.instance, &green(), &check).unwrap();
++        assert_eq!(place.state(), named("disks-2"), "mode {mode:o}, after adopt");
++    }
++    fs::set_permissions(&new, fs::Permissions::from_mode(0o700)).unwrap();
++    assert!(new.join("boot.img").exists(), "nothing took it");
++}

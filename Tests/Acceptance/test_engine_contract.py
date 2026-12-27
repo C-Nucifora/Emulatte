@@ -34,16 +34,16 @@ class SchemaTests(unittest.TestCase):
         fields = {
             "features": {"variants", "sim", "smoke", "releaseRequired", "diskCounters",
                          "measuredDiskCounters", "outsideDiskCounters"},
-            "commands": {"args", "sim", "reply", "errors", "errorPrefix", "errorExamples"},
+            "commands": {"args", "sim", "reply", "errors", "errorPrefix", "errorExamples", "lockedErrors"},
             "events": {"args", "sim"},
             "verbs": {"args", "options", "engineOnly", "feature"},
-            "flags": {"arg", "feature"},
-            "exits": {"constant", "subject", "words", "partition", "feature", "updateWords", "guardedWords"},
-            "state": {"type", "values", "updateValues"},
+            "flags": {"arg", "feature", "required"},
+            "exits": {"constant", "subject", "words", "partition", "feature", "updateWords", "guardedWords", "lockedWords"},
+            "state": {"type", "values", "updateValues", "lockedValues", "forms", "optional"},
         }
         metadata = {"version", "variants", "samples", "engineStages", "activeEngine", "connections"}
         self.assertEqual(set(CONTRACT), fields.keys() | metadata)
-        self.assertEqual(ENGINES, ["main", "instances", "updates", "extended", "guarded", "measured", "audio", "outside", "admission"])
+        self.assertEqual(ENGINES, ["main", "instances", "updates", "extended", "guarded", "measured", "audio", "outside", "locked", "admission"])
         self.assertEqual(CONTRACT["version"], 2)
         self.assertIn(CONTRACT["activeEngine"], ENGINES)
         self.assertEqual(set(CONTRACT["variants"]), {"avo-vmm", "avo-vmm-dev"})
@@ -53,7 +53,7 @@ class SchemaTests(unittest.TestCase):
                     self.assertLessEqual(item.keys(), allowed | {"status", "app"})
                     self.assertIn(item["status"], ENGINES)
                     self.assertIn(item.get("app"), (None, "main", "held", "network", "space", "guarded"))
-                    self.assertIn(item.get("smoke"), (None, "main", "held", "network", "space", "guarded", "optional"))
+                    self.assertIn(item.get("smoke"), (None, "main", "held", "network", "space", "guarded", "locked", "optional"))
                     if "sim" in item:
                         self.assertIs(item["sim"], True)
                     if group == "features":
@@ -70,7 +70,7 @@ class SchemaTests(unittest.TestCase):
                         self.assertNotEqual("values" in item, "type" in item)
                         if "type" in item:
                             self.assertIn(item["type"], ("positive", "unsigned", "date", "sha256",
-                                                         "label-or-dash", "version"))
+                                                         "label-or-dash", "version", "folder"))
                     if group == "exits":
                         self.assertTrue(name.isdigit())
                         if "words" in item:
@@ -393,9 +393,10 @@ class SwiftSourceTests(unittest.TestCase):
         keys = set(re.findall(r'(?:fields\[|(?:number|date|digest|flag)\()"([\w-]+)"', parser))
         for args in re.findall(r'try disks\((.*?)\)', parser):
             keys.update(quoted(args))
-        # The app also reads the optional lock report ahead of the engine release.
+        # The app also reads the optional lock report ahead of the engine release. What else
+        # comes with `locked` it reads once it shows it. Until then it ignores the key.
         expected = {key for key, item in CONTRACT["state"].items()
-                    if self.guarded or item["status"] != "guarded"}
+                    if (self.guarded or item["status"] != "guarded") and (item["status"] != "locked" or key in keys)}
         self.assertEqual(keys, expected | {"held"})
         self.assertIn('held = try flag("held")', parser)
         if self.guarded:
@@ -520,6 +521,8 @@ class SimulatorTests(unittest.TestCase):
                 self.assertIn(f"{counter}=0", source)
         if "allowLocalNetwork=" in source:
             stages.add("network")
+        if "held=yes" in (script.parent / "instances.py").read_text():
+            stages.add("locked")
         if ENGINES.index(CONTRACT["activeEngine"]) >= ENGINES.index("guarded") or "args.if_unstarted" in source:
             stages.add("guarded")
             self.assertIn('parser.add_argument("--if-unstarted", type=disk_number)', source)

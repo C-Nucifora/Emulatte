@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Sun, 27 Dec 2026 04:59:52 +0000
+Subject: [PATCH] read adopt's flags apart from their values
+
+---
+ engine/hvf/vmm/src/main.rs | 18 ++++++++++++++++--
+ 1 file changed, 16 insertions(+), 2 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/main.rs b/engine/hvf/vmm/src/main.rs
+index e91946995f8455328d6f07d4b598a59e041fa9b2..91a98ac6ccb5cd06a03ffb9e6a699db337eb2eb7 100644
+--- a/engine/hvf/vmm/src/main.rs
++++ b/engine/hvf/vmm/src/main.rs
+@@ -382,8 +382,16 @@ fn parse_label(text: String) -> Result<String, String> {
+ 
+ /// `adopt` takes what a going back takes, and neither a label nor a number.
+ fn parse_adopt(args: &[String]) -> Result<UpdateOptions, String> {
+-    if args.iter().any(|word| word == "--revert" || word == "--label" || word == "--if-unstarted") {
+-        return Err(USAGE.into());
++    // Only where a flag stands. A value is any word, and a folder may have
++    // a flag's name.
++    let mut words = args.iter();
++    while let Some(word) = words.next() {
++        match word.as_str() {
++            "--revert" | "--label" | "--if-unstarted" => return Err(USAGE.into()),
++            // Every other flag that `update` knows takes one value.
++            flag if flag.starts_with("--") => _ = words.next(),
++            _ => {}
++        }
+     }
+     let options = parse_update(&[&["--revert".to_string()][..], args].concat())?;
+     Ok(UpdateOptions { adopt: true, ..options })
+@@ -608,6 +616,12 @@ mod tests {
+                     "--instance /i --avb-key /k --if-unstarted 2"] {
+             assert!(parse(bad).is_err(), "{bad}");
+         }
++        // The outside reader on round 7: a folder with a flag's name was
++        // refused, because the values were searched for those flags too.
++        for name in ["--revert", "--label", "--if-unstarted"] {
++            let taken = parse(&format!("--instance {name} --avb-key /k")).unwrap();
++            assert!(taken.adopt && taken.instance == PathBuf::from(name), "{name}");
++        }
+     }
+ 
+     #[test]

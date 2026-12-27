@@ -1,0 +1,208 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Sat, 26 Dec 2026 10:41:52 +1000
+Subject: [PATCH] hold an instance by its folder
+
+---
+ engine/hvf/vmm/src/instance.rs               | 51 +++++++++++++---
+ engine/hvf/vmm/src/instance/tests/updates.rs | 64 ++++++++++++++++++++
+ 2 files changed, 108 insertions(+), 7 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/instance.rs b/engine/hvf/vmm/src/instance.rs
+index 9988377cea0e624f8e54270941a2006ec7886fbd..e6f1b74f4508d26572362c19bca146dcf863351c 100644
+--- a/engine/hvf/vmm/src/instance.rs
++++ b/engine/hvf/vmm/src/instance.rs
+@@ -5,7 +5,8 @@
+ //! disks-1/            one release: its eight images and the four data disks
+ //!   started           there once Android has run from this folder
+ //! disks-2/            the next release, while an update waits
+-//! vm.lock             held by the engine that uses the instance
++//! vm.lock             locked by the engine that uses the instance, as the
++//!                     folder itself is
+ //! ```
+ //!
+ //! A first start is one rename of the manifest. Before that the instance does
+@@ -585,7 +586,23 @@ pub fn state(instance: &Path) -> io::Result<String> {
+     Ok(line)
+ }
+ 
+-fn lock(instance: &Path) -> Result<File, Problem> {
++/// The instance is its holder's, through two locks. vm.lock is the one that
++/// engines before this took. A restore of the folder puts a new vm.lock in
++/// its place, which a second engine could then lock, so the folder itself is
++/// locked as well. That lock also goes with the folder when it moves.
++struct Lock {
++    _file: File,
++    _folder: File,
++}
++
++fn lock(instance: &Path) -> Result<Lock, Problem> {
++    let busy = || Problem::Refused("busy", "another engine uses it".into());
++    let folder = File::options().read(true).custom_flags(libc::O_NOFOLLOW | O_CLOFORK).open(instance)?;
++    match folder.try_lock() {
++        Ok(()) => {}
++        Err(fs::TryLockError::WouldBlock) => return Err(busy()),
++        Err(fs::TryLockError::Error(e)) => return Err(e.into()),
++    }
+     let file = File::options().write(true).create(true).truncate(false).mode(0o600)
+         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | O_CLOFORK).open(instance.join("vm.lock"))?;
+     let found = file.metadata()?;
+@@ -593,8 +610,8 @@ fn lock(instance: &Path) -> Result<File, Problem> {
+         return Err(io::Error::other("invalid instance lock").into());
+     }
+     match file.try_lock() {
+-        Ok(()) => Ok(file),
+-        Err(fs::TryLockError::WouldBlock) => Err(Problem::Refused("busy", "another engine uses it".into())),
++        Ok(()) => Ok(Lock { _file: file, _folder: folder }),
++        Err(fs::TryLockError::WouldBlock) => Err(busy()),
+         Err(fs::TryLockError::Error(e)) => Err(e.into()),
+     }
+ }
+@@ -603,6 +620,9 @@ fn lock(instance: &Path) -> Result<File, Problem> {
+ pub fn prepare(request: &Request) -> Result<Instance, Problem> {
+     let instance = request.instance;
+     private_directory(instance)?;
++    // Before the lock, which makes vm.lock: an instance that is refused
++    // stays exactly as it is. Under the lock once more, for good.
++    checked(instance)?;
+     let lock = lock(instance)?;
+     let manifest = checked(instance)?;
+     same_boot_state(&manifest, &request.boot)?;
+@@ -624,7 +644,7 @@ pub fn prepare(request: &Request) -> Result<Instance, Problem> {
+ pub struct Instance {
+     folder: PathBuf,
+     held: Mutex<Held>,
+-    _lock: File,
++    _lock: Lock,
+ }
+ 
+ struct Held {
+@@ -683,8 +703,21 @@ impl Instance {
+         self.held.lock().unwrap().ready().waiting.is_some()
+     }
+ 
++    /// Whether the path still leads to the folder that this process locked.
++    /// Both locks go along when an app moves the folder under a running
++    /// engine. The path does not: it may lead nowhere then, or to another
++    /// instance. Nothing is written or removed there.
++    fn in_place(&self) -> io::Result<()> {
++        let (held, there) = (self._lock._folder.metadata()?, fs::symlink_metadata(&self.folder)?);
++        if (held.dev(), held.ino()) != (there.dev(), there.ino()) {
++            return Err(io::Error::other("the instance folder was moved or replaced while the engine ran"));
++        }
++        Ok(())
++    }
++
+     /// Comes right before Android runs, from images with these indexes.
+     pub fn begin(&self, running: Indexes) -> io::Result<()> {
++        self.in_place()?;
+         // From here on the folder holds somebody's data.
+         mark_started(&self.disks())?;
+         let mut held = self.held.lock().unwrap();
+@@ -698,7 +731,7 @@ impl Instance {
+     pub fn asked_to_stop(&self) {
+         let mut held = self.held.lock().unwrap();
+         held.asked = true;
+-        if let Err(e) = held.count(&self.folder, false) {
++        if let Err(e) = self.in_place().and_then(|()| held.count(&self.folder, false)) {
+             eprintln!("[vmm] this start counts as a failed one: {e}");
+         }
+     }
+@@ -718,6 +751,7 @@ impl Instance {
+         if !held.begun {
+             return Err("Android has not started from these disks yet".into());
+         }
++        self.in_place().map_err(|e| format!("not saved: {e}"))?;
+         let running = held.running.clone();
+         let saved = held.change(&self.folder, |manifest| {
+             let ready = manifest.ready.as_mut().expect("looked above");
+@@ -739,13 +773,16 @@ impl Instance {
+ }
+ 
+ /// An instance that is there, for a change to it that no engine makes.
+-fn open(instance: &Path, boot: &Boot) -> Result<(File, Manifest, Ready), Problem> {
++fn open(instance: &Path, boot: &Boot) -> Result<(Lock, Manifest, Ready), Problem> {
+     if *boot == Boot::Orange {
+         return Err(Problem::Update("developer", "this engine starts any image, so it cannot tell a good update".into()));
+     }
+     let none = || Problem::Refused("none", "there is no instance in this folder".into());
+     metadata(instance)?.ok_or_else(none)?;
+     check_private(instance)?;
++    if checked(instance)?.ready.is_none() {
++        return Err(none());
++    }
+     let lock = lock(instance)?;
+     let manifest = checked(instance)?;
+     same_boot_state(&manifest, boot)?;
+diff --git a/engine/hvf/vmm/src/instance/tests/updates.rs b/engine/hvf/vmm/src/instance/tests/updates.rs
+index 3ff90ce4f58c9632d02083bb86a5eeacda880efb..a8652f545b7f1e098766506627fbad0c128cf0c9 100644
+--- a/engine/hvf/vmm/src/instance/tests/updates.rs
++++ b/engine/hvf/vmm/src/instance/tests/updates.rs
+@@ -637,3 +637,67 @@ fn a_confirm_that_reached_the_disk_is_saved() {
+     assert!(done.unwrap_err().starts_with("not saved: "));
+     assert!(instance.is_pending() && place.state().starts_with("state=pending "));
+ }
++
++#[test]
++fn a_replaced_lock_file_lets_no_second_engine_in() {
++    let place = Place::installed("relock");
++    let first = place.hold();
++    // A restore of the folder puts another vm.lock in its place.
++    fs::remove_file(place.instance.join("vm.lock")).unwrap();
++    assert_eq!(word(prepare(&Request { boot: green(), check: &check, ..place.request() }).map(drop)), "busy");
++    assert_eq!(word(place.update_to(&SECOND)), "busy");
++    drop(first);
++    drop(place.hold());
++}
++
++#[test]
++fn a_refused_start_or_update_leaves_no_lock_file() {
++    let place = Place::new("no-lock");
++    let private = |path: &Path| fs::DirBuilder::new().mode(0o700).create(path).unwrap();
++    let refused = |state: &str, word: &str| {
++        place.is_refused(state, word);
++        assert!(place.update_to(&SECOND).is_err() && place.revert().is_err() && place.revert_unused(1).is_err(), "{state}");
++        assert!(!place.instance.join("vm.lock").exists(), "{state}");
++    };
++    private(&place.instance);
++    private(&place.instance.join("disks-1"));
++    refused("state=damaged reason=no-manifest", "damaged");
++    fs::remove_dir(place.instance.join("disks-1")).unwrap();
++    fs::write(place.instance.join("userdata.img"), b"from before").unwrap();
++    refused("state=old-layout", "old-layout");
++    fs::remove_file(place.instance.join("userdata.img")).unwrap();
++    place.set_manifest("emulatte-instance 2\n");
++    refused("state=new-layout", "new-layout");
++    // Nor does an update of a folder that holds no instance.
++    fs::remove_file(place.instance.join(MANIFEST)).unwrap();
++    assert_eq!(word(place.update_to(&SECOND)), "none");
++    assert!(!place.instance.join("vm.lock").exists());
++}
++
++#[test]
++fn an_engine_writes_only_into_the_folder_it_holds() {
++    let place = Place::installed("moved");
++    place.update_to(&SECOND).unwrap();
++    let engine = place.begin();
++    // The app moves the folder aside while the engine lives, and puts another
++    // instance there. Its own locks allow that.
++    let other = Place::installed("moved-other");
++    fs::rename(&place.instance, place.root.join("aside")).unwrap();
++    fs::rename(&other.instance, &place.instance).unwrap();
++    let before = place.everything();
++    assert!(place.state().starts_with("state=confirmed current=1 label=first "), "{}", place.state());
++    // The parent is gone: the engine would take its start out of `attempts`.
++    engine.asked_to_stop();
++    assert_eq!(place.everything(), before, "the instance that is there now is not this engine's");
++    assert!(engine.confirm(2).unwrap_err().starts_with("not saved: "));
++    assert!(engine.begin(Indexes::new()).is_err());
++    assert_eq!(place.everything(), before);
++    // Where it went, it is as the engine left it, and still that engine's.
++    fs::rename(&place.instance, &other.instance).unwrap();
++    fs::rename(place.root.join("aside"), &place.instance).unwrap();
++    assert!(place.state().starts_with("state=pending attempts=1 started=yes current=2 "), "{}", place.state());
++    engine.asked_to_stop();
++    assert_eq!(place.says("attempts"), "0");
++    engine.confirm(2).unwrap();
++    assert_eq!(place.folders(), [2]);
++}

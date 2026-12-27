@@ -1,0 +1,122 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Sun, 27 Dec 2026 04:55:08 +0000
+Subject: [PATCH] fail when a ticket's folder cannot sync
+
+---
+ engine/hvf/vmm/src/instance.rs               | 11 ++++--
+ engine/hvf/vmm/src/instance/tests.rs         |  5 ++-
+ engine/hvf/vmm/src/instance/tests/updates.rs | 39 +++++++++++++++++++-
+ 3 files changed, 48 insertions(+), 7 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/instance.rs b/engine/hvf/vmm/src/instance.rs
+index 01824bb27db1084d3c9651cd5cabe29c580ea106..16ed18f3a403a6108e0db8ccf57718a356efb9ce 100644
+--- a/engine/hvf/vmm/src/instance.rs
++++ b/engine/hvf/vmm/src/instance.rs
+@@ -663,7 +663,7 @@ impl Folder {
+ 
+     fn sync(&self) -> io::Result<()> {
+         #[cfg(test)]
+-        if tests::SYNC_FAILS.get() {
++        if if self.1 { tests::RELEASE_SYNC_FAILS.get() } else { tests::SYNC_FAILS.get() } {
+             return Err(io::Error::other("the folder cannot be synced"));
+         }
+         self.0.sync_all()
+@@ -1174,7 +1174,11 @@ fn new_ticket() -> io::Result<String> {
+ /// names its own instance's folder, and the gate holds it to that. The ticket
+ /// is written and synced beside the folder, and comes into it by one
+ /// rename: a folder has a whole ticket or none, whenever the power goes and
+-/// whoever looks meanwhile. The gate syncs the folder before it trusts it.
++/// whoever looks meanwhile. The folder is synced before this returns, and
++/// the caller writes a manifest that names the ticket only afterwards: a
++/// manifest on the disk that gives a folder up, and no ticket there, would
++/// leave that folder in the way of every start. The gate syncs the folder
++/// once more before it trusts it.
+ fn issue(folder: &Folder, instance: &Folder, ticket: &str) -> io::Result<()> {
+     let partial = unfinished(instance, TICKET)?;
+     step();
+@@ -1183,8 +1187,7 @@ fn issue(folder: &Folder, instance: &Folder, ticket: &str) -> io::Result<()> {
+     file.sync_all()?;
+     step();
+     instance.hand(&partial, folder)?;
+-    let _ = folder.sync();
+-    Ok(())
++    folder.sync()
+ }
+ 
+ /// Makes a folder's ticket worth nothing, for good, before anything uses the
+diff --git a/engine/hvf/vmm/src/instance/tests.rs b/engine/hvf/vmm/src/instance/tests.rs
+index 2d9e3b4ec7f50c4936d6b432cd263e241461a549..fcadd762e3c7574abdf329d337c130b0fe51e37c 100644
+--- a/engine/hvf/vmm/src/instance/tests.rs
++++ b/engine/hvf/vmm/src/instance/tests.rs
+@@ -20,8 +20,11 @@ thread_local! {
+     pub static NAMED: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+     /// What `free` finds, if a test says so.
+     pub static FREE: Cell<Option<u64>> = const { Cell::new(None) };
+-    /// Whether a folder's sync fails, as on a disk that gives up.
++    /// Whether the sync fails of a folder that is no release's, as the
++    /// instance's own is: what a manifest's rename waits for.
+     pub static SYNC_FAILS: Cell<bool> = const { Cell::new(false) };
++    /// The same for a release's folder: what a ticket's rename waits for.
++    pub static RELEASE_SYNC_FAILS: Cell<bool> = const { Cell::new(false) };
+     /// Changes this thread may still make before it crashes.
+     static LEFT: Cell<Option<u32>> = const { Cell::new(None) };
+     /// What somebody else does right before a change of this thread, and
+diff --git a/engine/hvf/vmm/src/instance/tests/updates.rs b/engine/hvf/vmm/src/instance/tests/updates.rs
+index bda75eb03c29b800af1ea9866b09fe19176bd6c3..961b2c15755efac75b0e037d1f325ef77e8f5551 100644
+--- a/engine/hvf/vmm/src/instance/tests/updates.rs
++++ b/engine/hvf/vmm/src/instance/tests/updates.rs
+@@ -1095,9 +1095,9 @@ fn a_confirm_waits_until_android_runs() {
+     assert!(place.state().starts_with("state=pending attempts=0 started=no "), "{}", place.state());
+     // A start whose mark did not get to the disk has not begun, and stays
+     // that way when whatever was in its way is gone: Android never ran.
+-    SYNC_FAILS.set(true);
++    RELEASE_SYNC_FAILS.set(true);
+     let begun = instance.begin(indexes.clone());
+-    SYNC_FAILS.set(false);
++    RELEASE_SYNC_FAILS.set(false);
+     assert!(begun.is_err());
+     assert_eq!(instance.confirm(2, true).unwrap_err(), refused);
+     // Nor has one that could not be counted. The reviewer's third finding.
+@@ -1161,6 +1161,41 @@ fn nothing_goes_before_a_sync_has_worked() {
+     assert!(instance.is_pending() && place.state().starts_with("state=pending "));
+ }
+ 
++// The outside reader's third finding on round 7: the sync of a folder that
++// had just got its ticket could fail unseen. The manifest then named a
++// ticket that a power cut could take away, and a folder without its ticket
++// stands in the way of every start until a person has looked at it.
++#[test]
++fn a_ticket_that_may_not_be_on_the_disk_gives_no_folder_up() {
++    let place = Place::installed("ticket-unsure");
++    place.update_to(&SECOND).unwrap();
++    let running = place.run("written by 2");
++    let before = place.manifest();
++    RELEASE_SYNC_FAILS.set(true);
++    let done = running.confirm(2, true);
++    RELEASE_SYNC_FAILS.set(false);
++    assert!(done.is_err() && running.is_pending(), "{done:?}");
++    assert_eq!((place.manifest(), place.folders()), (before, vec![1, 2]), "no manifest names that ticket");
++    // The disk works again, and the same confirm goes through.
++    running.confirm(2, true).unwrap();
++    drop(running);
++    drop(place.hold());
++    assert_eq!((place.says("state"), place.folders()), ("confirmed".into(), vec![2]));
++    // Going back is the same the other way around.
++    let place = Place::installed("ticket-unsure-back");
++    place.update_to(&SECOND).unwrap();
++    drop(place.run("written by 2"));
++    let before = place.manifest();
++    RELEASE_SYNC_FAILS.set(true);
++    let back = place.revert();
++    RELEASE_SYNC_FAILS.set(false);
++    assert!(back.is_err());
++    assert_eq!((place.manifest(), place.folders()), (before, vec![1, 2]));
++    place.revert().unwrap();
++    drop(place.hold());
++    assert!(place.state().starts_with("state=confirmed current=1 ") && place.folders() == [1], "{}", place.state());
++}
++
+ /// Ends the test if `work` waits for something, as an open of a FIFO does.
+ fn promptly<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+     let (done, wait) = std::sync::mpsc::channel();

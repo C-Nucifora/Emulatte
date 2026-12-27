@@ -1,0 +1,89 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Sun, 27 Dec 2026 04:51:36 +0000
+Subject: [PATCH] name the leftover with the lowest number
+
+---
+ engine/hvf/vmm/src/instance.rs                |  6 +++-
+ engine/hvf/vmm/src/instance/tests.rs          |  5 +--
+ .../vmm/src/instance/tests/updates/stale.rs   | 36 +++++++++++++++++++
+ 3 files changed, 44 insertions(+), 3 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/instance.rs b/engine/hvf/vmm/src/instance.rs
+index 53e1769c28057723c18f4355be9528f129a1ca33..01824bb27db1084d3c9651cd5cabe29c580ea106 100644
+--- a/engine/hvf/vmm/src/instance.rs
++++ b/engine/hvf/vmm/src/instance.rs
+@@ -1264,7 +1264,11 @@ fn names_of(manifest: &Manifest, number: u32) -> Vec<String> {
+ /// in the way, this is the first, by the order of the manifest's numbers and
+ /// with `disks-<n>` before the name that a folder has while it is made.
+ fn leftover(instance: &Folder, manifest: &Manifest) -> io::Result<Option<String>> {
+-    for (number, _, _) in manifest.going() {
++    // By number, whichever way a folder goes: `going` lists the ones that
++    // were being made before the one that a confirm or a going back gave up.
++    let mut numbers: Vec<u32> = manifest.going().map(|(number, _, _)| number).collect();
++    numbers.sort_unstable();
++    for number in numbers {
+         for name in names_of(manifest, number) {
+             let left = match permit(instance, manifest, number, &name)? {
+                 Permit::Other => true,
+diff --git a/engine/hvf/vmm/src/instance/tests.rs b/engine/hvf/vmm/src/instance/tests.rs
+index 2fc9a807f93eee45a7adcdf4e4529fa937645060..2d9e3b4ec7f50c4936d6b432cd263e241461a549 100644
+--- a/engine/hvf/vmm/src/instance/tests.rs
++++ b/engine/hvf/vmm/src/instance/tests.rs
+@@ -467,9 +467,10 @@ fn a_folder_goes_only_if_the_manifest_gives_it_up() {
+     place.set_manifest(Manifest { dropping: None, inodes: [2, 3].map(|number| (number, manifest.inodes[&number])).into(), ..manifest.clone() }.text());
+     place.is_refused("state=damaged reason=unknown-disks", "damaged");
+     // Nor do folders go without the evidence on both sides. They stay, and
+-    // nothing starts until somebody has looked at them. Without a ticket:
++    // nothing starts until somebody has looked at them. Without a ticket,
++    // both are in the way, and the one with the lower number is named:
+     place.set_manifest(manifest.text());
+-    place.is_refused("state=damaged reason=leftover-disks leftover=disks-2", "leftover");
++    place.is_refused("state=damaged reason=leftover-disks leftover=disks-1", "leftover");
+     let manifest = with_tickets(&place.instance, manifest);
+     // With one, and not on record as the folder that it is.
+     place.set_manifest(Manifest { inodes: [2, 3].map(|number| (number, manifest.inodes[&number])).into(), ..manifest.clone() }.text());
+diff --git a/engine/hvf/vmm/src/instance/tests/updates/stale.rs b/engine/hvf/vmm/src/instance/tests/updates/stale.rs
+index f02fbbc4b54cfe7f24fca11bee1877bb0447506c..57a14e2ca7c405beaa11d240a8445243e3942926 100644
+--- a/engine/hvf/vmm/src/instance/tests/updates/stale.rs
++++ b/engine/hvf/vmm/src/instance/tests/updates/stale.rs
+@@ -550,3 +550,39 @@ fn a_folder_that_cannot_be_searched_is_a_leftover() {
+     fs::set_permissions(&new, fs::Permissions::from_mode(0o700)).unwrap();
+     assert!(new.join("boot.img").exists(), "nothing took it");
+ }
++
++// The outside reader's sixth finding on round 7: of two folders in the way,
++// `state` named the one that was being made, whatever their numbers. The
++// guide says the lowest number, as the manifest's own lines are ordered.
++#[test]
++fn the_leftover_with_the_lowest_number_is_named() {
++    let named = |name: &str| format!("state=damaged reason=leftover-disks leftover={name}");
++    let third = Release { index: 9, facts: "17 2027-02-05 2027-02-05 2027-02-05" };
++    // A confirm that could not sync gave up disks-1, and the next update was
++    // cut off while it made disks-3.
++    let cut = (0..40).find_map(|at| {
++        let place = Place::installed("leftover-order");
++        place.update_to(&SECOND).unwrap();
++        let running = place.begin();
++        SYNC_FAILS.set(true);
++        running.confirm(2, true).unwrap();
++        SYNC_FAILS.set(false);
++        drop(running);
++        let ended = crash(at, || place.update_to(&third)).is_none();
++        (ended && folder(&place.instance, 3).join("boot.img").exists()).then_some(place)
++    });
++    let place = cut.expect("cut off while the third folder was made");
++    let manifest = place.manifest();
++    assert!(manifest.contains("making 3") && manifest.contains("dropping 1"), "{manifest}");
++    assert!(place.state().starts_with("state=confirmed current=2 "), "each has its ticket: {}", place.state());
++    // Neither has the ticket that the manifest names any more.
++    let (old, new) = (folder(&place.instance, 1), folder(&place.instance, 3));
++    for folder in [&old, &new] {
++        fs::write(folder.join(TICKET), format!("{}\n", "0".repeat(32))).unwrap();
++    }
++    assert_eq!(place.state(), named("disks-1"));
++    assert_eq!(word(prepare(&request(&place)).map(drop)), "leftover");
++    // With the first out of the way, the other one is next.
++    fs::rename(&old, place.root.join("looked-at")).unwrap();
++    assert_eq!(place.state(), named("disks-3"));
++}
