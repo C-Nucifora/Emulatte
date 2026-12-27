@@ -44,14 +44,63 @@ class Watching(Exception):
 class WindowService(sim.Service):
     """Adds the display watch that a real guest keeps open for each window."""
 
+    upload = None
+    export = None
+    accepted = False
+
     def handle(self):
         try:
             super().handle()
         except (Watching, ConnectionError):
             pass
+        finally:
+            if self.export:
+                with self.server.sim.lock:
+                    self.server.sim.log(exportClosed=self.export, accepted=self.accepted)
+
+    def send(self, payload):
+        engine = self.server.sim
+        if self.upload:
+            # MediaStore can assign a different name. Keep the simulator's
+            # receipt, calculated from the bytes it actually read.
+            reply = json.loads(payload)
+            if reply["ok"]:
+                with engine.lock:
+                    name = reply["name"]
+                    assigned = "Android " + name
+                    data = engine.downloads.pop(name)
+                    engine.downloads[assigned] = data
+                    engine.imported = (assigned, data)
+                    reply["name"] = assigned
+                    engine.log(fileImport=self.upload, receipt=reply)
+                payload = json.dumps(reply).encode()
+        elif self.export == "oversize" and not self.accepted:
+            # A provider can overstate its size. Never allocate the advertised bytes.
+            offer = json.loads(payload)
+            if "name" in offer:
+                payload = json.dumps(dict(offer, size=2**63 - 1)).encode()
+        elif self.export and not payload:
+            # Hold the end marker after the bytes, while the Mac still has
+            # a private partial file. Cancellation closes the connection.
+            if self.export == "cancel":
+                self.rfile.read(1)
+                raise Watching
+            if self.export == "occupied":
+                engine.finish_file.wait()
+        super().send(payload)
 
     def read(self):
         request = super().read()
+        if request["op"] == "file.import":
+            self.upload = request
+        elif request["op"] == "file.export":
+            engine = self.server.sim
+            with engine.lock:
+                self.export, engine.file_offer = engine.file_offer, None
+        elif request["op"] == "file.accept" and self.export:
+            with self.server.sim.lock:
+                self.accepted = True
+                self.server.sim.log(fileAccepted=self.export)
         # Record attempts even if the guest rejects a protected app before request().
         if request["op"] in ("app.stop", "uninstall"):
             with self.server.sim.lock:
@@ -93,9 +142,6 @@ class WindowService(sim.Service):
         raise Watching
 
 
-sim.Service = WindowService
-
-
 class WindowSimulator(Simulator):
     apps = [Simulator.app, dict(package="local.emulatte.plum",
                                 activity="local.emulatte.plum.DisplayActivity", label="Plum")]
@@ -112,6 +158,8 @@ class WindowSimulator(Simulator):
         self.window_watchers = set()
         self.install_locked = False
         self.install_answers = queue.SimpleQueue()
+        self.file_offer = None
+        self.finish_file = threading.Event()
         self.densities = {}
         self.portrait_port = None
         self.hold_subscription = None
@@ -323,6 +371,15 @@ class WindowSimulator(Simulator):
 
     def request(self, op, req):
         self.log(request=op)
+        if op == "test.offerFile":
+            name = req["name"]
+            self.imported = (name, self.downloads[name])
+            self.file_offer = req["mode"]
+            self.finish_file.clear()
+            return {}
+        if op == "test.finishFile":
+            self.finish_file.set()
+            return {}
         if op == "test.installLock":
             self.install_locked = req["locked"]
             return {}
@@ -701,4 +758,7 @@ def run(args, held, manifest, migrated, release):
 
 
 if __name__ == "__main__":
+    # Tests also load this script with runpy. Installing a second wrapper
+    # around a previous test's service would assign each file name twice.
+    sim.Service = WindowService
     main()

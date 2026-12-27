@@ -631,7 +631,8 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
     if hosted:
         check(json.loads(session.read_text())["manager"] == manager, "Wrong session owner")
         from input_smoke import Guest
-        installer.review(manager, tool, wait, texts, Guest(Path(first_boot["runtime"]), timeout=30))
+        first_guest = Guest(Path(first_boot["runtime"]), timeout=30)
+        installer.review(manager, tool, wait, texts, first_guest)
     record = json.loads(session.read_text())
     library = {app["label"]: app for app in next(e["apps"] for e in events() if "apps" in e)}
     open_app("Lime")
@@ -681,6 +682,9 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
         wait, "Sharing explains how to choose accessibility access", lambda: texts("manager", presence=True),
         lambda shown: "Turn on VoiceOver or Switch Control to choose whether to share Android text and controls."
         in shown)
+    if hosted and send_input:
+        import file_transfer_walk
+        file_transfer_walk.walk(manager, tool, wait, events, first_guest, env, reads)
     instance_note = Path(first_boot["instance"]) / "Instance.json"
     wait("Local network access starts off", lambda: tool("toggle-state", manager, "allowLocalNetwork") == "0")
     check(tool("toggle", manager, "allowLocalNetwork"), "Missing network switch")

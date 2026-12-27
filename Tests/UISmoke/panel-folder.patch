@@ -1,0 +1,47 @@
+--- a/macOS/Player/FileTransfers.swift
++++ b/macOS/Player/FileTransfers.swift
+@@ -235,4 +235,34 @@
+   private func present(_ panel: NSSavePanel) async -> Bool {
+     guard task?.isCancelled == false else { return false }
++    // Only the hosted walk supplies a starting folder. AppKit still makes the selection.
++    let env = ProcessInfo.processInfo.environment
++    guard env["GITHUB_ACTIONS"] == "true", env["RUNNER_ENVIRONMENT"] == "github-hosted",
++      let home = env["HOME"], home == env["CFFIXED_USER_HOME"],
++      URL(fileURLWithPath: home).lastPathComponent.hasPrefix("ui-smoke-")
++    else { fatalError("File panel outside the hosted walk") }
++    let ticket = URL(fileURLWithPath: home).appendingPathComponent("next-transfer")
++    guard let path = try? String(contentsOf: ticket, encoding: .utf8)
++    else { fatalError("Missing file panel destination") }
++    let expected = URL(fileURLWithPath: path)
++    let folder = expected.deletingLastPathComponent()
++    // Foundation can spell /private/var as /var, but only for files that exist.
++    // Compare the real parent and the literal filename, including for a new save.
++    func matches(_ url: URL) -> Bool {
++      guard url.isFileURL, url.lastPathComponent == expected.lastPathComponent,
++        let directory = realpath(url.deletingLastPathComponent().path, nil)
++      else { return false }
++      defer { free(directory) }
++      guard String(cString: directory) == folder.path else { return false }
++      var file = stat()
++      if lstat(url.path, &file) != 0 { return errno == ENOENT }
++      return file.st_mode & S_IFMT == S_IFREG
++    }
++    guard expected.path == path, matches(expected),
++      ["picture.png", "note.txt", "Android note.txt"].contains(expected.lastPathComponent),
++      folder.lastPathComponent.hasPrefix("transfer-"),
++      folder.deletingLastPathComponent().path == home,
++      unlink(ticket.path) == 0
++    else { fatalError("Unexpected file panel destination") }
++    panel.directoryURL = folder
+     self.panel = panel
+     defer { self.panel = nil }
+@@ -240,4 +270,9 @@
+       panel.begin { continuation.resume(returning: $0) }
+       NSApp.activate()
++    }
++    if response == .OK {
++      let urls = (panel as? NSOpenPanel)?.urls ?? [panel.url].compactMap { $0 }
++      guard urls.count == 1, matches(urls[0])
++      else { fatalError("File panel chose a different location") }
+     }
+     return response == .OK && task?.isCancelled == false

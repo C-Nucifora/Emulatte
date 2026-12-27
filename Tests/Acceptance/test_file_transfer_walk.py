@@ -1,0 +1,115 @@
+"""Exercise the hosted file fixtures without a window server."""
+
+import base64
+from contextlib import ExitStack
+import hashlib
+import io
+import json
+from pathlib import Path
+import runpy
+import socket
+import socketserver
+import struct
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+HERE = Path(__file__).resolve().parents[1] / "UISmoke"
+sys.path.insert(0, str(HERE))
+import file_transfer_walk as walk
+from protocol import Guest, read_exact, receive, send_json
+import sim
+
+
+class FileTransferTests(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.home = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        stack.enter_context(patch.object(sys, "path", sys.path.copy()))
+        stack.enter_context(patch.object(socketserver.ThreadingUnixStreamServer, "daemon_threads", True))
+        fixture = runpy.run_path(str(HERE / "avo-vmm"))
+        stack.enter_context(patch.object(sim, "Service", fixture["WindowService"]))
+        self.sim = stack.enter_context(fixture["WindowSimulator"](self.home))
+        self.sim.trace = io.StringIO()
+        self.guest = Guest(self.home, timeout=30)
+
+    def events(self, key):
+        rows = map(json.loads, self.sim.trace.getvalue().splitlines())
+        return [row for row in rows if key in row]
+
+    def upload(self, name="note.txt", data=walk.NOTE, **fields):
+        with self.guest.request("file.import", name=name, size=len(data), **fields) as (sock, stream):
+            sock.sendall(data)
+            return receive(stream)["name"]
+
+    def test_receipts_include_the_actual_bytes_assigned_name_and_only_the_image_date(self):
+        png = base64.b64decode(walk.icon(48)["png"])
+        self.assertEqual(self.upload("picture.png", png, modified=walk.OLD_NS // 1_000_000),
+                         "Android picture.png")
+        self.assertEqual(self.upload(), "Android note.txt")
+        self.assertEqual(self.sim.downloads, {"Android picture.png": png, "Android note.txt": walk.NOTE})
+        image, note = self.events("fileImport")
+        walk.check_import([image], "picture.png", png, image=True)
+        walk.check_import([note], "note.txt", walk.NOTE, image=False)
+        # Even a null modified field on a document is a regression.
+        note["fileImport"]["modified"] = None
+        with self.assertRaises(RuntimeError):
+            walk.check_import([note], "note.txt", walk.NOTE, image=False)
+        with self.assertRaises(RuntimeError):
+            walk.check_import([image], "picture.png", png[::-1], image=True)
+
+    def test_receive_the_chosen_download_and_decline_an_oversized_offer(self):
+        name = self.upload()
+        self.upload("second.txt", b"another file")
+        self.guest.call("test.offerFile", name=name, mode="save")
+        digest = hashlib.sha256()
+        self.assertEqual(self.guest.export(name, digest), len(walk.NOTE))
+        self.assertEqual(digest.digest(), hashlib.sha256(walk.NOTE).digest())
+        for mode in ("existing", "oversize"):
+            self.guest.call("test.offerFile", name=name, mode=mode)
+            with self.guest.request("file.export") as (sock, stream):
+                offer = receive(stream)
+                self.assertEqual(offer["name"], name)
+                self.assertEqual(offer.get("size"), 2**63 - 1 if mode == "oversize" else None)
+                sock.shutdown(socket.SHUT_WR)
+                stream.read()  # Wait for the server to close without accepting the offer.
+            self.assertEqual(self.events("exportClosed")[-1], dict(exportClosed=mode, accepted=False))
+
+    def test_cancellation_and_late_collision_hold_the_end_marker(self):
+        name = self.upload()
+        for mode in ("cancel", "occupied"):
+            self.guest.call("test.offerFile", name=name, mode=mode)
+            with self.guest.request("file.export") as (sock, stream):
+                self.assertEqual(receive(stream)["name"], name)
+                send_json(sock, "file.accept")
+                size, = struct.unpack(">I", read_exact(stream, 4))
+                self.assertEqual(read_exact(stream, size), walk.NOTE)
+                if mode == "cancel":
+                    sock.shutdown(socket.SHUT_WR)
+                else:
+                    self.guest.call("test.finishFile")
+                    self.assertEqual(read_exact(stream, 4), bytes(4))
+                    self.assertEqual(receive(stream), dict(v=1, ok=True))
+                self.assertEqual(stream.read(), b"")
+            self.assertEqual(self.events("exportClosed")[-1], dict(exportClosed=mode, accepted=True))
+
+    def test_hidden_files_and_a_changed_date_fail_even_with_identical_bytes(self):
+        folder = self.home / "destination"
+        folder.mkdir()
+        path = folder / "note.txt"
+        walk.fixture(path, walk.ORIGINAL)
+        walk.contents(path, walk.ORIGINAL, original=True)
+        partial = folder / ".unfinished"
+        partial.touch()
+        with self.assertRaises(RuntimeError):
+            walk.contents(path, walk.ORIGINAL, original=True)
+        partial.unlink()
+        path.touch()
+        with self.assertRaises(RuntimeError):
+            walk.contents(path, walk.ORIGINAL, original=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

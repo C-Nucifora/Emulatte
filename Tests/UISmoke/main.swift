@@ -217,6 +217,10 @@ func waitForButton(_ command: String, pid: pid_t, title: String, message: String
 func pressButton(_ command: String, pid: pid_t, title: String, message: String?) {
   let button = waitForButton(command, pid: pid, title: title, message: message)
   if command == "open-dialog" { AXUIElementSetMessagingTimeout(button, 0.5) }
+  pressOnce(button, command: command, pid: pid, title: title)
+}
+
+func pressOnce(_ button: AXUIElement, command: String, pid: pid_t, title: String) {
   let result = AXUIElementPerformAction(button, kAXPressAction as CFString)
   let detail = "AXPress \(command) pid \(pid) \(String(reflecting: title)) returned \(result.rawValue)"
   FileHandle.standardError.write(Data((detail + "\n").utf8))
@@ -692,6 +696,7 @@ case "hid":
         else { fail("Invalid tap") }
         var flags: CGEventFlags = shift ? .maskShift : []
         if fields.contains("command") { flags.insert(.maskCommand) }
+        if fields.contains("shift") { flags.insert(.maskShift) }
         deliver(code, flags: flags, to: pid, source: source)
         FileHandle.standardOutput.write(Data((line + "\n").utf8))
         continue
@@ -1046,10 +1051,12 @@ case "state":
   ]
   print(String(decoding: try JSONSerialization.data(withJSONObject: state), as: UTF8.self))
 case "close":
-  let window = appWindow(pid_t(args[2])!, title: args.count > 3 ? args[3] : nil)
-  guard let button = attribute(window, kAXCloseButtonAttribute),
-    press(button as! AXUIElement) == .success
-  else { fail("Could not press the window close button") }
+  let pid = pid_t(args[2])!
+  let title = args.count > 3 ? args[3] : nil
+  let window = appWindow(pid, title: title)
+  guard let button = attribute(window, kAXCloseButtonAttribute)
+  else { fail("Could not find the window close button") }
+  pressOnce(button as! AXUIElement, command: "close", pid: pid, title: title ?? "")
 case "resize":
   let window = appWindow(pid_t(args[2])!)
   var size = CGSize.zero

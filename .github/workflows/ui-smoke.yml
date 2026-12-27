@@ -68,10 +68,11 @@ jobs:
             "$PWD"/Runtime/{FileLocks,Launchers}/*.swift \
             Tests/UISmoke/AndroidWindow.swift Tests/UISmoke/main.swift -o "$RUNNER_TEMP/windows" &
           driver=$!
-          # Only this runner's manager can drop a launcher's request on demand.
-          git apply Tests/UISmoke/launcher-drops.patch
+          # Only the hosted manager can drop launcher requests and open
+          # transfer panels in a folder supplied by the test.
+          git apply Tests/UISmoke/{launcher-drops,panel-folder}.patch
           Tools/build-macos.sh
-          git apply --reverse Tests/UISmoke/launcher-drops.patch
+          git apply --reverse Tests/UISmoke/{launcher-drops,panel-folder}.patch
           wait "$driver"
 
       - name: Exercise simulated virtual windows
