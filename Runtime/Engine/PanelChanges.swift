@@ -94,6 +94,10 @@ public struct PanelChanges: Sendable {
   public func repair(
     _ port: Int, _ size: Size, rate: Int, attempt: Int
   ) async throws -> PanelRepairs.Outcome {
+    // Before the turn, because windows ask this again and again. While Android is slow to
+    // answer, each would keep the turn from the others for nothing.
+    guard let early = try? await listed() else { return .unanswered }
+    if early[port] == size { return .listed }
     let awake = stayAwake()
     let turn = try await waitForTurn()
     defer { withExtendedLifetime((awake, turn)) {} }
@@ -101,7 +105,7 @@ public struct PanelChanges: Sendable {
       try await send(.display(port, width: next.width, height: next.height, refreshRate: rate))
       return try await settle { $0[port] == next }
     }
-    // It can have come while this waited. Without an answer there is nothing to go by.
+    // It can have come while this waited.
     guard let panels = try? await listed() else { return .unanswered }
     let others = Self.others(than: size)
     switch panels[port] {
