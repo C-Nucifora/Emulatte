@@ -11,8 +11,9 @@ Save what you need first. Stop Android, choose the instance in **Android Runtime
 Open the library and choose **Emulatte > Remove All Emulatte Data…** before
 moving Emulatte to the Trash. Review the sizes and stop Android if asked.
 Cancel keeps the data. Clear **Android instances** to keep every instance,
-including folders set aside during recovery, their disks, logs, `Instance.json`
-records, update files and downloaded images with their signed installation
+including folders set aside during recovery, their disks, logs, [device
+identifier seeds](DataDetails.md#device-names), `Instance.json` records,
+update files and downloaded images with their signed installation
 records. These let Emulatte find the instances and finish setup after a
 reinstall. Select an instance again in **Android Runtime**. If you supplied
 your own engine, images or key, choose them again. Camera and local network
@@ -42,7 +43,7 @@ are `org.local.emulatte` and `org.local.emulatte.launcher.h<key>`.
 
 | Location | What happens |
 | --- | --- |
-| Support, `Instances/<UUID>` and folders with a set-aside date | Clear Mac settings and permissions, then move to Trash with the instance record, disks, update files, locks and logs. These include the engine, console, kernel and Android logs and the last exit and version records. Emptying the Trash permanently removes them. |
+| Support, `Instances/<UUID>` and folders with a set-aside date | Clear Mac settings and permissions, then move the folder to the Trash with its instance record, `identity` seed, disks, update files, locks, logs and last exit and version records. Emptying the Trash permanently removes them. |
 | `~/Applications/Emulatte/<key>` | Move generated app bundles, icons and staging files to Trash. Keep unrelated files. macOS manages Launch Services registrations and Spotlight results. They may take time to disappear. |
 | Support, `ImageStore` and `TestImageStore` | Delete downloaded Android images, manifests, chunks and unfinished downloads. Keep images, keys, renderers and engines you selected elsewhere. |
 | Support, `Controls` and `Window-<domain>.json` | Move game control layouts and drafts to the Trash. Permanently delete window positions. |
@@ -50,8 +51,8 @@ are `org.local.emulatte` and `org.local.emulatte.launcher.h<key>`.
 | Support, `Session.json`, its partial writes, `Displays`, `Manager.lock` and `Launchers.lock` | Delete session records, the accessibility grant and display and app lock files after shutdown. |
 | `~/Library/Preferences/<domain>.plist` and `~/Library/Saved Application State/<domain>.savedState` | Clear app and launcher defaults, including window settings, saved locations and the launcher list. Keep accessibility choices for remaining instances and marks for protected files. Delete saved window state. |
 | `~/Library/Caches/<domain>` | Delete app and launcher caches, including GPU files and GetApps installers. |
-| The system temporary folder for this Mac account | Delete Emulatte's marked `ap.XXXXXX` runtime folders, including control, vsock and optional console sockets, the boot public key and frame names. Delete leftover `emulatte-engine-`, `emulatte-key-` and `emulatte-diagnostics-` folders ending in a UUID. Keep unmarked and externally supplied runtime folders. |
-| Shared memory | Normal engine shutdown removes the names of the frame buffers `/avo.<pid>.<display>.<generation>` and the sound buffer `/avo.<pid>.audio`. If an engine that Emulatte started crashes, Emulatte cleans up known names. [Unrecorded buffers can remain until your Mac restarts](Privacy.md#pictures-and-sound). Removal never guesses names from old process IDs. |
+| The system temporary folder for this Mac account | Delete Emulatte's marked `ap.XXXXXX` runtime folders, including the boot public key, frame names and any sockets left by developer or older engines. Delete leftover `emulatte-engine-`, `emulatte-key-` and `emulatte-diagnostics-` folders ending in a UUID. Keep unmarked and externally supplied runtime folders. |
+| Shared memory | Normal shutdown removes the names of frame buffers `/avo.<pid>.<display>.<generation>`. Only older engines also create a sound buffer. After an engine it started exits, Emulatte removes known frame names and the old sound name `/avo.<pid>.audio`. [Unrecorded buffers can remain until your Mac restarts](Privacy.md#pictures-and-sound). Removal never guesses names from old process IDs. |
 | Login and notifications | Turn off Open at Login and clear Emulatte notifications. Emulatte does not remove macOS permission records. |
 | Left in place | Shared folder contents, exported game control layouts, files saved from Android to a folder you chose, diagnostics archives and original image folders. The shared folder choice lasts for one session. Emulatte saves no bookmark or Keychain item. |
 | Files saved or shared inside Emulatte storage | For those choices Emulatte keeps hashes of overlapping paths in preferences. It skips those items during removal, lists them for review and keeps their marks for future removals. If you delete a saved file yourself, the next complete scan drops its mark. Older versions did not mark exports. Move personal files out of app storage before removal if they could be mistaken for working files. |

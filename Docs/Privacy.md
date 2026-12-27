@@ -40,15 +40,13 @@ You can't turn off input to Android. It receives what you type, click and play. 
 
 ## Pictures and sound
 
-Other programs running as your Mac user can open the shared memory that holds Android's pictures and sound. No setting turns these copies off.
+Android's pictures go to Mac windows and the graphics processor. When the engine uses a named shared memory buffer, other programs running as your Mac user can read the pictures there. This includes windows that Android protects from screenshots.
 
-Android's display pixels go to Mac windows and the graphics processor. Shared memory can hold a display's last picture until the display closes or Android stops. This includes windows that Android protects from screenshots.
+When the last viewer leaves, the current engine removes the buffer at the next skipped frame or during a check it runs about once a second. It also reads the first picture at boot and can keep it until the next check finishes. A window that accepts [GPU surfaces](../Tools/Engine/README.md#frames-in-iosurfaces) uses those instead and the engine frees the named buffer.
 
-Android's speaker audio also goes to shared memory that holds about the last ten seconds. It keeps the original sound even while you mute Android.
+Both current engines keep speaker audio out of shared memory. Older engines without `private-sound` kept about ten seconds of the original sound there, even while muted.
 
-When you stop Android normally, the engine removes the names that programs use to open this memory. Programs that already have it open can keep reading it.
-
-If the engine crashes or you force it to quit, Emulatte can remove only the names it knows. For example, another program can request a display that no Emulatte window is watching. The display's last picture can stay available until you restart your Mac, even if Emulatte is still running.
+Stopping Android normally removes the remaining buffer names. Programs that already have the memory open can keep reading it. After a crash or forced stop, Emulatte removes the names it knows for an engine it started. A picture in an unrecorded buffer can remain available until you restart your Mac.
 
 ## Apps on your Mac
 
@@ -56,7 +54,9 @@ You can't turn off the app list. Emulatte reads it even while Android is locked.
 
 ## What apps learn about the device
 
-There is nothing to turn off. Any app can read device names that are the same on every Emulatte. It can learn what kind of processor your Mac has, and with Mac graphics its graphics processor's name. Android keeps the serial number and IMEI from ordinary apps. All installs share both today, and system apps can read them. Emulatte does not give Android your Mac's computer name, user name or serial number. Other machines see your Mac's network address.
+Apps can read the same device names on every Emulatte. They can learn what kind of processor your Mac has and, with Mac graphics, the name of its graphics processor. Emulatte does not give Android your Mac's computer name, user name or serial number. Other machines see your Mac's network address.
+
+The current engine gives each instance its own serial number and network addresses. The modem's IMEI is the same across instances. Android hides both the serial number and IMEI from ordinary apps. Privileged apps can read them. See [which identifiers a copy keeps](DataDetails.md#device-names) before you copy an instance.
 
 ## What Android can reach
 
@@ -92,7 +92,11 @@ Choose **Android Runtime > Show in Finder** to open an instance folder. Switchin
 
 ### Running sessions
 
-Stop Android to end the session. While Android runs, Emulatte keeps a private session file and temporary sockets. Other programs running as your Mac user can use the sockets to see and control Android. They can take pictures of its displays, type and tap, change its location and let it record from your Mac's microphone. They don't need the permissions you give in Emulatte. Android's lock blocks only some of these requests.
+Choose **Android > Stop Android** or **Android Runtime > Stop** to end a session Emulatte started. With the current release engine, Emulatte passes connections directly to the engine. It leaves no control or guest sockets in the runtime folder.
+
+The developer engine keeps control, guest and console sockets open, even when Emulatte passes it connections. Older engines can also leave sockets open. Other programs running as your Mac user can use these sockets to see and control Android, including sending input or changing the location, without asking Emulatte. Android's lock blocks only some requests.
+
+In a development build, choosing **Disconnect** for a **Running engine** leaves Android running. Stop it where you started it. A copy of Emulatte signed with Developer ID cannot connect to an engine you started separately.
 
 Emulatte's processes also send each other identifiers and requests that other Mac programs can receive. Clipboard and notification text does not travel this way.
 
@@ -100,7 +104,7 @@ Emulatte's processes also send each other identifiers and requests that other Ma
 
 You can't turn off these logs. Stop Android before deleting them from the instance folder.
 
-Emulatte writes `kernel.log`, `console.log` and `engine.log` automatically, including before you unlock Android. They can hold system output, errors, file paths and refused network ports. These logs can contain app names.
+Emulatte writes `kernel.log` and `engine.log` automatically, including before you unlock Android. The developer engine also writes `console.log`. These logs can hold system output, errors, file paths, refused network ports and app names.
 
 Release images do not copy Android's system and app logs to the Mac on their own. The engine can still create an empty `logcat.log`.
 
@@ -108,7 +112,7 @@ Emulatte also writes to the macOS system log. Entries can include names found in
 
 ## Diagnostics
 
-**Help > Collect Diagnostics…** saves a ZIP where you choose. Emulatte doesn't upload it. The ZIP can contain Mac details, settings and engine logs. It asks for Android app logs only if you select them. Review every file before sharing. The [diagnostics guide](Guide/Diagnostics.md) lists the options.
+**Help > Collect Diagnostics…** saves a ZIP where you choose. Emulatte doesn't upload it. The ZIP can contain Mac details, settings and engine logs. It asks for Android app logs only if you select them. The filters can miss identifiers and other personal information. Review every file before sharing. The [diagnostics guide](Guide/Diagnostics.md) lists the options.
 
 ## Development and lab builds
 
@@ -116,7 +120,7 @@ Release builds leave out these features. Use a release image and engine to avoid
 
 Development images and [lab builds with the log stream](../Android/Image/release/README.md#services-that-report-to-the-host) write Android's system and app logs to `logcat.log` in the instance folder. These logs can include installed package names and personal data. This happens whether Android is locked or unlocked, without a diagnostics request. The log rotates to `logcat.1.log` at 16 MiB. Stop Android before deleting both files. Logging restarts at boot.
 
-The developer engine can write speaker audio to a WAV file when started with `AVO_VMM_OUTPUT_WAV`.
+The developer engine can write speaker audio to a WAV file when started with `AVO_VMM_OUTPUT_WAV`. The recording follows the volume and mute settings.
 
 The `--inspect` and `--probe` command-line flags work only in development builds of the Emulatte app. App launchers refuse them and `--diagnostics`.
 

@@ -1,6 +1,6 @@
 # What Emulatte reads and saves
 
-This reference lists details about apps, windows and typing. The [privacy page](Privacy.md) says what you can turn off.
+This reference covers apps, windows, device identifiers, typing and saved settings. The [privacy page](Privacy.md) says what you can turn off.
 
 ## Apps
 
@@ -20,7 +20,15 @@ Android sends display IDs, sizes, orientation and density to place windows. Emul
 
 ## Device names
 
-There is nothing to turn off. The shared names include the `EMU_display_<n>` displays, the `Avo` input devices and cameras, and the `cutf_cvm` hardware name. Android keeps its Android ID on the instance's data disk.
+All instances share the `EMU_display_<n>` display names, the `Avo` input device and camera names, the `cutf_cvm` hardware name and the modem's IMEI.
+
+An engine with [instance-identity](../Tools/Engine/README.md#what-android-can-tell-one-instance-by) derives the Android serial number, three network card addresses and a Wi-Fi address prefix from a random seed. Older engines shared those values across instances. Privileged apps, adb and key attestation can see the serial number.
+
+The instance's `identity` file stores 32 random bytes as 64 hexadecimal digits and a newline. This seed is separate from the instance UUID and the release identifier in `Instance.json`. Updates and rollbacks keep the seed.
+
+If Emulatte asks about a moved, restored or copied folder, choose **Open as Original** to keep the seed when you no longer use the original elsewhere. Choose **Open as Copy** if you still use the original. With `instance-identity`, the copy gets a new seed on its next start. It still has the original's Android ID, keys, accounts and app data. **Cancel** leaves the folder alone. To start fresh, choose **Set Up Another Android…**.
+
+On startup, the engine creates a missing seed without a notice. If it replaces invalid contents, an app may ask you to sign in again. Emulatte saves a notice in `Instance.json` under `identityNotice` until you click **Dismiss** in **Android Runtime**. The notice stores only a UUID. An unreadable file, a link or a folder in place of the file stops startup.
 
 ## Typing
 
@@ -40,7 +48,7 @@ Game profiles and drafts on your Mac hold bindings, layouts, recorded touches an
 
 Stop Android to end these messages. Emulatte's processes send each other session and instance identifiers, process IDs, display ports, clipboard change counts and requests such as switching instances. Other Mac programs can receive them.
 
-The private session file holds the session and instance identifiers, the runtime folder path, the manager's process ID and any active accessibility permission.
+The private `Session.json` file holds the session identifier, runtime folder path, manager's process ID and any active accessibility grant. For an engine Emulatte started, it can also contain the instance UUID and display refresh rate. When launchers ask the manager for connections, it includes the service name they use. A session connected to an external engine has no managed instance UUID.
 
 ## Saved settings and logs
 

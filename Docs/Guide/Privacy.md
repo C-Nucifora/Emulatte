@@ -12,9 +12,11 @@ Turning off sharing can't take back data an app has already received.
 
 ## Know what stays on your Mac
 
-While Android runs, other programs running as your Mac user can read its pictures and sound from shared memory and control Android. Shared memory keeps about the last ten seconds of sound even when you mute Android.
+Other programs running as your Mac user can read pictures that Android puts in shared memory. Both current engines keep speaker audio out of that memory. Older engines kept about ten seconds of sound there even when muted.
 
-Choose **Stop Android** when you're done. If the engine crashes or you force it to quit, [some data can remain in shared memory](../Privacy.md#pictures-and-sound) until you restart your Mac.
+Choose **Android > Stop Android** when you're done. After a crash or forced stop, [pictures can remain in shared memory](../Privacy.md#pictures-and-sound) until you restart your Mac.
+
+The current release engine takes connections directly from Emulatte. The developer engine and some older engines also let other programs running as your Mac user [control Android](../Privacy.md#running-sessions). If you connected to a running engine, **Disconnect** leaves Android running.
 
 You can't turn off the startup, kernel and engine logs. Release images don't copy Android's app and system logs to your Mac unless you ask for them in a diagnostic report.
 

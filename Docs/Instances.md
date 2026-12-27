@@ -192,7 +192,7 @@ When the app opens, it also moves launchers from versions before launchers belon
 
 The app reads `PlayerInstance` only after it has checked the launcher. The process must run the exact code in that bundle, and every file must be what this copy of Emulatte would write in that folder. An edited value fails the check. The app answers only for that instance, and the launcher compares the session record with its own `PlayerInstance` before it connects.
 
-`Session.json` is no protection against another program of the same Mac user. Such a program can write any instance into it, name another folder there and send the notification that the launcher waits for. The launcher refuses engines that Emulatte didn't start, but a changed record can still lead it to the one that Emulatte did start for another instance. It could also open that engine's sockets itself.
+Other programs running as the same Mac user can change `Session.json`. With [connections passed by the app](../Tools/Engine/README.md#connections-from-the-app), the launcher uses the service name in that file to ask the manager for a connection. The manager checks the requesting process, its launcher bundle and the instance it belongs to before accepting it. The developer engine and some older engines also expose [named sockets](Privacy.md#running-sessions) to programs running as that Mac user.
 
 ## Locks
 

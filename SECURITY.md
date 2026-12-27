@@ -25,6 +25,8 @@ We know about these. A report is still welcome if you find that one of them reac
 - A [repacked development image](Android/Image/remix/README.md) starts adb, may accept unauthenticated connections and is signed with public test keys. It saves Android logs on the Mac. Release images omit this stream unless built for a lab with `--lab-only-keep-log-stream`.
 - The developer engine, `avo-vmm-dev`, skips [verified boot](Tools/Engine/README.md#verified-boot) and reports an unlocked boot state. The standard engine, `avo-vmm`, checks images against the supplied public key.
 - Files in the app's support folder are not protected from other programs that run as your user.
+- The current release engine uses [connections passed by the app](Tools/Engine/README.md#connections-from-the-app). The developer engine and some older engines also expose [sockets](Docs/Privacy.md#running-sessions) that other programs running as your Mac user can use to control Android.
+- Programs running as your Mac user can read [pictures in named shared memory](Docs/Privacy.md#pictures-and-sound). Earlier engines also put speaker audio there.
 - Android uses software KeyMint and Gatekeeper, which give [no hardware-backed attestation](Android/Image/README.md#release-and-data-safety).
 - Enabling [local network access](Docs/Privacy.md#what-android-can-reach) lets Android apps reach services on your Mac's network addresses. Both engines block this by default.
 - Emulatte's [capture restrictions](Docs/Privacy.md#accessibility-and-screen-capture) don't prevent other Mac tools from recording an Android window. With permission, the accessibility bridge can read text in protected windows and private notifications in the open notification shade. You can withdraw permission in Emulatte Settings.
