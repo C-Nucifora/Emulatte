@@ -66,14 +66,14 @@ def invoke(driver, env, *args, reads=None, presence=False):
 
 
 @contextmanager
-def pressed(tool, command, pid, title, *args):
+def pressed(tool, command, pid, *args):
     """Always use with. Entering the context dispatches the press once.
 
     The body must verify a transition specific to this press.
     """
     uncertain = None
     try:
-        tool(command, pid, title, *args)
+        tool(command, pid, *args)
     except subprocess.CalledProcessError as error:
         # Only the driver's ambiguous AXPress reply can be recovered by observation.
         if error.returncode != 2 or not (error.output or "").startswith("AXPress "):

@@ -97,7 +97,7 @@ func attribute(
   } else {
     status = AXUIElementCopyAttributeValue(element, key as CFString, &result)
   }
-  if isObservation() {
+  if isObservation() || scanErrors != nil {
     switch status {
     case .success: break
     case .attributeUnsupported, .noValue:
@@ -1266,6 +1266,51 @@ case "macro-fields", "focus-count":
   let selected = focused && attribute(count, kAXSelectedTextAttribute) as? String == value
   let state: [String: Any] = ["name": name, "count": value, "focused": focused, "selected": selected]
   print(String(decoding: try JSONSerialization.data(withJSONObject: state), as: UTF8.self))
+case "storage128":
+  requireHostedRunner()
+  guard args.count == 3, let pid = pid_t(args[2]), pid > 0,
+    let manager = NSRunningApplication(processIdentifier: pid), !manager.isTerminated,
+    manager.bundleIdentifier == "org.local.emulatte", manager.isActive
+  else { fail("Expected the active Emulatte manager for storage128") }
+  let suggested = Int64(64_000_000_000).formatted(.byteCount(style: .file)) + " (Suggested)"
+  let target = Int64(128_000_000_000).formatted(.byteCount(style: .file))
+  var controls: [AXUIElement] = []
+  var storageHelp = false
+  func visit(_ element: AXUIElement) {
+    let role = attribute(element, kAXRoleAttribute) as? String
+    if role == kAXSheetRole { fail("Unexpected sheet over Android Runtime") }
+    if role == kAXStaticTextRole,
+      attribute(element, kAXIdentifierAttribute) as? String == "runtime-footer-growth"
+    { storageHelp = true }
+    if role == kAXPopUpButtonRole || role == kAXMenuButtonRole {
+      if buttonText(element).contains(suggested) || attribute(element, kAXValueAttribute) as? String == suggested {
+        controls.append(element)
+      }
+      return
+    }
+    children(element).forEach(visit)
+  }
+  // A partial scan could hide a second picker. Never retry either press.
+  let window = appWindow(pid)
+  let (_, errors) = scan { visit(window) }
+  if let error = errors.first { fail(error) }
+  guard storageHelp, controls.count == 1, let control = controls.first, menuEnabled(control),
+    manager.isActive, !hasMenuWindow(pid)
+  else { fail("Expected one enabled Android storage picker at \(suggested)") }
+  requestMenu(control)
+  let menus: [AXUIElement] = menuRead("Android storage menu") {
+    let found = children(control).filter { menuText($0, kAXRoleAttribute) == kAXMenuRole }
+    return found.isEmpty ? nil : found
+  }
+  guard menus.count == 1 else { fail("Expected one Android storage menu") }
+  let items = menuEntries(menus[0]).filter {
+    $0.title == target || menuText($0.item, kAXDescriptionAttribute) == target
+  }
+  guard items.count == 1, let item = items.first?.item,
+    menuText(item, kAXRoleAttribute) == kAXMenuItemRole, menuEnabled(item), manager.isActive
+  else { fail("Expected one enabled Android storage item for \(target)") }
+  pressOnce(item, command: args[1], pid: pid, title: target)
+  waitForMenuToClose(pid)
 case "instance", "instance-state", "macro-speed", "macro-speed-state":
   let pid = pid_t(args[2])!
   let speed = args[1].hasPrefix("macro-speed")

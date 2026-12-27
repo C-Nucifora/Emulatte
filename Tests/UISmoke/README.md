@@ -17,6 +17,17 @@ A work branch push can skip the Mac job if the branch has no relevant changes.
 Use a disposable runner with a logged-in desktop. The test opens real windows
 and uses the session's Launch Services and distributed notifications.
 
+## First launch from the disk image
+
+[Package](../../.github/workflows/package.yml) runs [packaged_setup.py](packaged_setup.py)
+on a separate hosted Mac with no Emulatte settings or data. It launches the
+ad hoc app directly from the read-only disk image with its bundled manifest
+address. The test opens Android Runtime from Applications, checks the folder
+choice after the download check fails and changes the suggested 64 GB to
+128 GB. After quitting and reopening the app, it checks the saved choice.
+Neither launch should create an Android instance, disk or session. The test
+doesn't cover Gatekeeper, a live download or booting Android.
+
 ## What runs
 
 First, [virtual_windows.py](virtual_windows.py) runs the separate

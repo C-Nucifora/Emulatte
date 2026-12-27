@@ -6,9 +6,9 @@ These scripts turn the development build into an app the public can download. Th
 
 ## Packaging in CI
 
-[Package](../../.github/workflows/package.yml) runs on Sundays, on manual dispatch and on pushes that change `Tools/Release/**` or the workflow itself. It builds the release engine, renderer and app on Apple silicon. A throwaway Android public key and a signed test manifest let it check the image requirements without Android images.
+[Package](../../.github/workflows/package.yml) runs on Sundays, on manual dispatch and on pushes that change `Tools/Release/**`, [the setup test](../../Tests/UISmoke/packaged_setup.py) or the workflow itself. It builds the release engine, renderer and app on Apple silicon. A throwaway Android public key and a signed test manifest let it check the image requirements without Android images.
 
-The job verifies the ad hoc app and its licences, then mounts the unsigned disk image read-only and verifies the app again. The `emulatte-adhoc-<commit>` artifact holds the disk image and the app's dSYM for 14 days. The job uses no Developer ID certificate or notary credentials.
+The job verifies the ad hoc app and its licences, then mounts the unsigned disk image read-only and verifies the app again. It launches the mounted app twice to check setup and the saved storage choice. The manifest address ends in `.invalid`, so the test covers an unavailable download. The `emulatte-adhoc-<commit>` artifact holds the disk image and the app's dSYM for 14 days. The job uses no Developer ID certificate or notary credentials.
 
 ## What you need
 
