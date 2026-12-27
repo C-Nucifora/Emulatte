@@ -46,6 +46,9 @@ public final class TextInputSession {
 
   private let guest: GuestClient
   private let port: Int
+  private let hasOwnConnection: Bool
+  /// Android has refused the last request, and the next one waits for its time.
+  private var isRefused = false
   private var task: Task<Void, Never>?
   private var connection: TextInputConnection?
   private var watchdog: Task<Void, Never>?
@@ -58,9 +61,14 @@ public final class TextInputSession {
   private var skippedKeys = 0
 
   /// `port` is the display's physical port, which is the engine's display index.
-  public init(guest: GuestClient, port: Int) {
+  ///
+  /// With `hasOwnConnection`, the guest can answer this window alone. It then calls every
+  /// operation unknown until Android lists the display, so that says nothing about the
+  /// age of the guest, and this asks again.
+  public init(guest: GuestClient, port: Int, hasOwnConnection: Bool = false) {
     self.guest = guest
     self.port = port
+    self.hasOwnConnection = hasOwnConnection
   }
 
   deinit {
@@ -68,8 +76,14 @@ public final class TextInputSession {
     watchdog?.cancel()
   }
 
-  /// Connects, and keeps connecting until `stop`. Android may still be starting.
+  /// Connects, and keeps connecting until `stop`. Android may still be starting. Call it
+  /// again when the display is there, so that nobody waits for the next try after a refusal.
   public func start() {
+    if isRefused {
+      task?.cancel()
+      task = nil
+      isRefused = false
+    }
     guard task == nil else { return }
     task = Task { [weak self, guest, port] in
       while !Task.isCancelled {
@@ -87,12 +101,16 @@ public final class TextInputSession {
           // The watchdog cancels only the socket. If stop() cancelled this task,
           // a new session may already be using the same delegate.
           guard !Task.isCancelled else { return }
+          let isNotYet =
+            self?.hasOwnConnection == true && (error as? GuestError)?.isUnknownOperation == true
+          self?.isRefused = isNotYet
           self?.disconnected()
           // An older guest service does not know the operation. Asking again cannot help.
-          if case GuestError.rejected = error { return }
+          if case GuestError.rejected = error, !isNotYet { return }
         }
         guard let delay = self?.retryDelay else { return }
         do { try await Task.sleep(for: delay) } catch { return }
+        self?.isRefused = false
       }
     }
   }
@@ -100,6 +118,7 @@ public final class TextInputSession {
   public func stop() {
     task?.cancel()
     task = nil
+    isRefused = false
     disconnected()
   }
 

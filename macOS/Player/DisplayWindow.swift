@@ -118,7 +118,8 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     let box = NSRect(origin: .zero, size: FirstWindowSize.on(visibleHeight: available.height))
     drops = DropView(frame: box)
     input = InputView(frame: box, display: index, control: control)
-    typing = TextInputSession(guest: GuestClient(route: route), port: index)
+    typing = TextInputSession(
+      guest: GuestClient(route: route), port: index, hasOwnConnection: link != nil)
     frames = FrameDisplayView(frame: box)
     controls = WindowControls(input: input, control: control)
     surfaces = WindowSurfaces(window: index, frames: frames, control: control)
