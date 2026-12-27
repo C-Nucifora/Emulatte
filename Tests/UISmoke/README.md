@@ -166,8 +166,10 @@ sends Command-Delete.
   the file, since another column can have keyboard focus. If AppKit puts
   the whole column outside the panel, the driver presses Command-2 once
   for list view and locates the file again. It moves the pointer to the
-  label, checks that the panel still covers it and clicks
-  once. It checks the URL AppKit reports before pressing **Send**.
+  label and asks AppKit which window would receive a click. If a separate
+  process hosts the panel, its window number and bounds must match the
+  open panel. The driver clicks once and checks the URL AppKit reports
+  before pressing **Send**.
   The simulator returns its own names and checksums.
   Only the picture carries its original date.
   The driver saves a note from Android, cancels a partial transfer and

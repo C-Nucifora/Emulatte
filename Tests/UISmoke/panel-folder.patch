@@ -1,6 +1,6 @@
 --- a/macOS/Player/FileTransfers.swift
 +++ b/macOS/Player/FileTransfers.swift
-@@ -235,4 +235,57 @@
+@@ -235,4 +235,59 @@
    private func present(_ panel: NSSavePanel) async -> Bool {
      guard task?.isCancelled == false else { return false }
 +    // Only the hosted walk supplies a starting folder. AppKit still makes the selection.
@@ -42,6 +42,7 @@
 +    }
 +    let selection = Selection()
 +    let selected = ticket.deletingLastPathComponent().appendingPathComponent("selected-transfer")
++    let window = ticket.deletingLastPathComponent().appendingPathComponent("transfer-window")
 +    if let open = panel as? NSOpenPanel {
 +      selection.changed = { urls in
 +        let result = urls.count == 1 && matches(urls[0]) ? path : "count " + String(urls.count)
@@ -54,12 +55,17 @@
 +      (panel as? NSOpenPanel)?.delegate = nil
 +      withExtendedLifetime(selection) {}
 +      try? FileManager.default.removeItem(at: selected)
++      try? FileManager.default.removeItem(at: window)
 +    }
 +    panel.directoryURL = folder
      self.panel = panel
      defer { self.panel = nil }
-@@ -240,4 +293,9 @@
+@@ -240,4 +295,13 @@
        panel.begin { continuation.resume(returning: $0) }
++      if panel is NSOpenPanel {
++        do { try String(panel.windowNumber).write(to: window, atomically: true, encoding: .utf8) }
++        catch { fatalError("Cannot report the open window") }
++      }
        NSApp.activate()
 +    }
 +    if response == .OK {

@@ -131,21 +131,29 @@ func filePoint(_ panel: AXUIElement, selection: String?) -> Never {
   }
   let point = CGPoint(x: visible.midX.rounded(), y: visible.midY.rounded())
   guard visible.contains(point) else { stop("Clipped file label \(visible)") }
-  guard
-    let windows = CGWindowListCopyWindowInfo(
-      [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]],
-    let front = windows.first(where: { windowFrame($0)?.contains(point) == true }),
-    let owner = front["kCGWindowOwnerPID"] as? pid_t
-  else { stop("Cannot identify the window at \(point), panel \(panelFrame)") }
-  guard owner == pid else {
-    stop("Window of PID \(owner) covers the label at \(point), expected \(pid), panel \(panelFrame)")
-  }
-  // WindowServer can omit titles. In that case require the exact bounds
-  // of the focused AX window whose title we already checked.
-  if let name = front["kCGWindowName"] as? String, !name.isEmpty {
-    guard name == title else { stop("Another window covers the file label") }
-  } else if windowFrame(front) != panelFrame {
-    stop("Window over \(point) has bounds \(String(describing: windowFrame(front))), panel \(panelFrame)")
+  // A window can cover this point and ignore mouse events. Ask AppKit
+  // which window would receive the click, using its bottom-left origin.
+  guard let screen = NSScreen.screens.first else { stop("Missing primary screen") }
+  let location = NSPoint(x: point.x, y: screen.frame.maxY - point.y)
+  let hit = NSWindow.windowNumber(at: location, belowWindowWithWindowNumber: 0)
+  guard let number = CGWindowID(exactly: hit), number != kCGNullWindowID,
+    let windows = CGWindowListCopyWindowInfo(.optionIncludingWindow, number) as? [[String: Any]],
+    let front = windows.first, front["kCGWindowNumber"] as? Int == hit,
+    let owner = front["kCGWindowOwnerPID"] as? pid_t,
+    let box = windowFrame(front), box.contains(point)
+  else { stop("Cannot identify window \(hit) at \(point), panel \(panelFrame)") }
+  // The open panel can belong to a view service. Match the window
+  // number reported by the live NSOpenPanel in the hosted app.
+  let record = URL(fileURLWithPath: home).appendingPathComponent("transfer-window")
+  let expected = (try? String(contentsOf: record, encoding: .utf8)).flatMap(Int.init)
+  let name = front["kCGWindowName"] as? String ?? ""
+  guard let expected, expected > 0 ? expected == hit : owner == pid,
+    name.isEmpty || name == title,
+    box == panelFrame || (name == title && owner == pid)
+  else {
+    let app = NSRunningApplication(processIdentifier: owner)?.bundleIdentifier ?? "unknown"
+    stop("Hit window \(hit) of PID \(owner) (\(app)) at \(point), bounds \(box), "
+      + "expected \(expected ?? -1) for PID \(pid), panel \(panelFrame)")
   }
   print(Int(point.x), Int(point.y))
   exit(0)
