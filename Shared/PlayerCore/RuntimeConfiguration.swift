@@ -368,6 +368,7 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
         environment, cache: cache, layers: files.layers)
     }
     process.environment = environment
+    PlayerData.current.removeDeadRuntimes()
     // Keep even the longest hybrid vsock name below Darwin's 104-byte sun_path.
     var template = PlayerData.current.runtimeTemplate.path.utf8CString
     guard
@@ -397,9 +398,10 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
       arguments += ["--gpu", "gfxstream", "--gfxstream-dir", renderer.path]
     }
     let log: EngineLog
+    let mark: RuntimeMark
     do {
       try InstanceEngine.checkRuntime(runtime, outside: instance)
-      try Data().write(to: PlayerData.runtimeMarker(runtime), options: .withoutOverwriting)
+      mark = try RuntimeMark(in: runtime)
       arguments += try files.boot.arguments(in: runtime)
       log = try EngineLog(folder: instance)
       let output = try log.handle()
@@ -434,7 +436,7 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     } ?? FileHandle.nullDevice
     return RuntimePlan(
       runtime: runtime, selection: selected, process: process, camera: options.camera,
-      identity: tools.identity, log: log, snapshot: snapshot, lock: lock,
+      identity: tools.identity, log: log, snapshot: snapshot, lock: lock, mark: mark,
       channel: channel, engineEnd: engineEnd)
   }
 }
@@ -451,6 +453,8 @@ public struct RuntimePlan: Sendable {
   public let snapshot: InstanceSnapshot?
   /// Released by cleanUp once the engine exits.
   let lock: InstanceLock?
+  /// Tells the next start that the runtime folder is in use.
+  var mark: RuntimeMark?
   /// The only way to an engine that has no named sockets.
   public var channel: EngineChannel?
   /// The engine's end of the channel, until it has started.

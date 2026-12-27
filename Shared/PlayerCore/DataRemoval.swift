@@ -471,7 +471,7 @@ extension PlayerData {
       let url = temporary.appending(component: name)
       if Scratch.allCases.contains(where: { $0.owns(name) }) {
         plan.add(url, .caches)
-      } else if name.hasPrefix(Self.runtimePrefix), name.utf8.count == Self.runtimePrefix.utf8.count + 6,
+      } else if Self.isRuntimeName(name),
         let folder = try? status(url), folder.st_mode & S_IFMT == S_IFDIR,
         let marker = try? status(Self.runtimeMarker(url)), marker.st_mode & S_IFMT == S_IFREG
       {

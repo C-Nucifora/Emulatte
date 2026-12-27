@@ -12,7 +12,7 @@ import Synchronization
 ///
 /// The owner must call `close()`. Until the connection ends, its dispatch
 /// source keeps this object alive.
-final class LineSocket: Sendable {
+package final class LineSocket: Sendable {
   static let lineBytes = 1 << 20
   typealias LineHandler = @Sendable (String) throws(EngineError) -> Void
   typealias EndHandler = @Sendable (EngineError) -> Void
@@ -157,7 +157,7 @@ final class LineSocket: Sendable {
     #endif
   }
 
-  static func connect(
+  package static func connect(
     to path: String, makeSocket: (Int32, Int32, Int32) -> Int32 = socket
   ) throws(EngineError) -> Int32 {
     var address = sockaddr_un()

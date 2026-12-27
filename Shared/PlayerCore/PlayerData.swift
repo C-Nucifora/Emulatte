@@ -103,6 +103,9 @@ package struct PlayerData: Sendable {
   // Keep the short name for sockaddr_un. The prefix alone is not proof of ownership.
   static let runtimePrefix = "ap."
   var runtimeTemplate: URL { temporary.appending(component: Self.runtimePrefix + "XXXXXX") }
+  static func isRuntimeName(_ name: String) -> Bool {
+    name.hasPrefix(runtimePrefix) && name.utf8.count == runtimePrefix.utf8.count + 6
+  }
   static func runtimeMarker(_ runtime: URL) -> URL {
     runtime.appending(component: ".emulatte-runtime")
   }
