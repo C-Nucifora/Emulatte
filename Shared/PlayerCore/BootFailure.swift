@@ -33,6 +33,7 @@ public enum BootFailure {
     #endif
     guard let failure = error as? EngineError else { return error.localizedDescription }
     switch failure {
+    case .connectionRefused(LinkRefusal.tooMany.rawValue): return LinkRefusal.tooManyText
     case .untrustedPeer:
       return "Another program answered in place of Android. Emulatte sent it nothing. Stop Android and start it again."
     case .cannotConnect:

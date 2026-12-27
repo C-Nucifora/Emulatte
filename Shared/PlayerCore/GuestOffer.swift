@@ -159,6 +159,7 @@ extension ManagerLink {
     case .notInstalled: return PlayerError("This app is no longer installed in Android.")
     case .cannotOpen: return GuestOfferError.unsupported
     case .noPanel: return PlayerError("This window no longer has its Android display. Open the app again.")
+    case .tooMany: return PlayerError(LinkRefusal.tooManyText)
     case .failed, nil: return PlayerError("Android didn’t accept the request.")
     }
   }

@@ -186,6 +186,62 @@ struct ManagerLinkTests {
       after: LinkRecord.bytes(of: .launch, id: 1), passing: OwnedDescriptor(open("/dev/null", O_RDONLY)))
   }
 
+  @Test func aLauncherCanOnlyHaveSoManyRequestsWaiting() async throws {
+    let held = Mutex<[LauncherConnection.Reply]>([])
+    let pair = try Pair { _, reply in held.withLock { $0.append(reply) } }
+    let answers = AsyncStream.makeStream(of: UInt8.self)
+    func post() {
+      pair.link.post(.launch) { result in
+        if case .success(.refused(let code)) = result { answers.continuation.yield(code) }
+        if case .success(.done) = result { answers.continuation.yield(0) }
+      }
+    }
+    for _ in 0...LauncherConnection.waitingLimit { post() }
+    var iterator = answers.stream.makeAsyncIterator()
+    // Only the one too many is refused, and the others still wait.
+    #expect(await iterator.next() == LinkRefusal.tooMany.rawValue)
+    #expect(held.withLock { $0.count } == LauncherConnection.waitingLimit)
+    // Room again as soon as the answers have gone out.
+    for reply in held.withLock({ replies in
+      defer { replies = [] }
+      return replies
+    }) { reply(.done) }
+    for _ in 0..<LauncherConnection.waitingLimit { #expect(await iterator.next() == 0) }
+    post()
+    while held.withLock({ $0.isEmpty }) { try await Task.sleep(for: .milliseconds(1)) }
+    #expect(held.withLock { $0.count } == 1)
+    let text = EngineError.connectionRefused(result: LinkRefusal.tooMany.rawValue)
+    #expect(text.localizedDescription == LinkRefusal.tooManyText)
+  }
+
+  /// Otherwise its unread answers would pile up in the manager.
+  @Test func aLauncherThatNeverReadsLosesItsLink() async throws {
+    let (one, other) = try OwnedDescriptor.socketPair()
+    let ended = AsyncStream.makeStream(of: Void.self)
+    let manager = LauncherConnection(
+      one,
+      onRequest: { _, reply in
+        reply(.done)
+      }, onEnd: { ended.continuation.finish() })
+    let writer = Task.detached {
+      var id: UInt64 = 0
+      while true {
+        id += 1
+        let bytes = LinkRecord.bytes(of: .cancelDrop, id: id)
+        #if canImport(Darwin)
+          let flags: Int32 = 0
+        #else
+          let flags = Int32(MSG_NOSIGNAL)
+        #endif
+        guard send(other.descriptor, bytes, bytes.count, flags) == bytes.count else { return id }
+      }
+    }
+    for await _ in ended.stream {}
+    let sent = await writer.value
+    #expect(sent > UInt64(LauncherConnection.waitingLimit))
+    manager.close()
+  }
+
   @Test func aTextTooLongIsNotSent() async throws {
     let pair = try Pair { _, reply in reply(.done) }
     let limit = LinkRecord.maximumText
