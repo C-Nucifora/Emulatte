@@ -61,9 +61,29 @@ func button(_ root: AXUIElement, _ label: String) -> AXUIElement? {
   find(root, kAXButtonRole) { labelled($0, label) && value($0, kAXEnabledAttribute) as? Bool == true }
 }
 
-// Use Go to Folder with a complete filename. Select All picked
-// five items even though the visible folder held only the test file.
-func key(_ code: CGKeyCode) -> Never {
+// Type the initial in the focused file list. AppKit must then report
+// exactly the expected file before the driver can press Send.
+func selectFile(_ app: AXUIElement, selection: String?) -> Never {
+  guard let item = value(app, kAXFocusedUIElementAttribute) else { stop("No focused item") }
+  let list = item as! AXUIElement
+  let role = value(list, kAXRoleAttribute) as? String ?? "unknown"
+  guard [kAXListRole, kAXOutlineRole, kAXTableRole, kAXBrowserRole].contains(role) else {
+    stop("Waiting for the file list, focus \(role)")
+  }
+  let code: CGKeyCode
+  switch path.lastPathComponent {
+  case "picture.png": code = 35  // P
+  case "note.txt": code = 45  // N
+  default: stop("Unexpected upload name")
+  }
+  if reading {
+    if args.last == "selected" {
+      let count = selection.flatMap { $0.hasPrefix("count ") ? $0 : nil } ?? "no match"
+      stop("Waiting for selection in \(role), \(count)")
+    }
+    report("folder", list)
+  }
+  guard args[1] == "select" else { stop("No file selected") }
   var file = stat()
   guard prompt == "Send",
     (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) == [path.lastPathComponent],
@@ -107,23 +127,6 @@ else { stop("Waiting for \(title)") }
 // AppKit can present a validation error as a sheet or a separate alert.
 let sheet = find(panel, kAXSheetRole) { _ in true }
 if let dialog = sheet ?? windows.first(where: { !CFEqual($0, panel) && CFEqual($0, focused) }) {
-  if prompt == "Send" {
-    guard let field = find(dialog, kAXTextFieldRole, where: {
-      value($0, kAXFocusedAttribute) as? Bool == true
-        && value($0, kAXSubroleAttribute) as? String != "AXSearchField"
-    }) else { stop("Waiting for the path field in Go to Folder") }
-    let exact = value(field, kAXValueAttribute) as? String == path.path
-    if reading { report(exact ? "entered" : "path", dialog) }
-    if args[1] == "enter" {
-      if !exact {
-        let result = AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, path.path as CFString)
-        guard result == .success else { stop("Cannot enter the path, AX error \(result.rawValue)") }
-      }
-      exit(0)
-    }
-    guard args[1] == "go", exact else { stop("Unexpected path in Go to Folder") }
-    key(36)  // Return
-  }
   let message = "Emulatte does not replace files. Choose a name that is not already used."
   if find(dialog, kAXStaticTextRole, where: { labelled($0, message) }) != nil, button(dialog, "OK") != nil {
     report("refused", dialog, allowing: ["OK"])
@@ -156,19 +159,6 @@ if !selected {
     stop("Waiting for the test folder, selection \(count), \(prompt) enabled \(send)")
   }
 }
-if prompt == "Send" && !selected {
-  if reading {
-    if args.last == "opening" {
-      guard let item = value(app, kAXFocusedUIElementAttribute) else { stop("No focused item") }
-      let field = item as! AXUIElement
-      let role = value(field, kAXRoleAttribute) as? String ?? "unknown"
-      let subrole = value(field, kAXSubroleAttribute) as? String ?? "unknown"
-      stop("Waiting for Go to Folder, focus \(role) \(subrole)")
-    }
-    report("folder", panel)
-  }
-  guard args[1] == "select" else { stop("No file selected") }
-  key(44)  // Typing / opens Go to Folder.
-}
+if prompt == "Send" && !selected { selectFile(app, selection: selection) }
 guard button(panel, prompt) != nil else { stop("Waiting for \(prompt)") }
 report("ready", panel, allowing: [prompt, "Cancel"])

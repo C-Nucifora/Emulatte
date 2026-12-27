@@ -92,11 +92,7 @@ def walk(manager, tool, wait, events, guest, env, reads):
                                 and (prompt == "Send" or "Android System" in titles()))
         if state == "folder":
             panel("select", manager, prompt, path)
-            wait("Go to Folder is open", lambda: current("opening") in ("path", "entered"))
-            panel("enter", manager, prompt, path)
-            wait("Go to Folder shows the exact path", lambda: current() == "entered")
-            panel("go", manager, prompt, path)
-        wait(f"{prompt} ready for {path}", lambda: current() == "ready")
+        wait(f"{prompt} ready for {path}", lambda: current("selected") == "ready")
 
     def send(name, data, *, image):
         path = Path(tempfile.mkdtemp(prefix="transfer-", dir=home)) / name
