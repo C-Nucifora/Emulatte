@@ -158,7 +158,10 @@ A stable nonblank app with a resumed activity on its display is
 `healthy_stable`. It can be waiting at a menu or a first-run dialog.
 A resumed Android permission activity gives
 `permission_prompt` when its caller or task ties it to the tested app on
-that display. The runner never answers it. The current manifest has no
+that display. For older apps, Android can ask about notifications on the
+app's behalf. The runner checks that the system opened that dialog and
+that the app is directly underneath it in the same task.
+The runner never answers it. The current manifest has no
 permission response instructions. Other dialogs and responsiveness still
 need a person. Without foreground evidence, the runner reports a stable
 picture as `stable`.

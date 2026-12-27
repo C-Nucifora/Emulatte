@@ -199,29 +199,45 @@ def app_picture(engine, start, before, size, package, log):
 
 def permission_for(record, body, package):
     """Tie a resumed permission dialog to the caller on this display."""
-    dialog = re.search(r"\b(?:com\.android|com\.google\.android)\.(?:permissioncontroller|packageinstaller)"
-                       r"/[\w.]*\.GrantPermissionsActivity\b", record)
+    dialog = re.search(r"(?<![\w.])com\.(?:google\.)?android\.(?:permissioncontroller|packageinstaller)"
+                       r"/[\w.]*\.GrantPermissionsActivity(?=\s|}|$)", record)
     if not dialog:
         return False
     component = re.escape(dialog[0])
+    activity = re.search(r"ActivityRecord\{(\S+)", record)
     task = re.search(r"\bt(\d+)\b", record)
-    target = re.escape(package)
+    history = history_entries(body)
+
+    def in_task(entry):
+        header = entry.partition("\n")[0]
+        return bool(task and re.search(r"^ActivityRecord\{[^}]*\s" + re.escape(package)
+                                       + r"/[^\n}]*\bt" + task[1] + r"\b", header))
+
     # AOSP prints the caller in the activity history. Some builds only
     # include the task number on the dialog and the activity underneath it.
-    for entry in history_entries(body):
-        header = entry.splitlines()[0]
-        if not re.search(component + r"\b", header):
+    saw_dialog = False
+    for index, entry in enumerate(history):
+        header = entry.partition("\n")[0]
+        if not re.search(r"\s" + component + r"(?=\s|})", header):
             continue
         if task and not re.search(r"\bt" + task[1] + r"\b", header):
             continue
+        saw_dialog = True
+        if activity and not header.startswith("ActivityRecord{" + activity[1] + " "):
+            continue
         caller = re.search(r"\blaunchedFromPackage=([\w.]+)", entry)
+        # Android asks about notifications on behalf of older apps. The
+        # system is the caller, so check the activity just under its dialog.
+        if re.search(r"\bact=android\.content\.pm\.action\.REQUEST_PERMISSIONS_FOR_OTHER(?=\s|})", entry):
+            return bool(caller and caller[1] == "android" and re.search(r"\blaunchedFromUid=1000\b", entry)
+                        and index + 1 < len(history) and in_task(history[index + 1]))
         if caller:
             return caller[1] == package
         caller = re.search(r"\bresultTo=ActivityRecord\{[^\n}]*?\b([\w.]+)/", entry)
         if caller:
             return caller[1] == package
-    return bool(task and re.search(r"ActivityRecord\{[^\n}]*?\b" + target
-                                   + r"/[^\n}]*?\bt" + task[1] + r"\b", body))
+        return index + 1 < len(history) and in_task(history[index + 1])
+    return not saw_dialog and any(in_task(entry) for entry in history)
 
 
 def activity_state(dump, display, package):

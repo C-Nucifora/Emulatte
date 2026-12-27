@@ -65,6 +65,38 @@ class ObservationTests(unittest.TestCase):
         self.assertEqual(activity_state(local.replace("GrantPermissionsActivity", "Settings")
                                        + task, 7, "org.example"), "other")
 
+    def test_android_can_request_notification_permission_for_an_older_app(self):
+        dialog = "com.android.permissioncontroller/.permission.ui.GrantPermissionsActivity"
+        prompt = (f"Display #4\n    topResumedActivity=ActivityRecord{{17 u0 {dialog} t11}}\n"
+                  f"    * Hist  #1: ActivityRecord{{17 u0 {dialog} t11}}\n"
+                  "      launchedFromUid=1000 launchedFromPackage=android userId=0\n"
+                  "      Intent { act=android.content.pm.action.REQUEST_PERMISSIONS_FOR_OTHER "
+                  "pkg=com.android.permissioncontroller (has extras) }\n")
+        app = "    * Hist  #0: ActivityRecord{18 u0 org.example/.Game t11}\n"
+        self.assertEqual(activity_state(prompt + app, 4, "org.example"), "permission_prompt")
+        for dump in (prompt, prompt + "Display #0\n" + app, prompt + app.replace("t11", "t110"),
+                     prompt + app.replace("org.example", "net.org.example"),
+                     prompt.replace("Hist  #1: ActivityRecord{17", "Hist  #1: ActivityRecord{16") + app,
+                     prompt.replace("launchedFromPackage=android ", "") + app,
+                     prompt.replace("_FOR_OTHER", "") + app,
+                     prompt.replace("_FOR_OTHER", "_FOR_OTHER.extra") + app,
+                     prompt.replace(dialog, "net." + dialog) + app,
+                     prompt.replace("=android user", "=org.other user") + app,
+                     prompt.replace("Uid=1000 ", "Uid=10001 ") + app,
+                     prompt + app.replace("org.example", "org.other") + app):
+            with self.subTest(dump=dump):
+                self.assertEqual(activity_state(dump, 4, "org.example"), "other")
+
+    def test_an_old_permission_request_in_the_same_task_is_not_the_resumed_one(self):
+        dialog = "com.android.permissioncontroller/.permission.ui.GrantPermissionsActivity"
+        history = (f"Display #4\n    topResumedActivity=ActivityRecord{{17 u0 {dialog} t11}}\n"
+                   f"    * Hist  #2: ActivityRecord{{16 u0 {dialog} t11}}\n"
+                   "      launchedFromPackage=org.example\n"
+                   f"    * Hist  #1: ActivityRecord{{17 u0 {dialog} t11}}\n"
+                   "      launchedFromPackage=org.other\n")
+        self.assertEqual(activity_state(history, 4, "org.example"), "other")
+        self.assertEqual(activity_state(history, 4, "org.other"), "permission_prompt")
+
     def observe(self, events, ring):
         class Display:
             layout = getattr(ring, "layout", None)
