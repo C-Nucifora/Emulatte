@@ -62,58 +62,23 @@ func button(_ root: AXUIElement, _ label: String) -> AXUIElement? {
   find(root, kAXButtonRole) { labelled($0, label) && value($0, kAXEnabledAttribute) as? Bool == true }
 }
 
-// An icon is a group inside a list. In other views a file has its own row.
-// AppKit can advertise a writable selection and refuse to set it.
-struct FileRow {
-  let item: AXUIElement
-  let container: AXUIElement
-
-  var selected: Bool {
-    for attribute in [kAXSelectedChildrenAttribute, kAXSelectedRowsAttribute] {
-      if let items = value(container, attribute) as? [AXUIElement], !items.isEmpty {
-        return items.count == 1 && CFEqual(items[0], item)
-      }
-    }
-    return value(item, kAXSelectedAttribute) as? Bool == true
+// Use Go to Folder with a complete filename. Select All picked
+// five items even though the visible folder held only the test file.
+func key(_ code: CGKeyCode, flags: CGEventFlags = []) -> Never {
+  var file = stat()
+  guard prompt == "Send",
+    (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) == [path.lastPathComponent],
+    lstat(path.path, &file) == 0, file.st_mode & S_IFMT == S_IFREG,
+    CGPreflightPostEventAccess(), NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+    let source = CGEventSource(stateID: .hidSystemState),
+    let down = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: true),
+    let up = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false)
+  else { stop("Cannot select the one test file") }
+  for event in [down, up] {
+    event.flags = flags
+    event.post(tap: .cghidEventTap)
   }
-
-  // The panel service can return a different accessibility element at the
-  // centre of an icon label. Use Select All in a folder with exactly one file.
-  func select() {
-    var file = stat()
-    guard (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) == [path.lastPathComponent],
-      lstat(path.path, &file) == 0, file.st_mode & S_IFMT == S_IFREG,
-      CGPreflightPostEventAccess(), NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
-      let source = CGEventSource(stateID: .hidSystemState),
-      let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
-      let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false)
-    else { stop("Cannot select the one test file") }
-    for event in [down, up] {
-      event.flags = .maskCommand
-      event.post(tap: .cghidEventTap)
-    }
-  }
-}
-
-func fileRow(_ panel: AXUIElement) -> FileRow {
-  for role in [kAXStaticTextRole, kAXTextFieldRole, kAXCellRole, kAXRowRole] {
-    guard let label = find(panel, role, inList: true, where: {
-      labelled($0, path.lastPathComponent)
-        || labelled($0, path.deletingPathExtension().lastPathComponent)
-    }) else { continue }
-    var item = label
-    while !CFEqual(item, panel) {
-      guard let next = value(item, kAXParentAttribute), !CFEqual(item, next) else { break }
-      let parent = next as! AXUIElement
-      if let role = value(parent, kAXRoleAttribute) as? String,
-        [kAXListRole, kAXOutlineRole, kAXTableRole].contains(role)
-      {
-        return FileRow(item: item, container: parent)
-      }
-      item = parent
-    }
-  }
-  stop("Waiting for \(path.lastPathComponent) in the open panel")
+  exit(0)
 }
 
 // Recheck the expected state in the same invocation that presses the button.
@@ -143,6 +108,23 @@ else { stop("Waiting for \(title)") }
 // AppKit can present a validation error as a sheet or a separate alert.
 let sheet = find(panel, kAXSheetRole) { _ in true }
 if let dialog = sheet ?? windows.first(where: { !CFEqual($0, panel) && CFEqual($0, focused) }) {
+  if prompt == "Send" {
+    guard let field = find(dialog, kAXTextFieldRole, where: {
+      value($0, kAXFocusedAttribute) as? Bool == true
+        && value($0, kAXSubroleAttribute) as? String != "AXSearchField"
+    }) else { stop("Waiting for the path field in Go to Folder") }
+    let exact = value(field, kAXValueAttribute) as? String == path.path
+    if reading { report(exact ? "entered" : "path", dialog) }
+    if args[1] == "enter" {
+      if !exact {
+        let result = AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, path.path as CFString)
+        guard result == .success else { stop("Cannot enter the path, AX error \(result.rawValue)") }
+      }
+      exit(0)
+    }
+    guard args[1] == "go", exact else { stop("Unexpected path in Go to Folder") }
+    key(36)  // Return
+  }
   let message = "Emulatte does not replace files. Choose a name that is not already used."
   if find(dialog, kAXStaticTextRole, where: { labelled($0, message) }) != nil, button(dialog, "OK") != nil {
     report("refused", dialog, allowing: ["OK"])
@@ -176,14 +158,14 @@ if !selected {
   }
 }
 if prompt == "Send" && !selected {
-  let row = fileRow(panel)
-  if !row.selected {
-    if reading { report("folder", panel) }
-    guard args[1] == "select", args.count == 5 else { stop("No file selected") }
-    row.select()
-    exit(0)
-  }
-  if args[1] == "select" { exit(0) }
+  guard [kAXStaticTextRole, kAXTextFieldRole, kAXCellRole, kAXRowRole].contains(where: { role in
+    find(panel, role, inList: true) {
+      labelled($0, path.lastPathComponent) || labelled($0, path.deletingPathExtension().lastPathComponent)
+    } != nil
+  }) else { stop("Waiting for \(path.lastPathComponent) in the open panel") }
+  if reading { report("folder", panel) }
+  guard args[1] == "select" else { stop("No file selected") }
+  key(5, flags: [.maskCommand, .maskShift])  // Command-Shift-G
 }
 guard button(panel, prompt) != nil else { stop("Waiting for \(prompt)") }
 report("ready", panel, allowing: [prompt, "Cancel"])

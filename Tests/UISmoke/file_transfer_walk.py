@@ -92,6 +92,10 @@ def walk(manager, tool, wait, events, guest, env, reads):
                                 and (prompt == "Send" or "Android System" in titles()))
         if state == "folder":
             panel("select", manager, prompt, path)
+            wait("Go to Folder is open", lambda: current() in ("path", "entered"))
+            panel("enter", manager, prompt, path)
+            wait("Go to Folder shows the exact path", lambda: current() == "entered")
+            panel("go", manager, prompt, path)
         wait(f"{prompt} ready for {path}", lambda: current() == "ready")
 
     def send(name, data, *, image):
