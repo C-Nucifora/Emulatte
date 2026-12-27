@@ -150,6 +150,10 @@ if [[ -z ${RENDERER_SKIP_TESTS:-} ]]; then
         -framework Metal -framework Foundation -o "$work/bc_3d_test"
     "$work/bc_3d_test" "$out" 2> "$work/bc_3d_test.log" ||
         { tail -n 30 "$work/bc_3d_test.log" >&2; exit 1; }
+    "${compile[@]}" -isystem headers/include "$root/Tests/Renderer/parallel_pipeline_test.cpp" \
+        -o "$work/parallel_pipeline_test"
+    "$work/parallel_pipeline_test" "$out" 2> "$work/parallel_pipeline_test.log" ||
+        { tail -n 30 "$work/parallel_pipeline_test.log" >&2; exit 1; }
 fi
 if [[ -z ${RENDERER_SKIP_TESTS:-} && -f $tests/sequence_number_test.cpp ]]; then
     "${compile[@]}" -I gfxstream/host/common/include -I gfxstream/common/base/include \

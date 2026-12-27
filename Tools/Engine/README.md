@@ -161,9 +161,11 @@ It applies the patches in [renderer-patches](renderer-patches) to gfxstream in o
 
 ### Tests in the build
 
-After signing the libraries, the script checks the MoltenVK symbols and embedded shader source for the excluded decoder. It runs four tests against the new renderer. The tests use this Mac's GPU, open no window and start no guest. If one fails, the script stops and `build/Renderer` stays as it was. The test programs stay out of the app.
+After signing the libraries, the script checks the MoltenVK symbols and embedded shader source for the excluded decoder. It runs five tests against the new renderer. The tests use this Mac's GPU, open no window and start no guest. If one fails, the script stops and `build/Renderer` stays as it was. The test programs stay out of the app.
 
 [`bc_3d_test`](../../Tests/Renderer/bc_3d_test.cpp) reports BC, ETC2 and EAC format support. It asks Metal and Vulkan about BC compression on the same GPU and fails if they disagree. If Metal supports BC, the test requires at least one 3D BC1, BC2 or BC3 format to copy to the GPU and back. It checks two mip levels and the padding between rows and slices for each supported format. Compare its output on the same Mac before and after changing MoltenVK.
+
+[`parallel_pipeline_test`](../../Tests/Renderer/parallel_pipeline_test.cpp) builds four compute pipelines from one shader module in parallel. It then merges the pipeline cache while workers add four more modules. After destroying the source cache, it builds all eight pipelines again and checks that MoltenVK reports a shader cache hit for each. It checks the GPU result on all 16 dispatches.
 
 The gfxstream patches supply `sequence_number_test`, `surface_copy_test` and `draw_count_test`. `sequence_number_test` also checks patch 0008's rule for commands that make pipelines, with and without `AVO_PARALLEL_PIPELINES`. It uses no GPU and no driver, so it cannot show what MoltenVK does with two pipelines at once.
 

@@ -170,7 +170,7 @@ diff -ru "$work/original" Tools/Engine/renderer-patches
 Tools/Engine/build-renderer.sh
 ```
 
-The build runs `bc_3d_test`, `sequence_number_test`, `surface_copy_test` and `draw_count_test`. They need the Mac's GPU. Leave `RENDERER_SKIP_TESTS` unset.
+The build runs `bc_3d_test`, `parallel_pipeline_test`, `sequence_number_test`, `surface_copy_test` and `draw_count_test`. They need the Mac's GPU. Leave `RENDERER_SKIP_TESTS` unset.
 
 ### UI smoke, on macOS
 
