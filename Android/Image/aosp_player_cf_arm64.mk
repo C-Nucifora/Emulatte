@@ -62,6 +62,10 @@ PRODUCT_PRODUCT_PROPERTIES += \
 # Zero clears the fallback. A missing property would default to 60 again.
 PRODUCT_PRODUCT_PROPERTIES += ro.surface_flinger.game_default_frame_rate_override=0
 
+# With this on, each display connection sends one rate event per display to every
+# listener. From about seven displays that can crowd out system_server's hotplug.
+PRODUCT_PRODUCT_PROPERTIES += ro.surface_flinger.enable_frame_rate_override=false
+
 # Report boot progress, load the balloon driver, set up OBB access and remove the A+B shortcut.
 PRODUCT_COPY_FILES += \
     vendor/emulatte/Image/init/init.emulatte-milestones.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/init.emulatte-milestones.rc \

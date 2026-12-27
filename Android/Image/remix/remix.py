@@ -152,7 +152,7 @@ def unpack_tools(cache, inputs):
     os.environ["PATH"] = os.pathsep.join([*tools, os.environ["PATH"]])
 
 
-def image_features(files):
+def image_features(files, properties):
     installed = {entry["destination"]: entry["source"] for entry in files}
     words = []
     if "vendor/etc/external_camera_config.xml" in installed:
@@ -166,6 +166,8 @@ def image_features(files):
         words.append("virtio-balloon")
     if "vendor/etc/init/init.emulatte-milestones.rc" in installed:
         words.append("milestones")
+    if properties.get("product", {}).get("ro.surface_flinger.enable_frame_rate_override") == "false":
+        words.append("quiet-display-events")
     if "system_ext/etc/permissions/privapp-permissions-org.local.emulatte.guest-vdm.xml" in installed:
         words.append("vdm")
     return " ".join(words)
@@ -198,7 +200,7 @@ def stamp(manifest, build, path, apex=None):
     set_stamp(manifest, {"ro.emulatte.revision": revision,
                          "ro.emulatte.payload_sha256": sha256(path),
                          "ro.emulatte.stock_build": build,
-                         "ro.emulatte.features": image_features(manifest["files"])})
+                         "ro.emulatte.features": image_features(manifest["files"], manifest["properties"])})
 
 
 def main(argv):

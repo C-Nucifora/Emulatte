@@ -82,7 +82,7 @@ class MicroGTests(unittest.TestCase):
         makefile = "vendor/emulatte/Image/microg/aosp_player_cf_arm64_microg.mk"
         default, product = parity.product_settings(), parity.product_settings(derived=makefile)
         manifest = repack.payload.load(repack.remix.HERE / "payload.json")
-        words = repack.remix.image_features(manifest["files"])
+        words = repack.remix.image_features(manifest["files"], manifest["properties"])
         manifest["properties"].setdefault("system_ext", {})[repack.FEATURES] = words
         repack.mark(manifest)
         added = {name: product[name].removeprefix(default[name]).split()

@@ -9,12 +9,15 @@ import unittest
 REMIX = Path(__file__).resolve().parents[2] / "Android/Image/remix"
 sys.path.insert(0, str(REMIX))
 import payload
+import remix
 
 HEAP = ("heapstartsize", "heapgrowthlimit", "heapsize", "heaptargetutilization",
         "heapminfree", "heapmaxfree")
 DEFAULT = ("8m", "192m", "512m", "0.6", "8m", "16m")
 LARGE = ("16m", "256m", "512m", "0.5", "8m", "32m")
 GAME_RATE = "ro.surface_flinger.game_default_frame_rate_override"
+RATE_SWITCH = "ro.surface_flinger.enable_frame_rate_override"
+WORD = "quiet-display-events"
 RULES = "system_ext/etc/init/init.emulatte-heap.rc"
 
 
@@ -28,6 +31,8 @@ class MachineDefaults(unittest.TestCase):
             system = (fs / "system/system/build.prop").read_text()
             vendor = (fs / "vendor/build.prop").read_text()
             product = (fs / "product/etc/build.prop").read_text()
+            stamp = (fs / "system_ext/etc/build.prop").read_text()
+            cls.words = re.search(r"^ro\.emulatte\.features=(.*)$", stamp, re.M)[1].split()
         else:
             source, = (f["source"] for f in data["files"] if f["destination"] == RULES)
             cls.rules = source.read_text()
@@ -35,6 +40,7 @@ class MachineDefaults(unittest.TestCase):
             system = f"{GAME_RATE}=60\n"
             vendor = payload.properties(system, data["properties"]["vendor"])
             product = payload.properties("", data["properties"]["product"])
+            cls.words = remix.image_features(data["files"], data["properties"]).split()
         cls.partitions = (system, vendor, product)
         cls.defaults = dict(re.findall(r"^dalvik\.vm\.(heap\w+)=(\S+)$", vendor, re.M))
 
@@ -67,3 +73,14 @@ class MachineDefaults(unittest.TestCase):
         rates = [[line for line in text.splitlines() if line.startswith(GAME_RATE + "=")]
                  for text in self.partitions]
         self.assertEqual(rates, [[f"{GAME_RATE}=60"], [f"{GAME_RATE}=60"], [f"{GAME_RATE}=0"]])
+
+    def test_frame_rate_override_is_off_and_named(self):
+        lines = [line for text in self.partitions for line in text.splitlines()
+                 if line.startswith(RATE_SWITCH)]
+        self.assertEqual(lines, [f"{RATE_SWITCH}=false"])
+        self.assertIn(f"{RATE_SWITCH}=false", self.partitions[2].splitlines())
+        self.assertIn(WORD, self.words)
+        # A source build reads its words from these files.
+        for path in REMIX.parent.glob("*/*features*.prop"):
+            with self.subTest(path=path.name):
+                self.assertIn(WORD, path.read_text().split())

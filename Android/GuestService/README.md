@@ -351,6 +351,7 @@ The [ranchu composer](https://android.googlesource.com/device/generic/goldfish/+
 | `vdm` | Virtual windows and companion setup on first use |
 | `microg` | microG in place of Google Play Services, with its [signature change](../Image/microg/README.md). The default image never lists it |
 | `milestones` | Init writes four [boot milestones](../Image/README.md#boot-milestones) to the kernel console |
+| `quiet-display-events` | Frame rate override is off, so a display connection does not [flood the system server with rate events](../Image/README.md#display-events) |
 
 The other fields are strings, including `sdk`. A missing property gives an empty string.
 

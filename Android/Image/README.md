@@ -132,9 +132,24 @@ After a cold boot, check `adb shell getprop ro.boot.ddr_size` and `adb shell get
 
 Cuttlefish sets `ro.surface_flinger.game_default_frame_rate_override=60` on both system and vendor. [Android loads product last](https://android.googlesource.com/platform/system/core/+/refs/tags/android-17.0.0_r2/init/property_service.cpp#1208), so the player's `0` wins. Removing the property would restore [GameManagerService's 60 Hz default](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/app/GameManagerService.java#1590).
 
-Zero [clears the fallback vote](https://android.googlesource.com/platform/frameworks/native/+/refs/tags/android-17.0.0_r2/services/surfaceflinger/Scheduler/LayerHistory.cpp#453). Game Mode interventions still take priority over valid app requests. A game without a request can follow the display rate set in Emulatte. On a 120 Hz display it can draw twice as many frames as at 60 Hz and use more power. The game and hardware still determine the actual rate.
+Zero [clears the fallback vote](https://android.googlesource.com/platform/frameworks/native/+/refs/tags/android-17.0.0_r2/services/surfaceflinger/Scheduler/LayerHistory.cpp#453). A game without a request can follow the display rate set in Emulatte. On a 120 Hz display it can draw twice as many frames as at 60 Hz and use more power. The game and hardware still determine the actual rate.
 
-Check `adb shell getprop ro.surface_flinger.game_default_frame_rate_override` for `0`. Compare frame pacing on a 120 Hz display with no app request and with an explicit 60 Hz request. The developer option to disable the default sends zero too, so toggling it cannot restore the stock vote.
+Check `adb shell getprop ro.surface_flinger.game_default_frame_rate_override` for `0`. Check that a game with no request follows a 120 Hz display. The developer option to disable the default sends zero too, so toggling it cannot restore the stock vote.
+
+### Display events
+
+The product sets `ro.surface_flinger.enable_frame_rate_override=false`. Unset means on. Each time a display connects, [SurfaceFlinger's scheduler](https://android.googlesource.com/platform/frameworks/native/+/refs/tags/android-17.0.0_r2/services/surfaceflinger/Scheduler/Scheduler.cpp#1843) can then post one `ModeAndFrameRateOverridesChanged` event for every display that is on. From about seven displays those events alone fill `system_server`'s 7-message buffer. SurfaceFlinger [drops](https://android.googlesource.com/platform/frameworks/native/+/refs/tags/android-17.0.0_r2/services/surfaceflinger/Scheduler/EventThread.cpp#793) a connected `Hotplug` that arrives at that moment, and the Mac window waits for a display that Android never announces.
+
+The composer offers one mode per display. With the override off, a selector [has nothing to switch](https://android.googlesource.com/platform/frameworks/native/+/refs/tags/android-17.0.0_r2/services/surfaceflinger/Scheduler/RefreshRateSelector.h#351) and works out no per-app rates. The same property sets the defaults for the touch timer and content detection, which turn off too. Neither has another mode to choose here.
+
+In a development guest, ten rounds of fifteen windows with the property unset lost 2 hotplug and 1,276 mode events on `system_server`'s connection. With `false` they lost none, and the median time to the last picture stayed 6.5 s.
+
+The price:
+
+- An app can no longer ask Android to hold it below the display's frame rate. `Surface.setFrameRate` does not slow its callbacks.
+- Game Mode's frame rate override has no effect, because it depends on the same switch.
+
+To check an image, confirm that `adb shell getprop ro.surface_flinger.enable_frame_rate_override` prints `false`. Clear logcat, then open and close fifteen windows ten times. Every window must show a picture. Take the system server's process ID from `adb shell pidof system_server` and search `adb logcat -d` for `Failed dispatching`. There must be no line for `Hotplug` or `ModeAndFrameRateOverridesChanged` whose connection names that `pid`.
 
 ### Bluetooth
 

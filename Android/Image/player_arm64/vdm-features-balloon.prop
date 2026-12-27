@@ -1,1 +1,1 @@
-ro.emulatte.features=external-camera keyboard virtio-balloon milestones vdm
+ro.emulatte.features=external-camera keyboard virtio-balloon milestones quiet-display-events vdm

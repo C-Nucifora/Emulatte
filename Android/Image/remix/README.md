@@ -139,6 +139,7 @@ The table lists changes from CI build 17174557. Product variables come from [aos
 | --- | --- |
 | `PRODUCT_SYSTEM_EXT_PROPERTIES` | Set `ro.egl.blobcache.multifile=true`, `ro.egl.blobcache.multifile_limit=134217728` and keep `ro.audio.ihaladaptervendorextension_enabled=true` on system_ext |
 | `PRODUCT_SYSTEM_EXT_PROPERTIES` | Set `debug.sf.isolate_display_refresh=true` on system_ext so [SurfaceFlinger](https://android.googlesource.com/platform/frameworks/native/+/593e3052380a5890d9c5fcefcda1e7275f6a2c01/services/surfaceflinger/SurfaceFlinger.cpp#3537) can skip idle displays when another display refreshes |
+| `PRODUCT_PRODUCT_PROPERTIES` | Turn [frame rate override off](../README.md#display-events) with `ro.surface_flinger.enable_frame_rate_override=false` on product |
 | `PRODUCT_PRODUCT_PROPERTIES` | Clear the [game frame rate default](../README.md#game-frame-rate) with `ro.surface_flinger.game_default_frame_rate_override=0` on product |
 | `PRODUCT_PRODUCT_PROPERTIES`, `LOCAL_AUDIO_PRODUCT_PACKAGE` | Set `aaudio.mmap_policy=1`, `aaudio.mmap_exclusive_policy=1` and, for [Bluetooth](../README.md#bluetooth), `bluetooth.profile.bap.broadcast.assist.enabled=false` and `bluetooth.profile.bap.broadcast.source.enabled=false` on product. Drop the inherited `aaudio.hw_burst_min_usec` |
 | `audio_hal.fcm_version=SYSTEM`, `audio_effects.mk` and audio packages | Stock already built the system_ext `android.hardware.audio.parameter_parser.example_service`, vendor `com.android.hardware.audio` APEX and effects |

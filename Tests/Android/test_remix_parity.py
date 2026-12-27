@@ -237,7 +237,7 @@ class RepackParity(unittest.TestCase):
 
         key = "ro.emulatte.features"
         self.assertEqual(product_line(self.product),
-                         f"{key}={remix.image_features(self.data['files'])}")
+                         f"{key}={remix.image_features(self.data['files'], self.data['properties'])}")
         load = ("exec_background u:r:modprobe:s0 root root -- /system/bin/modprobe "
                 "-d /system/lib/modules virtio_balloon.ko")
         with tempfile.TemporaryDirectory() as tmp:
@@ -246,9 +246,9 @@ class RepackParity(unittest.TestCase):
                      else entry for entry in self.data["files"]]
             for command, suffix in (("# " + load, ""), (load, " virtio-balloon")):
                 init.write_text(f"on early-init\n    {command}\n")
-                expected = "external-camera keyboard" + suffix + " milestones"
+                expected = "external-camera keyboard" + suffix + " milestones quiet-display-events"
                 self.assertEqual(product_line(product_settings(init)), f"{key}={expected}")
-                self.assertEqual(remix.image_features(files), expected)
+                self.assertEqual(remix.image_features(files, self.data['properties']), expected)
 
     def test_files_and_init(self):
         copies = (self.product["PRODUCT_COPY_FILES"] + " " +
@@ -291,9 +291,9 @@ class RepackParity(unittest.TestCase):
             expected.append(f"on {trigger}")
             expected.append(rf'    write /dev/kmsg "<6>emulatte-milestone: {word}"\n')
         self.assertEqual([line for line in source.read_text().splitlines() if line], expected)
-        self.assertIn("milestones", remix.image_features(files).split())
+        self.assertIn("milestones", remix.image_features(files, self.data['properties']).split())
         without = [f for f in files if f["destination"] != destination]
-        self.assertNotIn("milestones", remix.image_features(without).split())
+        self.assertNotIn("milestones", remix.image_features(without, self.data['properties']).split())
         for entry in without:
             if entry["destination"].endswith(".rc"):
                 self.assertNotIn("emulatte-milestone:", entry["source"].read_text())
@@ -493,7 +493,7 @@ esac
         self.assertEqual(data["files"], self.data["files"] + [
             dict(source=source, destination=f"system_ext/etc/permissions/{source.name}")])
         prop = ANDROID / product["TARGET_SYSTEM_EXT_PROP"].removeprefix("vendor/emulatte/")
-        self.assertEqual(prop.read_text().strip(), "ro.emulatte.features=" + remix.image_features(data["files"]))
+        self.assertEqual(prop.read_text().strip(), "ro.emulatte.features=" + remix.image_features(data["files"], data["properties"]))
 
     def test_framework_resources(self):
         self.assertEqual(self.product["PRODUCT_PACKAGE_OVERLAYS"], "vendor/emulatte/Image/overlay")
