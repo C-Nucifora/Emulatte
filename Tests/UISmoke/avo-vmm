@@ -3,6 +3,7 @@
 
 import argparse
 from decimal import Decimal
+import fcntl
 import hashlib
 import json
 import os
@@ -437,6 +438,23 @@ def disk_number(text):
     return int(text)
 
 
+def removal_state(instance, trace):
+    """Hold one state reply outside the inventory that the app checks twice."""
+    gate = Path(trace + ".hold-removal")
+    if not gate.is_file():
+        return False
+    with gate.open() as held:
+        if not instance.samefile(held.read()):
+            return False
+        gate.unlink()
+        with open(trace, "a") as log:
+            print(json.dumps(dict(removalState="waiting", instance=str(instance))), file=log, flush=True)
+            fcntl.flock(held, fcntl.LOCK_SH)
+            print("unreadable", flush=True)
+            print(json.dumps(dict(removalState="unreadable", instance=str(instance))), file=log)
+    return True
+
+
 def change(argv):
     """`state`, `update` and `update --revert`, which start nothing."""
     parser = argparse.ArgumentParser(allow_abbrev=False)
@@ -452,6 +470,9 @@ def change(argv):
     if args.if_unstarted is not None and (args.mode != "update" or not args.revert):
         parser.error("--if-unstarted requires update --revert")
     instances.check_folder(args.instance)
+    if args.mode == "state" and (trace := os.environ.get("SMOKE_TRACE")):
+        if removal_state(args.instance, trace):
+            return
     if args.mode == "update":
         if not args.avb_key or bool(args.images) == args.revert:
             parser.error("update takes IMAGES or --revert, and --avb-key")

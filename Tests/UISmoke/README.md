@@ -92,7 +92,11 @@ has the `disks-<n>` layout, `state`, `update`, `update --revert`, `update-confir
 
 On the GitHub-hosted Mac only, the driver waits for the manager, launchers
 and engine to exit. It starts a new manager with its own temporary home
-and cache, checks its lock there and confirms **Remove All Emulatte Data**.
+and cache and checks its lock there. On the first **Remove All Emulatte Data**
+attempt, [the simulator holds a state reply](removal_walk.py) until the driver
+sees a disabled **Please Wait** button. An unreadable reply must replace
+progress with the choice to keep the instances. The driver cancels, checks
+the original folder and record and confirms removal on a second attempt.
 It checks that a new instance, a preferences file, a graphics cache and a
 marked runtime folder are gone after quitting from the report. It records
 the runner’s preferences file metadata and checksum, then writes a unique
@@ -328,7 +332,13 @@ sends Command-Delete.
   stays selected with its own consent. The first instance’s decision stays
   until the driver removes its last dated copy. Removing the last live
   instance returns to setup.
-  The driver then removes the temporary preferences domain.
+* **Set Aside and Start Fresh.** On the hosted Mac, [set_aside.py](set_aside.py)
+  downloads the local test images in that same disposable manager. It starts
+  and stops Android, marks the data disk and breaks `instance.manifest`.
+  Cancel keeps the selected instance, folder listing and marker intact.
+  Confirming starts a different instance with zeroes where the marker was.
+  After shutdown, the dated folder still holds the original files and marker.
+  The driver removes the temporary preferences domain when the manager quits.
 * The manager, launchers and simulator exit normally. The driver checks the
   system and user log folders for new player, engine, Python and WindowServer
   crash reports.
@@ -463,7 +473,8 @@ Return never chooses the destructive button.
 
 The update walk keeps its own files in the artifact: `updates.jsonl`,
 `updates-player.log`, `updates-engine.log` and `updates-instance.log`, which is
-the last `Instance.json`. The launcher walk keeps `launchers.jsonl` and
+the last `Instance.json`. The hosted recovery walk records both simulated
+boots in `set-aside.jsonl`. The launcher walk keeps `launchers.jsonl` and
 `launchers-player.log`.
 
 Download the `ui-smoke` artifact for the simulator trace, player log and,

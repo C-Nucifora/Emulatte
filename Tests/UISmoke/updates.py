@@ -484,8 +484,8 @@ def walk(driver, program, output, home, stack, *, hosted=False):
     peer = Simulator(home.parent / "peer", faults={"status_unavailable"})
     attached = f"accessibilitySharing.attached.{peer.accessibility_instance.upper()}"
     attached_revision = peer.accessibility_revision.upper()
-    offline_trace = offline / "engine.jsonl"
-    env = dict(env, HOME=str(offline), CFFIXED_USER_HOME=str(offline), SMOKE_TRACE=str(offline_trace))
+    trace = output / "set-aside.jsonl" if hosted else offline / "engine.jsonl"
+    env = dict(env, HOME=str(offline), CFFIXED_USER_HOME=str(offline), SMOKE_TRACE=str(trace))
     configuration = json.dumps(dict(settings, selection=dict(id=first))).encode()
     executable, saved = sharing_manager(program, offline, env, stack, {
         "testRuntimeConfiguration": configuration, permission: revision, revoked: "revoked",
@@ -537,7 +537,7 @@ def walk(driver, program, output, home, stack, *, hosted=False):
     check(choices.get(permission) == "denied" and choices.get(revoked) == "revoked",
           "Withdrawal did not preserve the two instances' separate decisions")
     sharing_session = offline / "Library/Application Support/Emulatte/Session.json"
-    check(not offline_trace.exists() and not sharing_session.exists(),
+    check(not trace.exists() and not sharing_session.exists(),
           "The manager started Android during offline withdrawal")
 
     # With VoiceOver and Switch Control off, Settings may only inspect the attached guest.
@@ -755,4 +755,7 @@ def walk(driver, program, output, home, stack, *, hosted=False):
          lambda: not remaining.exists() and revoked not in (choices := saved()) and not selection(choices)
          and "Set up Android" in texts(presence=True) and enabled("Choose Android Folder…")
          and "Download Android" in (names := buttons()) and "Remove Instance…" not in names)
+    if hosted:
+        import set_aside
+        set_aside.walk(manager, tool, wait, sharing_session, events, selected, enabled)
     quit_manager()

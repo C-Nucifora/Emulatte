@@ -1280,6 +1280,8 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
 
     check(not running, f"Still running after shutdown: {list(running)}")
     if hosted and os.environ.get("EMULATTE_SMOKE_REMOVE_DATA") == "1":
+        import removal_walk
+
         # Removal clears the runner's real preferences even with a temporary home.
         verify_marker = None
         with removal_check(failures, "Runner preferences setup"):
@@ -1325,6 +1327,7 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
         tool("command", manager, "Emulatte", "Remove All Emulatte Data…")
         wait("Ready to remove test data", lambda: "Remove Emulatte data?" in (shown := texts("manager"))
              and "Emulatte removed the selected data" not in shown)
+        removal_walk.walk(manager, tool, wait, trace, events, instance)
 
         def report():
             labels = texts("manager")

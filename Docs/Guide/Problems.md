@@ -10,7 +10,7 @@ Open **Android Runtime** in the library. If you closed the library, click Emulat
 | A launcher belongs to an instance you removed or set aside | Choose **Move to Trash** to remove the launcher. If you restore the instance, open the app from the library to make a new launcher. |
 | **Emulatte couldn't read saved settings** | Click **Show in Finder**. [Check which settings changed](RecoveredSettings.md) before starting Android. |
 | The app details or game data list were too large | Close the window. Select the app in **Applications** and choose **File > Get Info** again. The game files you saw may be from the last successful check. |
-| **This Android instance can't start** | Use **Show in Finder** to identify the folder. Restore the whole instance from a backup if possible. **Set Aside and Start Fresh…** keeps the old folder and starts with empty data. It won't recover the old apps. |
+| **This Android instance can't start** | Use **Show in Finder** to identify the folder. Restore the whole instance from a backup if possible. **Set Aside and Start Fresh…** needs the Android image folder. If Emulatte asks for it, choose that folder first. Starting fresh keeps the old folder and starts Android with empty data. It won't recover the old apps. |
 | **This copy of Emulatte is incomplete. Reinstall Emulatte.** | Reinstall the Mac app. Keep your instance folders intact. |
 | Android can't finish starting or stopping because the Mac is full | [Free space](Storage.md#when-the-mac-disk-is-full) on the disk that holds Android, even if macOS still shows space left. Give Android time to try again. |
 | An install is waiting or failed | [Check installer messages](InstallProblems.md) before installing again. |
