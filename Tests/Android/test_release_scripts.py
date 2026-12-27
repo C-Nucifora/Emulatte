@@ -34,6 +34,9 @@ PROPERTIES = "Pkg.BuildId=gfxstream-test.moltenvk-patches-%s.patches-%s\n" % (MV
 SPEC = importlib.util.spec_from_file_location("check_licenses", RELEASE / "check-licenses.py")
 check_licenses = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(check_licenses)
+SPEC = importlib.util.spec_from_file_location("extract_layer", RELEASE / "extract-layer.py")
+extract_layer = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(extract_layer)
 SPEC = importlib.util.spec_from_file_location("avb_key", RELEASE / "avb-key.py")
 avb_key = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(avb_key)
@@ -44,6 +47,9 @@ sys.path.insert(0, str(ROOT / "Tests/Fixtures"))
 import image_fixture
 
 LIBRARIES = ("libgfxstream_backend", "libvulkan", "libMoltenVK", "libVkLayer_avo_native_astc")
+LAYER = (RELEASE / "VkLayer_avo_native_astc.json").read_bytes().strip()
+DRIVER = json.dumps({"file_format_version": "1.0.0", "ICD": {
+    "library_path": "./libMoltenVK.dylib", "api_version": "1.4.0", "is_portability_driver": True}})
 TOOLS = (
     "codesign", "ditto", "hdiutil", "install_name_tool", "lipo", "otool", "plutil", "spctl", "stat", "strip", "uname",
     "xattr", "xcrun", "xmllint", "xxd")
@@ -130,7 +136,7 @@ def write(path, data="text"):
     path.write_bytes(data if isinstance(data, bytes) else data.encode())
 
 
-def write_engine(path, answer="avo-vmm 0.1.0 release", features="stats " + RELEASE_FEATURES, data=b""):
+def write_engine(path, answer="avo-vmm 0.1.0 release", features="stats " + RELEASE_FEATURES, data=LAYER):
     """Starts like a Mach-O file. The system can't load it, so the shell runs the rest."""
     script = '\necho $0 >> "$STUBS/ran"\ncase $1 in --version) echo %s ;; --features) echo %s ;; esac\nexit\n' % (answer, features)
     write(path, bytes.fromhex("cffaedfe") + script.encode() + data)
@@ -256,8 +262,8 @@ class ScriptCase(unittest.TestCase):
             write(contents / "Frameworks" / (name + ".dylib"), bytes.fromhex("cffaedfe"))
         view = contents / "Resources/Renderer"
         write(view / "source.properties", PROPERTIES)
-        for name in ("lib64/vulkan/MoltenVK_icd.json", "avo-layer/VkLayer_avo_native_astc.json"):
-            write(view / name)
+        write(view / "lib64/vulkan/MoltenVK_icd.json", DRIVER)
+        write(view / "avo-layer/VkLayer_avo_native_astc.json", LAYER)
         for folder, name in zip(("lib64", "lib64/vulkan", "lib64/vulkan", "avo-layer"), LIBRARIES):
             up = "../" * (3 + folder.count("/"))
             (view / folder / (name + ".dylib")).symlink_to("%sFrameworks/%s.dylib" % (up, name))
@@ -324,6 +330,62 @@ class VerifyTests(ScriptCase):
         result = self.run_script("verify.sh", *checks, *record, "--public-key-digest", pin_digest(other), self.app)
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn(pin_digest(other), result.stdout)
+
+    def test_verify_checks_the_driver_and_layer_even_in_a_signed_app(self):
+        view = self.app / "Contents/Resources/Renderer"
+        for name, document in (
+            ("lib64/vulkan/MoltenVK_icd.json", DRIVER.replace("./libMoltenVK.dylib", "./libvulkan.dylib")),
+            ("avo-layer/VkLayer_avo_native_astc.json", LAYER.replace(b"GLOBAL", b"INSTANCE")),
+        ):
+            path = view / name
+            original = path.read_bytes()
+            with self.subTest(name=name):
+                write(path, document)
+                self.seal()
+                self.fails(re.escape(path.name))
+            write(path, original)
+
+    def test_a_link_to_another_signed_library_fails(self):
+        link = self.app / "Contents/Resources/Renderer/lib64/vulkan/libvulkan.dylib"
+        link.unlink()
+        link.symlink_to("../../../../Frameworks/libMoltenVK.dylib")
+        self.fails(r"libvulkan\.dylib must link to Frameworks/libvulkan\.dylib")
+
+    def test_renderer_matches_the_engine_and_each_library(self):
+        contents = self.app / "Contents"
+        for link in (contents / "Resources/Renderer").rglob("*.dylib"):
+            with self.subTest(link=link.name):
+                target = link.readlink()
+                link.unlink()
+                write(link, (contents / "Frameworks" / link.name).read_bytes())
+                with self.assertRaisesRegex(ValueError, re.escape(link.name)):
+                    extract_layer.verify_renderer(contents)
+                link.unlink()
+                link.symlink_to(target)
+        extract_layer.verify_renderer(contents)
+        write_engine(contents / "Helpers/avo-vmm", data=LAYER.replace(b"1.4.0", b"1.3.0"))
+        with self.assertRaisesRegex(ValueError, "bundled engine"):
+            extract_layer.verify_renderer(contents)
+
+    def test_vulkan_json_keeps_the_pinned_fields_and_types(self):
+        contents = self.app / "Contents"
+        view = contents / "Resources/Renderer"
+        for path, document, changes in (
+            (view / "lib64/vulkan/MoltenVK_icd.json", DRIVER, (
+                ("true", "1"), ("true", "false"), ("1.4.0", "1.3.0"), ("1.0.0", "1.0.1"),
+                ('"ICD":', '"ICD": {}, "ICD":'))),
+            (view / "avo-layer/VkLayer_avo_native_astc.json", LAYER.decode(), (
+                ("./libVkLayer", "../libVkLayer"), ("VK_LAYER_AVO", "VK_LAYER_OTHER"),
+                ("VK_EXT_provoking_vertex", "VK_OTHER"), ('"type":', '"type": "INSTANCE", "type":'))),
+        ):
+            write(path, json.dumps(json.loads(document), indent=4, sort_keys=True))
+            extract_layer.verify_renderer(contents)
+            for before, after in changes:
+                with self.subTest(path=path.name, change=after):
+                    write(path, document.replace(before, after))
+                    with self.assertRaisesRegex(ValueError, re.escape(path.name)):
+                        extract_layer.verify_renderer(contents)
+            write(path, document)
 
     def test_renderer_patch_id_must_match_the_checkout(self):
         properties = self.app / "Contents/Resources/Renderer/source.properties"
@@ -618,7 +680,7 @@ class PackageTests(ScriptCase):
         for name in LIBRARIES[:3]:
             folder = "lib64" if name == "libgfxstream_backend" else "lib64/vulkan"
             write(self.renderer / folder / (name + ".dylib"), bytes.fromhex("cffaedfe"))
-        write(self.renderer / "lib64/vulkan/MoltenVK_icd.json")
+        write(self.renderer / "lib64/vulkan/MoltenVK_icd.json", DRIVER)
         write(self.renderer / "source.properties", PROPERTIES)
         (licences / "Renderer").rename(self.renderer / "licenses")
         self.key = self.folder / "player.avbpubkey"
@@ -633,8 +695,31 @@ class PackageTests(ScriptCase):
         size = 32 + len(commands) + 72
         commands += struct.pack("<II16sQQQQIIII", 0x19, 72, b"__TEXT", 0, size, 0, size, 0, 0, 0, 0)
         header = struct.pack("<IIIIIIII", 0xFEEDFACF, 0x0100000C, 0, 6, 2, len(commands), 0, 0)
-        manifest = (RELEASE / "VkLayer_avo_native_astc.json").read_bytes()
-        return header + commands + manifest[manifest.index(b'"api_version"'):].rstrip()
+        # Rust formats the layer and library names into three literal fragments.
+        fragments = LAYER.replace(b"VK_LAYER_AVO_native_astc", b"\xc0").replace(name.rstrip(b"\0"), b"\xc0")
+        return header + commands + b"VK_LAYER_AVO_native_astc\0" + fragments
+
+    def test_extraction_checks_the_whole_library_name(self):
+        name = b"libVkLayer_avo_native_astc.dylib"
+        for prefix in (b"@rpath/", b"other"):
+            with self.subTest(prefix=prefix):
+                layer = self.layer().replace(name.ljust(40, b"\0"), (prefix + name).ljust(40, b"\0"))
+                self.assertEqual(len(extract_layer.find(b"engine" + layer)), int(prefix == b"@rpath/"))
+
+    def test_extraction_checks_the_manifest_before_the_api_version(self):
+        for old, new in ((b"1.1.2", b"1.1.3"), (b"GLOBAL", b"INSTANCE"),
+                         (b"VK_LAYER_AVO", b"VK_LAYER_OTHER"), (b'"./', b'"../')):
+            with self.subTest(old=old):
+                engine = self.engine / "avo-vmm"
+                data = self.layer().replace(old, new)
+                self.assertNotEqual(data, self.layer())
+                write_engine(engine, data=data)
+                output = self.folder / "layer.dylib"
+                result = subprocess.run([sys.executable, "-I", RELEASE / "extract-layer.py", engine, output],
+                                        text=True, capture_output=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("manifest", result.stderr)
+                self.assertFalse(output.exists())
 
     def package(self, *arguments):
         return self.run_script(

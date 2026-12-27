@@ -268,13 +268,14 @@ done < <(find "$app" -type f -print0)
 
 echo
 echo 'Layout'
-for file in Helpers/avo-vmm Resources/Renderer/lib64/libgfxstream_backend.dylib \
-    Resources/Renderer/lib64/vulkan/libvulkan.dylib Resources/Renderer/lib64/vulkan/libMoltenVK.dylib \
-    Resources/Renderer/lib64/vulkan/MoltenVK_icd.json Resources/Renderer/source.properties \
-    Resources/Renderer/avo-layer/VkLayer_avo_native_astc.json \
-    Resources/Renderer/avo-layer/libVkLayer_avo_native_astc.dylib; do
+for file in Helpers/avo-vmm Resources/Renderer/source.properties; do
     [[ -s $contents/$file ]] || fail "missing Contents/$file"
 done
+if out=$(python3 -I "$here/extract-layer.py" --verify "$contents" 2>&1); then
+    ok 'Vulkan manifests and renderer library links'
+else
+    fail "$out"
+fi
 while IFS= read -r -d '' link; do
     target=$(readlink "$link")
     if [[ $target == /* ]] || ! resolved=$(realpath "$link" 2>/dev/null) || [[ $resolved != "$app/"* ]]; then
