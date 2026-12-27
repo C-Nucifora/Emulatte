@@ -5,8 +5,8 @@
 #endif
 import Foundation
 
-/// Runs the engine's commands that don't start Android: `state`, `update` and
-/// `update --revert`. Call it off the main thread.
+/// Runs the engine's commands that don't start Android: `state`, `update`,
+/// `update --revert` and `adopt`. Call it off the main thread.
 public struct InstanceEngine: Sendable {
   /// The temporary directory can be redirected, including through a link.
   static func checkRuntime(_ runtime: URL, outside instance: URL) throws {
@@ -117,6 +117,20 @@ public struct InstanceEngine: Sendable {
       + BootMode.arguments(key: key, minimumRollback: minimumRollback)
     if let ifUnstarted { arguments += ["--if-unstarted", String(ifUnstarted)] }
     return try change(arguments, title: "update --revert", instance: instance)
+  }
+
+  /// Puts the folders on record as they are. Only after a person said so. The
+  /// developer engine takes no key.
+  func adopt(instance: URL, key: URL?, copy: Bool, minimumRollback: Int? = nil) throws -> EngineRefusal? {
+    var arguments = ["adopt", "--instance", instance.path]
+    if copy { arguments.append("--copy") }
+    if let key { arguments += BootMode.arguments(key: key, minimumRollback: minimumRollback) }
+    let result = try run(arguments, timeout: nil)
+    let refusal = result.status == 0 ? nil : EngineRefusal(status: result.status, lastError: result.lastError)
+    // The output can name folders and digests, so only the answer and the end are kept.
+    let end = ["exit \(result.status)", refusal?.word].compactMap(\.self).joined(separator: " ")
+    Self.log("adopt\(copy ? " --copy" : ""), \(end)", "", in: instance)
+    return refusal
   }
 
   /// A label is 1 to 128 characters of `A-Z a-z 0-9 . _ -`. Nil for anything else.

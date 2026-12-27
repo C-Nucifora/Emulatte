@@ -13,12 +13,13 @@ public enum SwitchPreflight {
 
   /// - Parameters:
   ///   - isCurrent: Whether the switch still exists. It can end during any wait.
+  ///   - choose: Nil if the person cancelled a question about the instance.
   ///   - needsEmptyDisk: The instance has no disks, so a start would make new ones.
   ///   - discard: Lets go of a plan that nobody needs any more.
   ///   - agreesToStop: Asks only if a stop would cut something off.
   public static func run<Chosen: Sendable, Plan: Sendable>(
     isCurrent: () -> Bool,
-    choose: () async throws -> Chosen,
+    choose: () async throws -> Chosen?,
     needsEmptyDisk: (Chosen) -> Bool,
     agreesToEmptyDisk: () async -> Bool,
     prepare: (Chosen) async throws -> Plan,
@@ -28,6 +29,7 @@ public enum SwitchPreflight {
   ) async throws -> Outcome {
     let chosen = try await choose()
     guard isCurrent() else { return .superseded }
+    guard let chosen else { return .cancelled }
     if needsEmptyDisk(chosen) {
       guard await agreesToEmptyDisk() else { return .cancelled }
       guard isCurrent() else { return .superseded }

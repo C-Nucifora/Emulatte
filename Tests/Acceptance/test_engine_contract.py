@@ -189,8 +189,8 @@ class SwiftSourceTests(unittest.TestCase):
             words.update(quoted(match[1]))
         if self.held:
             words.update(quoted(self.files["InstanceState"].split("public struct InstanceState")[0]))
-        # The app also knows the instance's identifiers ahead of the engine release.
-        self.assertEqual(words, self.expected("features") | {"instance-identity"})
+        # The app also knows these ahead of the engine release.
+        self.assertEqual(words, self.expected("features") | {"instance-identity", "instance-adopt"})
 
     def test_local_network_consent(self):
         if not self.network:
@@ -248,6 +248,9 @@ class SwiftSourceTests(unittest.TestCase):
         flags = set(re.findall(r'"(--[\w-]+)"', text))
         verbs = set(re.findall(r'argument: "(--[\w-]+)"', text))
         verbs.update(re.findall(r'\[\s*"([a-z]+)",\s*(?:\w+\.path|"--)', text))
+        # `adopt --copy` is ahead of the engine release too. InstanceOriginTests checks its words.
+        verbs.discard("adopt")
+        flags.discard("--copy")
         self.assertEqual(verbs, self.expected("verbs"))
         self.assertEqual(flags - verbs, self.expected("flags"))
         for flag in flags - verbs:
@@ -300,6 +303,19 @@ class SwiftSourceTests(unittest.TestCase):
         revert = self.files["InstanceEngine"].split("public func revert(")[1].split("\n  }")[0]
         self.assertIn('["--if-unstarted", String(ifUnstarted)]', revert)
         self.assertLess(revert.index("BootMode.arguments("), revert.index('"--if-unstarted"'))
+
+    def test_only_a_persons_start_can_ask_about_an_instance(self):
+        def calls(name):
+            return re.findall(r'\bstart\(mayAsk: (.+?)\)$', self.files[name], re.M)
+
+        self.assertIn("func start(mayAsk: Bool = false)", self.files["RuntimeManager"])
+        self.assertIn("ask: mayAsk ? ask : nil", self.files["RuntimeManager"])
+        # Starting, choosing and switching all stop at the refusal and go on with the answer.
+        self.assertIn("try tools.checkOrigin(of: selected.id, snapshot.state)", self.files["RuntimeConfiguration"])
+        self.assertEqual(self.files["RuntimeManager"].count("InstanceOrigin.settle"), 3)
+        self.assertEqual(self.files["RuntimeManager"].count("if let answered { try requested.adopt(answered) }"), 3)
+        self.assertEqual({name: calls(name) for name in self.files if calls(name)},
+                         {"LibraryModel": ["true"], "BackgroundActivity": ["event == .openApp"]})
 
     def test_command_names(self):
         encoders = ("EngineCommand", "FrameSubscription", "LocationFix", "GamepadReport",

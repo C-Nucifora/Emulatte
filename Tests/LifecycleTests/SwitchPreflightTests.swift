@@ -8,7 +8,7 @@ struct SwitchPreflightTests {
 
   /// Runs the checks and records the order of the steps.
   private func run(
-    needsDisk: Bool = true, agreesToDisk: Bool = true, fails: Bool = false,
+    chooses: Bool = true, needsDisk: Bool = true, agreesToDisk: Bool = true, fails: Bool = false,
     agreesToStop: Bool = true, endsDuring: String? = nil
   ) async throws -> (outcome: SwitchPreflight.Outcome, steps: [String]) {
     var steps: [String] = []
@@ -21,7 +21,7 @@ struct SwitchPreflightTests {
       isCurrent: { current },
       choose: {
         step("choose")
-        return "work"
+        return chooses ? "work" : nil
       },
       needsEmptyDisk: { _ in needsDisk },
       agreesToEmptyDisk: {
@@ -52,6 +52,13 @@ struct SwitchPreflightTests {
     let (outcome, steps) = try await run(needsDisk: false)
     #expect(outcome == .ready)
     #expect(!steps.contains("disk?"))
+  }
+
+  @Test func cancellingAQuestionAboutTheInstanceEndsTheChecks() async throws {
+    let (outcome, steps) = try await run(chooses: false)
+    #expect(outcome == .cancelled)
+    #expect(steps == ["choose"])
+    #expect(try await run(chooses: false, endsDuring: "choose").outcome == .superseded)
   }
 
   @Test func cancellingTheEmptyDiskPreparesNothing() async throws {

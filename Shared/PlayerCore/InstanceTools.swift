@@ -51,6 +51,7 @@ public struct InstanceTools: Sendable {
     if state.kind == .oldLayout {
       throw PlayerError(InstanceText.oldFolder, offersRemoval: true)
     }
+    try checkOrigin(of: id, state)
     if let message = InstanceText.cannotStart(state.kind) { throw PlayerError(message) }
     if state.kind == .none {
       guard let downloaded, entry.record?.release == downloaded, entry.record?.waiting == nil else {
@@ -159,14 +160,19 @@ public struct InstanceTools: Sendable {
     guard features.contains(EngineWord.updatesInPlace) else {
       throw PlayerError(UpdateDecision.Refusal.engineTooOld.explanation)
     }
+    return try withKeyFile { key in
+      guard let key else { throw PlayerError(UpdateDecision.Refusal.developer.explanation) }
+      return try body(key)
+    }
+  }
+
+  /// Nil for the developer engine, which takes no key.
+  func withKeyFile<Value>(_ body: (URL?) throws -> Value) throws -> Value {
     let folder = PlayerData.Scratch.key.makeURL(in: PlayerData.current.temporary)
     try FileManager.default.createDirectory(
       at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
     defer { try? FileManager.default.removeItem(at: folder) }
-    guard let key = try boot.keyFile(in: folder) else {
-      throw PlayerError(UpdateDecision.Refusal.developer.explanation)
-    }
-    return try body(key)
+    return try body(try boot.keyFile(in: folder))
   }
 
   /// Runs `update` with the images of `release`, with Android stopped. It holds
@@ -277,6 +283,15 @@ extension InstanceTools {
 }
 
 extension RuntimeConfiguration {
+  /// The answer names its instance, so it never follows a later selection.
+  public func adopt(_ answered: InstanceOrigin.Answered) throws {
+    var adopting = self
+    adopting.images = nil
+    adopting.selection = InstanceSelection(id: answered.refused.id)
+    guard let tools = try adopting.instanceTools() else { throw answered.refused }
+    try tools.adopt(answered)
+  }
+
   /// Check the configured engine even when no instance or image is selected.
   /// The caller passes the row's actual path to the engine.
   package func removalTools() throws -> InstanceTools? {

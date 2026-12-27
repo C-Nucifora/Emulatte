@@ -18,6 +18,17 @@ extension NSAlert {
     dismiss.keyEquivalentModifierMask = []
   }
 
+  /// For a question that only the person can answer. Return picks nothing.
+  func addActions(choices: [String], cancel: String = "Cancel") {
+    let options = choices.map { addButton(withTitle: $0) }
+    let dismiss = addButton(withTitle: cancel)
+    layout()
+    for option in options { option.keyEquivalent = "" }
+    setDefaultAndFocus(primary: nil, dismiss: dismiss)
+    dismiss.keyEquivalent = "\u{1b}"
+    dismiss.keyEquivalentModifierMask = []
+  }
+
   private func setDefaultAndFocus(primary: NSButton?, dismiss: NSButton) {
     window.defaultButtonCell = primary?.cell as? NSButtonCell
     // Space presses the focused button even when Return has no default.

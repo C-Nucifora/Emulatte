@@ -644,9 +644,14 @@ final class RuntimeManager: NSObject, ObservableObject {
         let outcome = try await SwitchPreflight.run(
           isCurrent: { switcher.active?.id == id },
           choose: {
-            try await Task.detached(executorPreference: OwnThreadExecutor.shared, priority: .userInitiated) {
-              try requested.selecting(Self.entry(wanted), source: source)
-            }.value
+            try await InstanceOrigin.settle { answered in
+              try await Task.detached(executorPreference: OwnThreadExecutor.shared, priority: .userInitiated) {
+                if let answered { try requested.adopt(answered) }
+                return try requested.selecting(Self.entry(wanted), source: source)
+              }.value
+            } ask: { refused in
+              await self.askOrigin(refused) { self.switcher.active?.id == id }
+            }
           },
           // There is a downloaded package but the engine found no disks.
           needsEmptyDisk: { $0.images != nil },
@@ -689,11 +694,39 @@ final class RuntimeManager: NSObject, ObservableObject {
 
   /// A modal loop inside a task would hold up the main queue, and with it the
   /// news that Android has stopped.
-  private func ask(_ question: @escaping @MainActor () -> Bool) async -> Bool {
+  private func ask<Answer: Sendable>(_ question: @escaping @MainActor () -> Answer) async -> Answer {
     await withCheckedContinuation { continuation in
       RunLoop.main.perform {
         MainActor.assumeIsolated { continuation.resume(returning: question()) }
       }
+    }
+  }
+
+  /// The attempt can be over by the time the person answers. Then the answer counts for nothing.
+  private func askOrigin(
+    _ refused: InstanceOrigin.Refused, while isCurrent: () -> Bool
+  ) async -> InstanceOrigin.Answer? {
+    guard isCurrent() else { return nil }
+    let answer = await ask {
+      NSApp.activate()
+      return Self.originAnswer(Self.originAlert(refused).runModal())
+    }
+    return isCurrent() ? answer : nil
+  }
+
+  static func originAlert(_ refused: InstanceOrigin.Refused) -> NSAlert {
+    let alert = NSAlert()
+    alert.messageText = InstanceOrigin.title(name: InstanceStore().shownName(of: refused.id))
+    alert.informativeText = InstanceOrigin.explanation(refused)
+    alert.addActions(choices: [InstanceOrigin.openOriginal, InstanceOrigin.openCopy])
+    return alert
+  }
+
+  static func originAnswer(_ response: NSApplication.ModalResponse) -> InstanceOrigin.Answer? {
+    switch response {
+    case .alertFirstButtonReturn: .original
+    case .alertSecondButtonReturn: .copy
+    default: nil
     }
   }
 
@@ -798,16 +831,28 @@ final class RuntimeManager: NSObject, ObservableObject {
     let source = imageSetup?.source
     selectingInstance = true
     Task {
-      let result = await Task.detached(executorPreference: OwnThreadExecutor.shared, priority: .userInitiated) {
-        Result { try requested.selecting(entry, source: source) }
-      }.value
+      let result: Result<RuntimeConfiguration?, any Error>
+      do {
+        result = .success(
+          try await InstanceOrigin.settle { answered in
+            try await Task.detached(executorPreference: OwnThreadExecutor.shared, priority: .userInitiated) {
+              if let answered { try requested.adopt(answered) }
+              return try requested.selecting(entry, source: source)
+            }.value
+          } ask: { refused in
+            await self.askOrigin(refused) { self.settings == requested }
+          })
+      } catch {
+        result = .failure(error)
+      }
       switch result {
       case .failure(let failure):
         let usage = await InstanceStorageReader.usageForRemoval(entry, state: nil)
         selectingInstance = false
         guard settings == requested else { return }
         error = InstanceText.selectionFailure(failure, usage: usage)
-      case .success(let chosen):
+      case .success(nil): selectingInstance = false
+      case .success(let chosen?):
         selectingInstance = false
         guard canChangeInstance, settings == requested else { return }
         if chosen.images != nil {
@@ -842,7 +887,8 @@ final class RuntimeManager: NSObject, ObservableObject {
     return alert.runModal() == .alertFirstButtonReturn
   }
 
-  func start() {
+  /// `mayAsk` only for a start that a person asked for just now.
+  func start(mayAsk: Bool = false) {
     // A switch starts its own target.
     guard phase == .stopped, switcher.active == nil, !quitPending else { return }
     guard !selectingInstance, imageSetup?.installing != true, !updates.busy else {
@@ -869,22 +915,49 @@ final class RuntimeManager: NSObject, ObservableObject {
     let cameraAuthorized = camera.authorized
     let source = imageSetup?.source
     let requested = settings
-    let worker = Task.detached(executorPreference: OwnThreadExecutor.shared, priority: .userInitiated) {
-      try requested.prepare(cameraAuthorized: cameraAuthorized, source: source)
+    func prepare(_ answered: InstanceOrigin.Answered? = nil) -> Task<RuntimePlan, Error> {
+      let worker = Task.detached(executorPreference: OwnThreadExecutor.shared, priority: .userInitiated) {
+        if let answered { try requested.adopt(answered) }
+        return try requested.prepare(cameraAuthorized: cameraAuthorized, source: source)
+      }
+      preparing = worker
+      return worker
     }
-    preparing = worker
+    let first = prepare()
+    let ask: @MainActor (InstanceOrigin.Refused) async -> InstanceOrigin.Answer? = { refused in
+      await self.askOrigin(refused) {
+        self.identifier == token && self.phase == .starting && self.settings == requested
+      }
+    }
     Task {
-      let result = await worker.result
-      preparing = nil
+      let result: Result<RuntimePlan?, any Error>
+      do {
+        result = .success(
+          try await InstanceOrigin.settle(
+            { answered in
+              defer { preparing = nil }
+              let worker = if let answered { prepare(answered) } else { first }
+              return try await worker.value
+            }, ask: mayAsk ? ask : nil))
+      } catch {
+        result = .failure(error)
+      }
       guard identifier == token, phase == .starting, settings == requested else {
-        if case .success(let plan) = result { plan.cleanUp() }
+        if case .success(let plan?) = result { plan.cleanUp() }
         if identifier == token {
           finish()
           updates.refresh()
         }
         return
       }
-      launch(result, token: token)
+      switch result {
+      case .success(let plan?): launch(.success(plan), token: token)
+      case .failure(let error): launch(.failure(error), token: token)
+      case .success(nil):
+        // Cancelled, so there is nothing to report.
+        finish()
+        updates.refresh()
+      }
     }
   }
 

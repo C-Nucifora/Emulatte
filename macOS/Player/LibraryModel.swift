@@ -297,7 +297,7 @@ final class LibraryModel: ObservableObject {
     if session.phase == .paused {
       session.togglePauseByHand()
     } else if session.settings.isConfigured {
-      session.start()
+      session.start(mayAsk: true)
     } else {
       configure()
     }

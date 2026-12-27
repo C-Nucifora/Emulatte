@@ -22,6 +22,8 @@ public enum EngineWord {
   public static let passedConnections = "passed-connections"
   /// Device identifiers of the instance's own, and the event `identity replaced`.
   public static let instanceIdentity = "instance-identity"
+  /// `adopt`, and no start of a copied, moved or restored instance before it.
+  public static let instanceAdopt = "instance-adopt"
 }
 
 /// One line from `avo-vmm state --instance DIR`.

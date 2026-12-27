@@ -36,7 +36,8 @@ final class BackgroundActivity {
     let state = session.backgroundState(excluding: pid)
     switch policy.handle(event, in: state) {
     case .none: break
-    case .start: session.start()
+    // Opening an app is a person's start. Keeping Android ready is not.
+    case .start: session.start(mayAsk: event == .openApp)
     case .pause, .resume: session.togglePause()
     case .stop: session.requestStop()
     case .cancelPause:

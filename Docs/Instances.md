@@ -135,6 +135,8 @@ try features.save(selection.id)
 
 `InstanceRecord.update` reads, changes and writes the record in one step. Settings in the record move with the instance when you set it aside or restore a backup. Removing the instance removes those settings.
 
+An engine with `instance-adopt` refuses an instance that was copied, moved to another disk or restored. When you start or choose one, the app asks whether it is a copy or the original and tells the engine with `adopt`. A copy also gets `--copy`, which gives it new device identifiers, if the engine lists `instance-identity`. Cancel changes nothing. The app never asks for a start that nobody asked for, such as the one that keeps Android ready.
+
 If a start had to replace a damaged `identity` file, the record keeps a notice until somebody dismisses it in **Android Runtime**. Only an engine with `instance-identity` reports this. The notice holds none of the identifiers.
 
 `InstanceStore.setting(_:of:fallback:)` and `save(_:as:of:)` work by instance UUID. The `features` entry holds the image's feature words, **Return unused memory to this Mac** and the local network choice. The camera uses `camera`.

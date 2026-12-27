@@ -51,6 +51,17 @@ struct AlertButtonsTests {
     }
   }
 
+  @Test func aQuestionOnlyThePersonCanAnswerHasNoDefault() throws {
+    _ = NSApplication.shared
+    let alert = NSAlert()
+    alert.addActions(choices: [InstanceOrigin.openOriginal, InstanceOrigin.openCopy])
+    check(alert, titles: ["Open as Original", "Open as Copy", "Cancel"], primary: nil)
+    #expect(RuntimeManager.originAnswer(.alertFirstButtonReturn) == .original)
+    #expect(RuntimeManager.originAnswer(.alertSecondButtonReturn) == .copy)
+    #expect(RuntimeManager.originAnswer(.alertThirdButtonReturn) == nil)
+    #expect(RuntimeManager.originAnswer(.abort) == nil)
+  }
+
   /// The names have to match the menu, or nobody finds the command.
   @Test func aRemovalThatDidNotStartSaysSo() throws {
     _ = NSApplication.shared
