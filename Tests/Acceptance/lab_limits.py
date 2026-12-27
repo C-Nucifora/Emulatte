@@ -1,7 +1,7 @@
 """Measure the largest screens in one window and in fifteen, and press a link in a long text."""
 
 from argparse import Namespace
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager, ExitStack, suppress
 import queue
 import re
 from statistics import median
@@ -11,10 +11,11 @@ import time
 import uuid
 
 from accessibility import session, watch
-from lab_cases import fields, launch_command, named
+from lab_cases import FIELDS, fields, launch_command, named
 from lab_watch import Watch
+from lab_window import applied, fixture_editor
 from launch import adb
-from protocol import require
+from protocol import require, send_json
 
 GUEST = "org.local.emulatte.guest"
 KINDS = ("freshRead", "cachedRead", "viewsRead", "nodesSent", "heapKB", "budgetWait", "readGap")
@@ -95,6 +96,7 @@ class Screen(Watch):
         self.startup_empty = 0
         self.min_nodes = None
         self.cuts = []
+        self.tick = self.tick_ns = 0
 
     def record(self, event, **row):
         if event != "snapshot":
@@ -107,6 +109,16 @@ class Screen(Watch):
             self.min_nodes = count
         if row["truncated"]:
             self.cuts.append(dict(display=self.args.display, seq=row["seq"], nodes=count))
+        elif getattr(self.args, "case", None) == "mac-commit":
+            for node in row["nodes"]:
+                if node["role"] != "text":
+                    continue
+                match = re.fullmatch(r"Lab line ([0-9]+)", node.get("value", ""))
+                if match:
+                    tick = int(match[1])
+                    if tick > self.tick:
+                        self.tick, self.tick_ns = tick, self.snapshot_ns
+                    break
 
     def connect(self, stack):
         return watch(stack, self.guest, self.args.display, self.grant)
@@ -137,6 +149,33 @@ def wait_ms(screen, act, predicate, expected):
     return round((time.monotonic() - start) * 1000)
 
 
+def commit_ms(screen, field, n):
+    def value():
+        node = screen.nodes.get(field, {})
+        require(screen.focus == field and node.get("focused") and node.get("role") in FIELDS
+                and not node.get("password") and not node.get("truncated") and not screen.locks,
+                "Lost the focused lab field")
+        return node.get("value", "")
+
+    # Each click can change the editor. Check the current one before starting the clock.
+    with ExitStack() as stack:
+        args = screen.args
+        sock, stream = fixture_editor(stack, screen.guest, args.port, args.display)
+        with screen.changed:
+            if screen.error:
+                raise screen.error
+            require(not screen.cut and value() == "a" * (n - 1), "Unexpected field before commit")
+            before = screen.seq
+            start = time.monotonic_ns()
+            send_json(sock, "commit", seq=n, text="a")
+            screen.wait_for(lambda: screen.seq > before and screen.snapshot_ns > start
+                            and not screen.cut and value() == "a" * n, f"commit {n}")
+            elapsed = round((time.monotonic_ns() - start) / 1_000_000)
+        # Android also acknowledges dropped operations. A late reply must not extend the timing.
+        applied(sock, stream, n, args.display, screen.guest.timeout, same_editor=True)
+        return elapsed
+
+
 def long_link(cases):
     cases.launch("long-text")
     with cases.live() as live:
@@ -156,38 +195,69 @@ def long_link(cases):
         cases.emit(event="long-link-opened")
 
 
+@contextmanager
+def live_screens(args, guest, displays):
+    grant = str(uuid.uuid4())
+    screens = [Screen(guest, args, grant, display) for display in displays]
+    try:
+        with ExitStack() as stack:
+            session(stack, guest, grant, guest.call("a11y.status"))
+            for screen in screens:
+                stack.enter_context(screen.live(stack))
+            yield screens
+    except BaseException:
+        with suppress(Exception):
+            screens[0].wait_closed()
+        raise
+    else:
+        screens[0].wait_closed()
+
+
 def exercise(args, guest, displays):
     heap, clicks, typing = [], [], []
-    grant = str(uuid.uuid4())
-    with ExitStack() as stack:
-        session(stack, guest, grant, guest.call("a11y.status"))
-        screens = [Screen(guest, args, grant, display) for display in displays]
-        for screen in screens:
-            stack.enter_context(screen.live(stack))
+    with live_screens(args, guest, displays) as screens:
         first = screens[0]
         for screen in screens:
             screen.wait_for(lambda: named(screen.nodes, "Count 0") and fields(screen.nodes), "the views")
+        mac = args.case == "mac-commit"
+        if mac:
+            selected, = fields(first.nodes)
+            since = time.monotonic_ns()
         for n in range(1, SAMPLES + 1):
             button = named(first.nodes, f"Count {n - 1}")
             clicks.append(wait_ms(first, lambda: first.command(dict(node=button, action="click")),
                                   lambda: named(first.nodes, f"Count {n}"), f"click {n}"))
             field, = fields(first.nodes)
+            if mac:
+                require(field == selected, "The lab field changed after the click")
             first.command(dict(node=field, action="focus"))
-            first.wait_for(lambda: first.nodes.get(field, {}).get("focused"), "focus after click")
-            typing.append(wait_ms(
-                first, lambda: adb(args, "shell", "input", "-d", str(first.args.display), "text", "a"),
-                lambda: first.nodes.get(field, {}).get("value") == "a" * n, f"key {n}"))
+            first.wait_for(lambda: first.nodes.get(field, {}).get("focused")
+                           and (not mac or (first.focus == field and not first.cut)), "focus after click")
+            if mac:
+                typing.append(commit_ms(first, field, n))
+            else:
+                typing.append(wait_ms(
+                    first, lambda: adb(args, "shell", "input", "-d", str(first.args.display), "text", "a"),
+                    lambda: first.nodes.get(field, {}).get("value") == "a" * n, f"key {n}"))
             heap.append(heap_in_use(adb(args, "shell", "dumpsys", "meminfo", GUEST)))
-        for screen in screens:
-            with screen.changed:
-                if screen.error:
-                    raise screen.error
-    screens[0].wait_closed()
+            # The fixture pauses between bursts. Check each half of the run,
+            # independently of how many unchanged reads the guest prepared.
+            if n == SAMPLES or (mac and n == SAMPLES // 2):
+                for screen in screens:
+                    with screen.changed:
+                        if screen.error:
+                            raise screen.error
+                        if mac:
+                            require(screen.tick_ns > since,
+                                    f"No animation progress on display {screen.args.display} by sample {n}")
+                since = time.monotonic_ns()
     return screens, heap, clicks, typing
 
 
 def measure(cases, displays):
-    for display in displays:
+    mac = cases.args.case == "mac-commit"
+    # Launch the typing panel last so Android directs the input method to it.
+    for display in reversed(displays) if mac else displays:
         output = adb(cases.args, *launch_command(display, "views", animated=True))
         require("Status: ok" in output, f"Could not start the views on display {display}")
     with measurement(cases.args) as counters:
@@ -201,19 +271,21 @@ def measure(cases, displays):
     active = reads(log, displays[:1])
     if summary["heapKB"]:
         heap.append(summary["heapKB"]["largest"])
-    cases.emit(event="limits", windows=len(displays), nodes=sizes, cut=cut,
+    cases.emit(event=cases.args.case, windows=len(displays), nodes=sizes, cut=cut,
                active=dict(display=displays[0], budgetWait=active["budgetWait"], readGap=active["readGap"]),
                snapshots=[screen.snapshots for screen in screens],
                startup_empty=[screen.startup_empty for screen in screens],
                min_nodes=[screen.min_nodes for screen in screens],
                cuts=[item for screen in screens for item in screen.cuts],
-               heap_kb=max(heap), click_ms=spread(clicks), typing_ms=spread(typing),
+               heap_kb=max(heap), click_ms=spread(clicks),
+               **{"commit_ms" if mac else "typing_ms": spread(typing)},
                **summary)
 
 
 def limits(cases):
     lab, args = cases.lab, cases.args
-    long_link(cases)
+    if args.case == "limits":
+        long_link(cases)
     displays = [args.display]
     measure(cases, displays)
     with ExitStack() as stack:

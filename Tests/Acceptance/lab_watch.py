@@ -40,6 +40,7 @@ class Watch:
         self.focus = None
         self.first_field = None
         self.first_snapshot_ns = None
+        self.snapshot_ns = None
         self.locks = 0
         self.timing = Timing(self)
 
@@ -124,8 +125,8 @@ class Watch:
     def read(self, stream):
         while True:
             reply = receive(stream)
-            received = time.time_ns()
             observed = time.monotonic_ns()
+            received = time.time_ns()
             event = reply["event"]
             if event == "announce":
                 continue
@@ -139,6 +140,8 @@ class Watch:
                     continue
                 require(event == "snapshot", "Accessibility watch ended")
                 self.seq, self.nodes, self.focus, self.cut = validate_snapshot(reply, self.seq)
+                # A decoded frame can wait for an action to release the condition.
+                self.snapshot_ns = observed
                 if self.first_snapshot_ns is None:
                     self.first_snapshot_ns = observed
                 if self.args.command == "field" and not getattr(self.args, "fixture", False):

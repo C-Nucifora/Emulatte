@@ -10,6 +10,7 @@ import shlex
 import socket
 import subprocess
 import tempfile
+import threading
 import unittest
 import uuid
 from unittest.mock import Mock, patch
@@ -21,6 +22,7 @@ import lab_install
 import lab_limits
 import lab_sharing
 import lab_tree
+import lab_window
 from sim import Simulator, Service
 
 
@@ -50,9 +52,10 @@ class CasesTest(unittest.TestCase):
         self.swipe = False
         self.swipe_disabled = True
         self.other_service = False
-        self.count = 0
-        self.typed = ""
+        self.views = {}
+        self.actions = []
         self.short_screen = False
+        self.cut_all = False
         self.commands = []
         self.invocations = []
         for module in ("lab", "lab_cases", "lab_limits", "lab_pin", "lab_sharing", "lab_timing", "lab_tree", "lab_watch"):
@@ -90,6 +93,8 @@ class CasesTest(unittest.TestCase):
             nodes.append(dict(id=idx, role=role, bounds=[0, idx, 200, idx + 1], children=[],
                               label=label, **fields))
 
+        focus = self.focus
+        truncated = False
         if peer.display == 0:
             add("button", "lab.bin" if self.picker else "Worker", actions=["click"])
         elif self.kind in ("blank", "large"):
@@ -136,14 +141,18 @@ class CasesTest(unittest.TestCase):
             add("switch", "Alerts", roleDescription="Changer")
             add("tab", "Delivery", roleDescription="Onglet")
         elif self.kind == "views":
-            add("button", f"Count {self.count}", actions=["click"])
-            add("textField", "", value=self.typed)
-            if self.short_screen and self.count != 3:
+            panel = self.views[peer.display]
+            focus = panel.focus
+            add("button", f"Count {panel.count}", actions=["click"])
+            add("textField", "", value=panel.text)
+            add("text", "", value=f"Lab line {peer.sequence + 1}")
+            truncated = self.cut_all or (self.short_screen and panel.count == 3)
+            if self.short_screen and not truncated:
                 add("text", "large screen")
-            read = "freshRead" if self.count % 2 else "cachedRead"
+            read = "freshRead" if panel.count % 2 else "cachedRead"
             self.trace.extend(f"{peer.display} {row}" for row in (
-                f"{read} {100 * (self.count + 1)}", "viewsRead 2404", "nodesSent 2403",
-                f"heapKB {80_000 if self.count == 3 else 10_000}"))
+                f"{read} {100 * (panel.count + 1)}", "viewsRead 2404", "nodesSent 2403",
+                f"heapKB {80_000 if panel.count == 3 else 10_000}"))
             self.trace.append("99 cachedRead 9000")
             self.trace.extend([f"{peer.display} budgetWait {peer.display * 10}",
                                f"{peer.display} readGap {peer.display * 100}",
@@ -167,13 +176,12 @@ class CasesTest(unittest.TestCase):
                 add("textField", "name")
             add("button", "Continue")
         for n in nodes:
-            n["focused"] = n["id"] == self.focus
+            n["focused"] = n["id"] == focus
         root = dict(id=1, role="window", bounds=[0, 0, 720, 1280], children=[n["id"] for n in nodes])
         peer.sequence += 1
-        focus = self.focus if any(n["focused"] for n in nodes) else None
+        focus = focus if any(n["focused"] for n in nodes) else None
         peer.reply(dict(event="snapshot", seq=peer.sequence, roots=[1], focus=focus,
-                        truncated=self.short_screen and self.kind == "views" and self.count == 3,
-                        nodes=[root, *nodes]))
+                        truncated=truncated, nodes=[root, *nodes]))
 
     def operation(self, op, request):
         if op != "a11y.action" or self.sim.locked or request["node"] == 0:
@@ -194,10 +202,15 @@ class CasesTest(unittest.TestCase):
         elif self.kind == "long-text":
             self.assertEqual(request["action"], {"id": 4})
             self.status = "Opened terms"
-        elif self.kind == "views" and request["action"] == "click":
-            self.assertEqual(request["node"], 2)
-            self.count += 1
-            self.focus = 2
+        elif self.kind == "views":
+            panel = self.views[request["display"]]
+            self.actions.append((panel.display, request["action"], request["node"]))
+            if request["action"] == "click":
+                self.assertEqual(request["node"], 2)
+                panel.count += 1
+            else:
+                self.assertEqual((request["action"], request["node"]), ("focus", 3))
+            panel.focus = request["node"]
         elif request["action"] == "focus":
             self.focus = request["node"]
             if self.focus == 3 and self.unknown_display is not None:
@@ -292,7 +305,16 @@ class CasesTest(unittest.TestCase):
                     self.assertTrue(self.removed)
                     self.status = "fresh"
                 if self.kind == "views":
-                    self.count, self.typed = 0, ""
+                    self.assertEqual(parts[parts.index("animated") + 1], "true")
+                    if len(self.sim.screens) == 1:
+                        self.views.clear()
+                    display = int(parts[parts.index("--display") + 1])
+                    for panel in self.sim.screens.values():
+                        panel.editor = panel.display == display
+                        if panel.editor:
+                            self.views[display] = panel
+                            panel.count, panel.focus = 0, 3
+                            panel.package, panel.text = lab_cases.PACKAGE, ""
                 if self.kind == "blank":
                     self.trace = [f"{args.display} marks 0"]
                 self.sim.refresh_trees()
@@ -301,8 +323,9 @@ class CasesTest(unittest.TestCase):
             used = 40_000 + 1_000 * len(self.sim.watchers["a11y.watch"])
             return f"  Native Heap  1 2 3\n  Dalvik Heap  9 8 7 6 196608 {used} 500\n  Dalvik Other 1 2\n"
         if parts[:2] == ("input", "-d") and self.kind == "views":
-            self.assertEqual(self.focus, 3)
-            self.typed += parts[-1]
+            panel = self.views[int(parts[2])]
+            self.assertEqual(panel.focus, 3)
+            panel.text += parts[-1]
             self.sim.refresh_trees()
             return ""
         if command == "logcat" and ("-c" in parts or "-G" in parts):
@@ -749,6 +772,7 @@ class CasesTest(unittest.TestCase):
         self.assertNotIn("logcat -G", preview)
         self.assertIn("EmulatteMeasure:I", preview)
         rows = self.run_cases("limits")
+        self.assertNotIn("text.attach", self.sim.operations)
         self.assertEqual(len(self.recorders), 2)
         for stream in self.recorders:
             stream.terminate.assert_called_once()
@@ -758,7 +782,7 @@ class CasesTest(unittest.TestCase):
         one, many = [r for r in rows if r.get("event") == "limits"]
         self.assertEqual((one["windows"], many["windows"]), (1, 15))
         self.assertEqual((one["heap_kb"], many["heap_kb"]), (80_000, 80_000))
-        self.assertEqual((one["nodes"], len(many["nodes"]), many["cut"]), ([3], 15, 0))
+        self.assertEqual((one["nodes"], len(many["nodes"]), many["cut"]), ([4], 15, 0))
         for report in (one, many):
             self.assertEqual(report["click_ms"]["count"], lab_limits.SAMPLES)
             self.assertEqual(report["typing_ms"]["count"], lab_limits.SAMPLES)
@@ -771,6 +795,210 @@ class CasesTest(unittest.TestCase):
             self.assertEqual(report["active"]["readGap"]["largest"], display * 100)
         self.assertGreater(many["budgetWait"]["largest"], many["active"]["budgetWait"]["largest"])
         self.assertEqual([d["port"] for d in self.sim.displays()], [0])
+
+    def mac_commits(self):
+        operation = self.sim.type_operation
+
+        def commit(peer, request):
+            peer.reply(dict(event="caret"))
+            panel = self.sim.screens[peer.port]
+            if request["seq"] == 1:
+                peer.reply(dict(event="editor", display=panel.display, package=panel.package,
+                                password=False, restart=True))
+                # A prepared but unchanged read sends no snapshot.
+                self.trace.append(f"{panel.display} nodesSent 2403")
+            result = operation(peer, request)
+            if request["seq"] == 3:
+                # Report a cut on every display, then recover before the next click.
+                self.cut_all = True
+                self.sim.refresh_trees()
+                self.cut_all = False
+            self.sim.refresh_trees()
+            return result
+
+        with patch.object(self.sim, "type_operation", commit):
+            return self.run_cases("mac-commit")
+
+    def test_mac_commit_measures_one_window_and_fifteen(self):
+        self.assertNotIn("mac-commit", self.preview())
+        plan = self.preview("mac-commit")
+        self.assertIn("text.attach", plan)
+        self.assertNotIn("input -d", plan)
+        self.assertNotIn("long-text", plan)
+        rows = self.mac_commits()
+        self.assertEqual(self.sim.text_operations,
+                         [(1, "commit", n) for n in range(1, lab_limits.SAMPLES + 1)] * 2)
+        first, = [p for p in self.views.values() if p.port == 1]
+        self.assertEqual(self.actions, [(first.display, "click", 2), (first.display, "focus", 3)]
+                         * lab_limits.SAMPLES * 2)
+        self.assertEqual(first.text, "a" * lab_limits.SAMPLES)
+        for panel in self.views.values():
+            if panel is not first:
+                self.assertEqual((panel.count, panel.text), (0, ""))
+        self.assertFalse(any(cmd[:2] == ("input", "-d") for cmd in self.commands))
+        self.assertNotIn(first.text, json.dumps(rows))
+        one, many = [r for r in rows if r.get("event") == "mac-commit"]
+        self.assertEqual((one["windows"], many["windows"]), (1, 15))
+        for report in (one, many):
+            self.assertEqual(report["active"]["display"], first.display)
+            self.assertGreater(report["nodesSent"]["count"], sum(report["snapshots"]))
+            self.assertNotIn("typing_ms", report)
+            self.assertEqual(report["commit_ms"]["count"], lab_limits.SAMPLES)
+            self.assertEqual(report["click_ms"]["count"], lab_limits.SAMPLES)
+            self.assertEqual(report["heap_kb"], 80_000)
+            self.assertEqual(report["cut"], 0)
+            self.assertEqual(len(report["cuts"]), report["windows"])
+            for key in ("nodes", "snapshots", "startup_empty", "min_nodes"):
+                self.assertEqual(len(report[key]), report["windows"])
+        self.assertGreater(many["budgetWait"]["largest"], many["active"]["budgetWait"]["largest"])
+        self.assertEqual([r["case"] for r in rows if r.get("event") == "complete"], ["mac-commit"])
+        self.assertFalse(self.sim.screens)
+
+    def test_mac_commit_checks_the_editor_before_sending(self):
+        attach = lab_window.text_session
+
+        def wrong_editor(*args):
+            sock, stream, state = attach(*args)
+            return sock, stream, dict(state, **change)
+
+        for change in (dict(display=0), dict(package="other"), dict(password=True)):
+            with self.subTest(change=change), patch("lab_window.text_session", wrong_editor), \
+                    patch("lab_limits.send_json") as send:
+                with self.assertRaisesRegex(ValueError, "lab editor"):
+                    self.run_cases("mac-commit")
+                send.assert_not_called()
+                self.assertFalse(self.sim.screens)
+                self.recorders[-1].terminate.assert_called_once()
+
+    def test_mac_commit_requires_animation_through_both_halves(self):
+        reply = Service.reply
+
+        def freeze(peer, row):
+            if (row.get("event") == "snapshot" and len(self.sim.screens) == lab_limits.WINDOWS
+                    and peer.display == self.sim.screens[port].display and row["seq"] > 1):
+                if tick is None:
+                    # Keep preparing reads in the trace but stop delivering snapshots.
+                    return
+                # Keep delivering frames but allow at most one advance after startup.
+                row["nodes"][-1]["value"] = f"Lab line {tick}"
+            reply(peer, row)
+
+        for port, tick in ((15, None), (2, 2), (1, 1)):
+            with self.subTest(port=port), patch.object(Service, "reply", freeze):
+                with self.assertRaisesRegex(ValueError, "No animation progress on display"):
+                    self.mac_commits()
+                self.assertFalse(self.sim.screens)
+
+    def test_mac_commit_rejects_actions_sent_to_a_different_display(self):
+        command = lab_limits.Screen.command
+
+        def redirect(screen, request):
+            if len(self.sim.screens) == 1 or request["action"] != action:
+                return command(screen, request)
+            before = screen.seq
+            with patch.object(screen.args, "display", self.sim.screens[2].display):
+                command(screen, request)
+            screen.wait_for(lambda: screen.seq > before, "the redirected action's snapshot")
+            # No further changes are coming. Evaluate the real predicate once.
+            screen.changed.wait_for = lambda predicate, timeout: predicate()
+
+        for action, expected in (("click", "click 1"), ("focus", "focus after click")):
+            with self.subTest(action=action), patch.object(lab_limits.Screen, "command", redirect):
+                with self.assertRaisesRegex(TimeoutError, "Waiting for " + expected):
+                    self.mac_commits()
+                self.assertFalse(self.sim.screens)
+
+    def test_mac_commit_rejects_editor_loss_or_replacement_before_applied(self):
+        operation = self.sim.type_operation
+
+        def change(peer, request):
+            panel = self.sim.screens[peer.port]
+            peer.reply(dict(event=event, display=panel.display, package=panel.package,
+                            password=False, restart=False))
+            result = operation(peer, request)
+            self.sim.refresh_trees()
+            return result
+
+        for event in ("idle", "editor"):
+            with self.subTest(event=event), patch.object(self.sim, "type_operation", change):
+                with self.assertRaisesRegex(ValueError, "editor changed"):
+                    self.run_cases("mac-commit")
+                self.assertFalse(self.sim.screens)
+
+    def test_mac_commit_rejects_the_wrong_acknowledgement_even_if_the_field_changes(self):
+        def wrong_sequence(peer, request):
+            peer.reply(dict(event="applied", seq=request["seq"] + 1))
+            self.sim.screens[peer.port].text = request["text"]
+            self.sim.refresh_trees()
+            return True
+
+        with patch.object(self.sim, "type_operation", wrong_sequence), \
+                patch.object(lab_limits.Screen, "wait_closed", side_effect=EOFError) as cleanup:
+            with self.assertRaisesRegex(ValueError, "acknowledgement"):
+                self.run_cases("mac-commit")
+            cleanup.assert_called_once_with()
+        self.assertFalse(self.sim.screens)
+
+    def test_mac_commit_rejects_a_matching_snapshot_decoded_before_send(self):
+        screen = lab_limits.Screen(Mock(timeout=10), Namespace(timeout=10, port=2), "test", 19)
+        field = dict(id=3, role="textField", bounds=[0, 1, 2, 3], focused=True, children=[])
+        screen.seq, screen.focus, screen.nodes = 1, 3, {3: field}
+        screen.args.once = True
+        frame = dict(event="snapshot", seq=2, roots=[], focus=3, truncated=False,
+                     nodes=[dict(field, value="a")])
+        decoded = threading.Event()
+        wait = screen.changed.wait_for
+
+        def once(predicate, timeout):
+            self.assertTrue(wait(lambda: screen.seq == 2, timeout))
+            return predicate()
+
+        with patch("lab_watch.receive", return_value=frame), patch("lab_watch.time") as clock, \
+                patch("lab_limits.fixture_editor", return_value=(Mock(), Mock())), \
+                patch("lab_limits.send_json") as send, patch("lab_limits.applied"), screen.changed:
+            clock.monotonic_ns.side_effect = lambda: decoded.set() or 1
+            screen.changed.wait_for = once
+            reader = threading.Thread(target=screen.read, args=(None,))
+            reader.start()
+            self.addCleanup(reader.join)
+            self.assertTrue(decoded.wait(screen.args.timeout))
+            with self.assertRaisesRegex(TimeoutError, "commit 1"):
+                lab_limits.commit_ms(screen, 3, 1)
+            send.assert_called_once()
+
+    def test_mac_commit_needs_a_new_complete_snapshot_of_the_selected_field(self):
+        screen = lab_limits.Screen(Mock(timeout=10), Namespace(timeout=10, port=2), "test", 19)
+        field = dict(id=3, role="textField", bounds=[0, 1, 2, 3], focused=True)
+        sock, stream = Mock(), Mock()
+
+        def reply(_):
+            clock.monotonic_ns.return_value = 5_000_000_000
+            return dict(event="applied", seq=1)
+
+        def send(*args, **kwargs):
+            clock.monotonic_ns.return_value = screen.snapshot_ns = 1_125_000_000
+            screen.seq, screen.cut, screen.focus = seq, cut, focus
+            screen.nodes = {focus: dict(field, id=focus, value=value)}
+
+        with patch("lab_limits.fixture_editor", return_value=(sock, stream)), \
+                patch("lab_limits.send_json", send), patch("lab_window.receive", reply), \
+                patch("lab_limits.time") as clock:
+            # Evaluate each simulated update once, without waiting for a real timeout.
+            screen.args.timeout = 0
+            for seq, cut, focus, value, failure in (
+                    (2, False, 3, "", TimeoutError), (1, False, 3, "a", TimeoutError),
+                    (2, True, 3, "a", TimeoutError), (2, False, 4, "a", ValueError),
+                    (2, False, 3, "private", TimeoutError), (2, False, 3, "a", None)):
+                screen.seq, screen.cut, screen.focus, screen.nodes = 1, False, 3, {3: field}
+                clock.monotonic_ns.return_value = 1_000_000_000
+                with self.subTest(seq=seq, cut=cut, focus=focus, value=value):
+                    if failure:
+                        with self.assertRaises(failure) as error:
+                            lab_limits.commit_ms(screen, 3, 1)
+                        self.assertNotIn("private", str(error.exception))
+                    else:
+                        self.assertEqual(lab_limits.commit_ms(screen, 3, 1), 125)
+                        self.assertEqual(clock.monotonic_ns.return_value, 5_000_000_000)
 
     def test_limits_reports_only_new_numeric_rows_from_this_service(self):
         args = Namespace(adb="test", display=7, timeout=1)
@@ -819,11 +1047,11 @@ class CasesTest(unittest.TestCase):
         with patch.object(lab_limits, "WINDOWS", 1):
             rows = self.run_cases("limits")
         report = next(row for row in rows if row.get("event") == "limits")
-        self.assertEqual((report["nodes"], report["cut"]), ([4], 0))
-        self.assertEqual(report["min_nodes"], [3])
+        self.assertEqual((report["nodes"], report["cut"]), ([5], 0))
+        self.assertEqual(report["min_nodes"], [4])
         self.assertGreater(report["snapshots"][0], 3)
         self.assertTrue(report["cuts"])
-        self.assertTrue(all(item["nodes"] == 3 and item["seq"] > 1 for item in report["cuts"]))
+        self.assertTrue(all(item["nodes"] == 4 and item["seq"] > 1 for item in report["cuts"]))
 
     def test_limits_counts_only_initial_empty_frames_as_startup(self):
         screen = lab_limits.Screen(None, Namespace(timeout=60), "test", 7)

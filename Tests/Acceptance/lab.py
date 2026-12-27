@@ -187,8 +187,8 @@ def parse_args(argv):
     cases.add_argument("--dry-run", action="store_true",
                        help="print the steps and adb commands without contacting an engine or device")
     cases.add_argument("case", choices=("all", *CASES, "swipe", "service-off", "install-locked",
-                                        "install-lock-pending", "tree", "limits", "browser", "installer-appop",
-                                        *WINDOW_CASES),
+                                        "install-lock-pending", "tree", "limits", "mac-commit", "browser",
+                                        "installer-appop", *WINDOW_CASES),
                        nargs="?", default="all")
     cases.add_argument("--probe", type=Path, help="bundled EmulatteProbe.apk for the install lock cases")
     accessibility_option(cases)

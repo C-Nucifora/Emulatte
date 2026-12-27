@@ -135,7 +135,16 @@ def fixture(stack, lab, window, display):
     return wait_for
 
 
-def applied(sock, stream, seq, display, timeout):
+def fixture_editor(stack, guest, port, display):
+    sock, stream, state = text_session(stack, guest, port)
+    if state["event"] == "idle":
+        state = event(stream, "editor")
+    require(state["display"] == display and state["package"] == PACKAGE and state["password"] is False,
+            "Expected the lab editor on this panel")
+    return sock, stream
+
+
+def applied(sock, stream, seq, display, timeout, *, same_editor=False):
     deadline = time.monotonic() + timeout
     last = None
     try:
@@ -149,6 +158,9 @@ def applied(sock, stream, seq, display, timeout):
             if last == "applied":
                 require(row["seq"] == seq, "Wrong typing acknowledgement")
                 return
+            if same_editor and last in ("idle", "editor"):
+                require(last == "editor" and row.get("restart") is True,
+                        "The lab editor changed during commit")
             if last == "editor":
                 require(row["display"] == display and row["package"] == PACKAGE
                         and not row["password"], "Typing moved away from the fixture")
@@ -166,11 +178,7 @@ def replug(lab, window, screen, create, remove, emit):
         wait_for = fixture(stack, lab, window, old)
         sock, stream = stack.enter_context(window.request("displays.watch"))
         require(displays(event(stream, "displays")) == {port: screen}, "Wrong original display")
-        keyboard, typing, state = text_session(stack, window, port)
-        if state["event"] == "idle":
-            state = event(typing, "editor")
-        require(state["display"] == old and state["package"] == PACKAGE and not state["password"],
-                "Expected the lab editor on this panel")
+        keyboard, typing = fixture_editor(stack, window, port, old)
         idle(6)  # Longer than the 5702 first-frame deadline.
         lab.send(f"display {port} 800 1280 60")
         deadline = time.monotonic() + window.timeout

@@ -194,10 +194,11 @@ def preview(args):
                 print("# Check the label relation and the fresh timing for this mode.")
                 trace()
             shell("setprop", LABEL_MODE, "<previous>")
-        elif name == "limits":
+        elif name in ("limits", "mac-commit"):
             from lab_limits import GUEST, SAMPLES, TRACE, WINDOWS
-            launch("long-text")
-            print("# Find the link Terms in the long text, press it and wait for Opened terms.")
+            if name == "limits":
+                launch("long-text")
+                print("# Find the link Terms in the long text, press it and wait for Opened terms.")
             for count in (1, WINDOWS):
                 print(f"# Measure {count} window(s). Create the missing panels.")
                 print("# Start this on each panel. Stream this service's counters between two markers.")
@@ -206,7 +207,11 @@ def preview(args):
                 adb(*TRACE)
                 shell("log", "-p", "i", "-t", "EmulatteMeasure", "<start>")
                 print(f"# Click the button, focus the field again and type a letter {SAMPLES} times in the first window.")
-                shell("input", "-d", DISPLAY, "text", "a")
+                if name == "mac-commit":
+                    print("# Check the lab editor via text.attach on the first panel's port.")
+                    print("# Time each commit until the same focused field changes. Check applied.")
+                else:
+                    shell("input", "-d", DISPLAY, "text", "a")
                 shell("dumpsys", "meminfo", GUEST)
                 shell("log", "-p", "i", "-t", "EmulatteMeasure", "<end>")
                 shell("pidof", GUEST)

@@ -476,7 +476,7 @@ def run_cases(lab, args, emit):
     port = next((n for n in range(1, 16) if n not in panels), None)
     require(port, "No available app panel")
     with ExitStack() as stack:
-        args.display = lab.panel(stack, port)
+        args.port, args.display = port, lab.panel(stack, port)
         previous = adb(args, "shell", "getprop", "log.tag.EmulatteLab")
         require(re.fullmatch(r"[A-Za-z0-9]*", previous), "Unexpected existing trace tag")
         adb(args, "shell", "setprop", "log.tag.EmulatteLab", "DEBUG")
@@ -491,7 +491,7 @@ def run_cases(lab, args, emit):
             elif name == "tree":
                 from lab_tree import tree
                 tree(cases)
-            elif name == "limits":
+            elif name in ("limits", "mac-commit"):
                 from lab_limits import limits
                 limits(cases)
             elif name in ("install-locked", "install-lock-pending"):

@@ -450,6 +450,31 @@ If `heapKB` is null, check the traced APK and trace setting. If `cachedRead` or
 `freshRead` is null, no such read happened. Run it again. A cached read can
 still miss Android's cache if another window clears it.
 
+### Time Mac text commits
+
+Run this optional case separately with the same setup.
+
+```sh
+python3 -B "$SOURCE/Tests/Acceptance/lab.py" --runtime "$RUNTIME" --adb "$SERIAL" \
+  cases mac-commit --allow-accessibility | tee "$LAB/mac-commit.jsonl"
+```
+
+Compare the two `mac-commit` rows with `limits` at one and 15 windows. Check
+the same counts, cuts and heap samples. After each click the runner refocuses
+the field and checks the lab editor through `text.attach`. Each `commit_ms`
+sample starts when the runner sends a letter and ends when a complete
+accessibility snapshot shows the expected value in that same focused field.
+The runner ignores snapshots it decoded before sending the letter. It also
+checks the matching `applied` reply and rejects a change of editor. Android
+can acknowledge a letter it dropped. A late acknowledgement adds no time to
+the sample. The ten samples exclude attachment, Mac keyboard handling and
+screen rendering.
+
+Every display must report a higher animation counter during each half of the
+run. A frozen window fails the case even if the guest keeps reading it.
+`nodesSent` counts snapshots prepared before the guest suppresses duplicates
+and writes to the socket. Compare it with the received `snapshots` counts.
+
 ## Read the window's tree
 
 Allow 15 minutes. This needs no VoiceOver. The Mac app fetches Android's screen only while
