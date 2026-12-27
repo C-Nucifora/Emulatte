@@ -399,8 +399,46 @@ a notice that survived a restart and stayed gone after dismissal. A missing
 seed was recreated without a notice. These checks included six more clean
 boots and left the source instance unchanged.
 
-We still need to download Android over HTTPS through the unmodified release
-app, complete setup and open an app from a launcher it creates.
+### App connections on verified Android
+
+In a separate command-line test on the same Mac, the [test starter](../Tests/Acceptance/engine_starter.py)
+ran the release engine with four virtual CPUs, 4,096 MiB of memory, the GPU
+renderer and a 57 GiB data disk. Android 17 at `fa08fc3e` used test keys.
+We checked every 400 ms for the app list, image details, a reply from the
+guest service about its expansion files and the unlock milestone. From
+starting the test program, these checks took 14.6 seconds on first start
+and 4.5 seconds on restart. Each ran once. Neither opened a Mac window.
+
+Both boots listed 11 apps and passed verified boot. The boot settings showed
+a locked device and enforcing SELinux. The seven rollback indexes matched,
+and a test file survived the restart.
+
+On each boot, the [window test](../Tests/Acceptance/release_window.py)
+checked ports 3 and 15 in turn. Each connection listed only its own display,
+reported only that display to subscribers and refused an empty install
+request. Both event streams closed when the client left, even if it left
+before the reply. The manager still answered and Android removed the
+display. Both shutdowns removed all eight temporary sockets.
+
+### First setup from the disk image
+
+On 28 December a clean GitHub-hosted Mac ran the packaged app twice
+in [Package](../.github/workflows/package.yml) run `52166600350`.
+The [setup test](../Tests/UISmoke/packaged_setup.py) started the unmodified
+executable directly from the read-only disk image, without launch overrides.
+The disk image was unsigned and the app had an ad hoc signature.
+
+One **Applications** window opened. **Set Up Android…** opened **Android Runtime**.
+With the test download address ending in `.invalid`, the app
+offered **Check Again** and **Choose Android Folder…**. **Download Android**
+was disabled and **Start Android** was absent. The suggested 64 GB, storage
+advice and available space were visible together. We chose 128 GB, quit
+and opened the app again. It kept 128 GB without creating an instance
+record, disks or a session.
+
+We still need to open a notarised app from the Finder on a clean Mac,
+download Android over HTTPS, complete setup and open an app from a
+launcher it creates.
 
 ## Record each run
 
