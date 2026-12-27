@@ -304,6 +304,44 @@ def walk(driver, program, output, home, stack, *, hosted=False):
         return ("Stop" in (names := buttons()) and GO_BACK not in names
                 and (commands := menu()).get("Stop Android") and GO_BACK not in commands)
 
+    def storage_row(expected, capacity=None):
+        """A grouped form can create rows only as they scroll into view."""
+        arguments = ["storage"] if capacity is None else ["storage", capacity]
+
+        def read():
+            return json.loads(observations.invoke(probe, env, manager, *arguments, reads=reads))
+
+        def scroll(position):
+            observations.invoke(probe, env, manager, position)
+            return observations.observe(wait, f"Storage scroll to {position}", read,
+                                        lambda row: abs(row["scroll"][0] - position) < 0.01)
+
+        for step in range(11):
+            row = scroll(step / 10)
+            left, upper, right, lower = row["pane"]
+
+            def visible(key):
+                return (key in row and left <= row[key][0] < row[key][2] <= right
+                        and upper <= row[key][1] < row[key][3] <= lower)
+
+            if expected == "picker":
+                if visible("picker"):
+                    break
+                continue
+            check("picker" not in row, f"Unexpected storage picker: {row}")
+            if visible("images") and visible("setup"):
+                # Only a complete scan with both neighbours visible can rule out a menu.
+                top, bottom = row["images"][3], row["setup"][1]
+                menus = [rect for key, rect in row.items() if key.startswith("menu-") and left <= rect[0] < right]
+                check(top < bottom and not any(rect[1] < bottom and top < rect[3] for rect in menus),
+                      f"Unexpected storage menu: {row}")
+                if visible(expected) and top < row[expected][1] < bottom:
+                    break
+        else:
+            raise RuntimeError(f"Storage never showed {expected}: {row}")
+        print("Android storage", expected)
+        scroll(0)
+
     wait("Status item", lambda: tool("status", manager))
     tool("menu", manager, "Set Up Android…")
 
@@ -314,6 +352,10 @@ def walk(driver, program, output, home, stack, *, hosted=False):
         instance, = support.glob("Instances/*")
         wait("First download installed and selected", lambda: installed(instance, 1))
     check(not list(instance.glob("disks-*")), "The app made disks, which is the engine's work")
+    if hosted:
+        probe = home / "runtime-footer"
+        subprocess.run(["swiftc", HERE / "runtime_footer.swift", "-o", probe], check=True)
+        storage_row("picker")
     tool("menu", manager, "Start Android")
     wait("First session", session.exists)
     check(runs(1), (state(), record()))
@@ -614,15 +656,32 @@ def walk(driver, program, output, home, stack, *, hosted=False):
     dated, sibling = set_aside_instances(legacy.parent, first, releases)
     dated_record = record(dated)
     sibling_record = record(sibling)
+    folder = sharing_session.parent / "Instances" / first
+    if hosted:
+        capacity = state(folder)["data-size"]
+        # Fail the saved selection's first read before the manager can cache its size.
+        unreadable = Path(f"{trace}.unreadable-{first}")
+        unreadable.touch(exist_ok=False)
+        stack.callback(unreadable.unlink, missing_ok=True)
     process = launch(executable)
     manager = process.pid
     wait("Status item", lambda: tool("status", manager))
     open_runtime()
-    folder = sharing_session.parent / "Instances" / first
     before = record(folder)
 
     def still_selected():
         return selected(first) and selection(saved()) == {"id": first}
+
+    if hosted:
+        problem = "Emulatte couldn’t read the status of this Android instance."
+        wait("Saved instance status unreadable", lambda: still_selected() and enabled("Check Again")
+             and any(problem in text for text in texts(presence=True)))
+        storage_row("unreadable", capacity)
+        unreadable.unlink()
+        with click("Check Again"):
+            wait("Saved instance status recovered", lambda: still_selected() and "Check Again" not in buttons()
+                 and not any(problem in text for text in texts()))
+            storage_row("capacity", capacity)
 
     def show_instances(*commands):
         wait("Folder commands hidden before Manage Instances",
@@ -757,5 +816,6 @@ def walk(driver, program, output, home, stack, *, hosted=False):
          and "Download Android" in (names := buttons()) and "Remove Instance…" not in names)
     if hosted:
         import set_aside
+        storage_row("picker")
         set_aside.walk(manager, tool, wait, sharing_session, events, selected, enabled)
     quit_manager()

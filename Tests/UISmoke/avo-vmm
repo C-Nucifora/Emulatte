@@ -599,6 +599,8 @@ def change(argv):
     if args.if_unstarted is not None and (args.mode != "update" or not args.revert):
         parser.error("--if-unstarted requires update --revert")
     if args.mode == "state" and (trace := os.environ.get("SMOKE_TRACE")):
+        if Path(f"{trace}.unreadable-{args.instance.name}").is_file():
+            return print("unreadable")
         if removal_state(args.instance, trace):
             return
     if args.mode == "update":

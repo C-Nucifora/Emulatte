@@ -3,7 +3,9 @@ import ApplicationServices
 
 // A scroll is a separate invocation. An incomplete read can be retried safely.
 let args = CommandLine.arguments
-let reading = args.count == 2
+let storage = args.count > 2 && args[2] == "storage"
+let capacity = storage && args.count == 4 ? Int64(args[3])!.formatted(.byteCount(style: .file)) : nil
+let reading = args.count == 2 || storage
 var errors: [String] = []
 
 func unavailable() -> Never {
@@ -54,6 +56,38 @@ var bar: AXUIElement?
 
 func visit(_ element: AXUIElement) {
   let role = attribute(element, kAXRoleAttribute) as? String
+  if storage {
+    func labels() -> [String] {
+      [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute].compactMap {
+        attribute(element, $0) as? String
+      }
+    }
+    if role == kAXPopUpButtonRole || role == kAXMenuButtonRole {
+      // Count every menu, even a disabled one or one without a readable label.
+      guard let rect = frame(element) else { unavailable() }
+      layout["menu-\(layout.count)"] = rect
+      let suggested = Int64(64_000_000_000).formatted(.byteCount(style: .file)) + " (Suggested)"
+      if labels().contains(suggested),
+        attribute(element, kAXEnabledAttribute, required: true) as? Bool == true
+      {
+        layout["picker"] = rect
+      }
+    } else if let capacity, role == kAXStaticTextRole || role == kAXGroupRole {
+      // LabeledContent can expose its label and value together or separately.
+      let text = labels()
+      if text.contains(where: { $0.contains("Saved with this instance") }) {
+        layout["images"] = frame(element)
+      }
+      if text.contains(where: { $0.contains(capacity) }) {
+        layout["capacity"] = frame(element)
+      }
+      if text.contains(where: {
+        $0 == "Unavailable" || ($0.contains("Storage for apps and data") && $0.contains("Unavailable"))
+      }) {
+        layout["unreadable"] = frame(element)
+      }
+    }
+  }
   // Only the footer Text views have identifiers we need. A scroll needs none.
   if reading, role == kAXStaticTextRole,
     let id = attribute(element, kAXIdentifierAttribute) as? String,
