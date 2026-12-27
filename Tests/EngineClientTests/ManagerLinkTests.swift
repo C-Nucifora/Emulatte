@@ -317,7 +317,7 @@ struct ManagerLinkTests {
     #expect(text(4).contains("Too many connections"))
     // The engine and the manager can each be the first to see a lost panel.
     #expect(text(5) == text(LinkRefusal.noPanel.rawValue))
-    for result in UInt8(1)...22 where result != LinkRefusal.locked.rawValue {
+    for result in UInt8(1)...23 where result != LinkRefusal.locked.rawValue {
       #expect(text(result).contains("again") || [18, 19].contains(result))
       #expect(!text(result).contains("\(result)"))
     }

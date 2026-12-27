@@ -30,6 +30,8 @@ public enum LinkRefusal: UInt8, Error, Sendable {
   case failed = 21
   /// The launcher has `LauncherConnection.waitingLimit` requests open.
   case tooMany = 22
+  /// The last window of this panel hasn't closed completely.
+  case panelBusy = 23
 
   /// What a person can do about any refused connection. The engine's own results
   /// are below 16. The number goes to the log.
@@ -41,6 +43,8 @@ public enum LinkRefusal: UInt8, Error, Sendable {
     case (.notInstalled, _): "This app is no longer installed in Android."
     case (.cannotOpen, _): "This app can’t open this content."
     case (.locked, _): "Android is locked. Unlock it in the Android System window and try again."
+    case (.panelBusy, _):
+      "The last window on this Android display hasn’t closed yet. Quit this app and open it again."
     // 5 is the engine's word for the same thing.
     case (.noPanel, _), (_, 5):
       "This window is no longer connected to Android. Quit this app and open it again."
