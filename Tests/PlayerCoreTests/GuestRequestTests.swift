@@ -135,7 +135,7 @@
 
     /// What a window with a connection of its own hears before Android has its display.
     @Test func aRefusedWindowHasNoDisplayYet() async throws {
-      let refuse: @Sendable (GuestPeer) throws -> Void = { guest in
+      let refuse: @Sendable (GuestConnection) throws -> Void = { guest in
         _ = try guest.request()
         try guest.reply(#"{"v":1,"ok":false,"error":"unknown operation"}"#)
       }
