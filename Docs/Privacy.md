@@ -40,11 +40,15 @@ You can't turn off input to Android. It receives what you type, click and play. 
 
 ## Pictures and sound
 
-Stop Android to remove Android's pictures and sound from shared memory. No setting turns these copies off. Other programs running as your Mac user can open that memory.
+Other programs running as your Mac user can open the shared memory that holds Android's pictures and sound. No setting turns these copies off.
 
 Android's display pixels go to Mac windows and the graphics processor. Shared memory can hold a display's last picture until the display closes or Android stops. This includes windows that Android protects from screenshots.
 
 Android's speaker audio also goes to shared memory that holds about the last ten seconds. It keeps the original sound even while you mute Android.
+
+When you stop Android normally, the engine removes the names that programs use to open this memory. Programs that already have it open can keep reading it.
+
+If the engine crashes or you force it to quit, Emulatte can remove only the names it knows. For example, another program can request a display that no Emulatte window is watching. The display's last picture can stay available until you restart your Mac, even if Emulatte is still running.
 
 ## Apps on your Mac
 
