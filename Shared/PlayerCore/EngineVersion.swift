@@ -119,13 +119,9 @@ public enum EngineExit {
     }
   }
 
-  /// Capture the child's identity before asking it to stop. macOS checks the
-  /// same PID version at each delivery, even if the child exits meanwhile.
-  static func signals(for process: Process) -> (@Sendable (Int32) -> Void)? {
-    guard process.isRunning else { return nil }
-    let pid = process.processIdentifier
-    guard pid > 1 else { return nil }
-    #if canImport(Darwin)
+  #if canImport(Darwin)
+    /// The audit token of `pid`, only if it is still the live child behind `process`.
+    private static func identity(of process: Process, pid: pid_t) -> audit_token_t? {
       var task = mach_port_t()
       guard task_name_for_pid(mach_task_self_, pid, &task) == KERN_SUCCESS else { return nil }
       defer { mach_port_deallocate(mach_task_self_, task) }
@@ -139,10 +135,27 @@ public enum EngineExit {
       }
       guard result == KERN_SUCCESS, count == words, token.process == pid,
         EnginePeer.parent(of: pid) == getpid(), process.isRunning else { return nil }
+      return token
+    }
+  #endif
+
+  /// Capture the child's identity before asking it to stop. macOS checks the
+  /// same PID version at each delivery, even if the child exits meanwhile.
+  static func signals(for process: Process) -> (@Sendable (Int32) -> Void)? {
+    guard process.isRunning else { return nil }
+    let pid = process.processIdentifier
+    guard pid > 1 else { return nil }
+    #if canImport(Darwin)
+      guard let token = identity(of: process, pid: pid) else { return nil }
       return { [token] signal in
         guard process.isRunning else { return }
         var target = token
-        _ = proc_signal_with_audittoken(&target, signal)
+        // An exec gives the child a new identity, and the old one then reaches nobody.
+        if proc_signal_with_audittoken(&target, signal) != 0,
+          var current = identity(of: process, pid: pid)
+        {
+          _ = proc_signal_with_audittoken(&current, signal)
+        }
       }
     #else
       // Linux runs the portable tests only. Check that this is still our live child.

@@ -2,6 +2,7 @@ import Foundation
 import ImageStore
 import Synchronization
 import Testing
+import TestSupport
 
 @testable import PlayerCore
 
@@ -257,42 +258,63 @@ struct InstanceEngineTests {
     #expect(ContinuousClock.now - started < .seconds(10))
   }
 
+  /// The helper answers the request to stop by becoming another program, as `exec` does, which on
+  /// macOS also gives it another identity. Every Swift thread is held while the command is
+  /// cancelled. Nothing here is timed against the load: a helper that the cancel missed writes a
+  /// file after a minute, and the wait for it to go gives up only just before that.
   @Test func aCancelledTaskEndsTheCommand() async throws {
     let (engine, folder) = try engine("""
-      trap '' TERM
+      trap 'exec /usr/bin/env python3 -c "import sys, time; time.sleep(60); open(sys.argv[1], \\"w\\")" "$0.outlived"' TERM
       printf '%s' "$$" > "$0.pid" && mv "$0.pid" "$0.started" || exit 1
-      exec sleep 30
+      while :; do sleep 0.05; done
       """)
     defer { try? FileManager.default.removeItem(at: folder) }
     let marker = engine.binary.appendingPathExtension("started")
-    // Measure from cancelling a running command until it returns.
-    let task = Task.detached(executorPreference: OwnThreadExecutor.shared) {
-      let result = Result { try engine.run(["update"], timeout: nil, grace: .milliseconds(300)) }
-      let finished = ContinuousClock.now
-      // exec keeps the shell's PID. Check it here, before the test resumes.
-      let text = try String(contentsOf: marker, encoding: .utf8)
-      let pid = try #require(pid_t(text))
-      let gone = kill(pid, 0) == -1 && errno == ESRCH
-      return (result, finished, gone)
-    }
-    // The command waits on a thread of its own. The cancel comes from another, so
-    // that it cannot queue behind anything until the command ends by itself.
-    let cancelled = Mutex<ContinuousClock.Instant?>(nil)
+    let outlived = engine.binary.appendingPathExtension("outlived")
+    let (finished, report) = AsyncStream<(Result<Int32, any Error>, endedWhileHeld: Bool)>.makeStream()
+    // A thread of its own does all of this, so that it needs no Swift thread while they are held.
     Thread.detachNewThread {
+      let command = Task.detached(executorPreference: OwnThreadExecutor.shared) {
+        try engine.run(["update"], timeout: nil, grace: .milliseconds(300)).status
+      }
       let files = FileManager.default
       while !files.fileExists(atPath: marker.path) {
         // The folder goes when the test ends.
-        guard files.fileExists(atPath: folder.path) else { return }
-        Thread.sleep(forTimeInterval: 0.01)
+        guard files.fileExists(atPath: folder.path) else { return report.finish() }
+        usleep(10_000) // test-wait-ok This polls on its own thread.
       }
-      cancelled.withLock { $0 = ContinuousClock.now }
-      task.cancel()
+      let pid = (try? String(contentsOf: marker, encoding: .utf8)).flatMap { pid_t($0) } ?? 0
+      let width = ProcessInfo.processInfo.activeProcessorCount
+      let held = DispatchSemaphore(value: 0)
+      let release = DispatchSemaphore(value: 0)
+      for _ in 0..<width {
+        Task.detached {
+          held.signal()
+          release.wait() // test-wait-ok Only the thread made for this releases it.
+        }
+      }
+      for _ in 0..<width {
+        _ = held.wait(timeout: .now() + 30) // test-wait-ok Only the thread made for this waits.
+      }
+      command.cancel()
+      let deadline = ContinuousClock.now + .seconds(55)
+      while kill(pid, 0) == 0, ContinuousClock.now < deadline {
+        usleep(10_000) // test-wait-ok This polls on its own thread.
+      }
+      let ended = pid > 1 && kill(pid, 0) == -1 && errno == ESRCH
+      for _ in 0..<width { release.signal() }
+      Task.detached {
+        report.yield((await command.result, endedWhileHeld: ended))
+        report.finish()
+      }
     }
-    let (result, finished, gone) = try await task.value
-    try #require(throws: CancellationError.self) { try result.get() }
-    #expect(gone)
-    let started = try #require(cancelled.withLock { $0 })
-    #expect(finished - started < .seconds(10))
+    let outcome = try #require(try await bounded(.seconds(150)) {
+      var values = finished.makeAsyncIterator()
+      return await values.next()
+    })
+    #expect(outcome.endedWhileHeld)
+    #expect(throws: CancellationError.self) { try outcome.0.get() }
+    #expect(!FileManager.default.fileExists(atPath: outlived.path))
   }
 
   /// The engine that the UI smoke test uses, with the made-up images of the
