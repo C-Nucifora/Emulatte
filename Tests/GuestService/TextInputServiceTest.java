@@ -23,10 +23,16 @@ import java.util.concurrent.TimeUnit;
 final class TextInputServiceTest {
     private enum Change {
         NONE, DISPLAY, MOVED, CLOSED, NO_CARET, REFUSED, PASSWORD, CONNECTION, RESTART,
-        FINISH, UNBIND, DETACH, REMOVE, TWO_FIELDS, EMBEDDED, WINDOW_MOVED;
+        FINISH, UNBIND, DETACH, REMOVE, TWO_FIELDS, EMBEDDED, WINDOW_MOVED,
+        RESTART_SAME, RESTART_WINDOW_MOVED, RESTART_TWO_FIELDS;
 
         boolean endsInput() { return this == FINISH || this == UNBIND; }
-        boolean rereadsFocus() { return this == TWO_FIELDS || this == EMBEDDED || this == WINDOW_MOVED; }
+        boolean restartFirst() {
+            return this == RESTART_SAME || this == RESTART_WINDOW_MOVED || this == RESTART_TWO_FIELDS;
+        }
+        boolean rereadsFocus() {
+            return restartFirst() || this == TWO_FIELDS || this == EMBEDDED || this == WINDOW_MOVED;
+        }
     }
 
     private static final class Editor implements InputConnection {
@@ -55,6 +61,7 @@ final class TextInputServiceTest {
     private final Editor next = new Editor();
     private final AccessibilityNodeInfo city = new AccessibilityNodeInfo(42, 82, "City");
     private int polls;
+    private int walks;
     private Runnable answer;
 
     private static void check(boolean condition) {
@@ -99,9 +106,16 @@ final class TextInputServiceTest {
             first.renew = change != Change.CLOSED && change != Change.RESTART;
             first.refuse = change == Change.REFUSED;
             if (change == Change.DISPLAY) ime.display = ime.displays.getDisplay(12);
+            if (change.restartFirst()) {
+                // Commit before the watch has seen the replacement.
+                start(next, true, false);
+                Looper.take().run(); // The replacement's initial probe.
+                Looper.drain();
+            }
             commit(11, "é");
-            check(first.text.equals(change == Change.DISPLAY || first.refuse ? "" : "é"));
-            check(!first.batch && !schedule.actionPending());
+            if (change.restartFirst()) check(first.text.isEmpty() && next.text.equals("é"));
+            else check(first.text.equals(change == Change.DISPLAY || first.refuse ? "" : "é"));
+            check(!first.batch && !next.batch && !schedule.actionPending());
             switch (change) {
                 case MOVED -> ime.display = ime.displays.getDisplay(12);
                 case CONNECTION -> ime.connection = next;
@@ -120,20 +134,22 @@ final class TextInputServiceTest {
                     Looper.take().run();
                 }
                 case REMOVE -> ime.displays.listener.onDisplayRemoved(7);
-                case TWO_FIELDS -> city.focused = true;
+                case TWO_FIELDS, RESTART_TWO_FIELDS -> city.focused = true;
                 case EMBEDDED -> name.window = 44;
-                case WINDOW_MOVED -> bridge.windows.put(7, List.of(new AccessibilityWindowInfo(42, 8, form)));
-                case NONE, DISPLAY, CLOSED, NO_CARET, REFUSED, PASSWORD -> {}
+                case WINDOW_MOVED, RESTART_WINDOW_MOVED ->
+                        bridge.windows.put(7, List.of(new AccessibilityWindowInfo(42, 8, form)));
+                case NONE, DISPLAY, CLOSED, NO_CARET, REFUSED, PASSWORD, RESTART_SAME -> {}
             }
             if (change.rereadsFocus()) {
                 schedule.request(SystemClock.asleep = A11ySchedule.INTERVAL_MS);
                 return false;
             }
         }
+        check(walks == (change.rereadsFocus() ? 2 : 1));
         confirm();
         boolean noInput = change == Change.CLOSED || change == Change.PASSWORD;
         check((A11yEditor.current().input(7) == null) == noInput);
-        check(schedule.actionPending() == (change == Change.NONE));
+        check(schedule.actionPending() == (change == Change.NONE || change == Change.RESTART_SAME));
         if (change == Change.REMOVE) {
             check(events.read() == -1); // The session closed instead of writing to a lost display.
         } else if (!change.endsInput() && change != Change.DETACH) {
@@ -156,6 +172,7 @@ final class TextInputServiceTest {
         ime.onCreate();
         bridge.onServiceConnected();
         AccessibilityNodeInfo form = new AccessibilityNodeInfo(42, 80, "Form");
+        form.onRead = () -> walks++;
         // Password marks survive bridge restarts. Give the password its own view.
         boolean password = change == Change.PASSWORD;
         AccessibilityNodeInfo name = new AccessibilityNodeInfo(42, password ? 83 : 81, "Name");

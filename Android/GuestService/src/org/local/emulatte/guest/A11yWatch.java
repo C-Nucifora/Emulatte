@@ -411,11 +411,12 @@ final class A11yWatch {
             A11yAnnouncements.Update announcements, Map<Integer, A11yActions.Target> nodes,
             Field field) {}
 
-    // A read that cannot be published can still rule out the previous editor.
-    // Only send() can establish a new one.
-    private void noteFocusLoss(Field field) {
-        if (mObserved != null && !mObserved.sameEditor(field)) {
-            mLostFocus = mObserved.input();
+    // A commit can arrive on a restarted connection before its first published
+    // field. Only rule out the input this read began with, never a later one.
+    private void noteFocusLoss(Object input, Field field) {
+        if (input != null && (field == null || (mObserved != null
+                && mObserved.input() == input && !mObserved.sameEditor(field)))) {
+            mLostFocus = input;
         }
     }
 
@@ -445,7 +446,7 @@ final class A11yWatch {
 
     /** A window can remember focus after losing it. Require a single visible input focus. */
     private static A11yTree.Item focused(A11yTree.Snapshot tree) {
-        if (tree.truncated() || tree.focus() == null) {
+        if (tree.focus() == null) {
             return null;
         }
         A11yTree.Item window = null;
@@ -493,23 +494,27 @@ final class A11yWatch {
         mNextCheck = SystemClock.elapsedRealtime() + IDLE_MS;
         A11yReader reader = new A11yReader(mBridge, mIds, room, () -> cancelled(in));
         A11yRead read = schedule.begin(display, SystemClock.elapsedRealtime());
+        Object input = read.input();
         A11yTree.Snapshot complete = reader.read(display, read, item -> number(item, read));
         mReadTook = 0;
         if (complete == null) {
             schedule.rejected(SystemClock.elapsedRealtime());
             return null;
         }
-        if (reader.full()) {
-            if (room.retry()) {
-                return null;
-            }
-            room.clearForReply();
-        }
-        Object input = read.input();
-        A11yTree.Item focus = input == null ? null : focused(complete);
+        // A retry can see a change before it runs out of room. Inspect the
+        // prefix only to retire old edits. Never publish a hint from it.
+        boolean retry = reader.full() && room.retry();
+        A11yTree.Item focus = read.input() != null && (retry || !complete.truncated())
+                ? focused(complete) : null;
         Field field = focus == null ? null : new Field(focus.id, focus.node.mark,
                 focus.node.key.realWindow(), focus.target.connection(), focus.role, input);
-        noteFocusLoss(field);
+        noteFocusLoss(input, field);
+        if (retry) {
+            return null;
+        }
+        if (reader.full()) {
+            room.clearForReply();
+        }
         int previous = field != null && mField != null && mField.id() == focus.replacedLink
                 && mField.sameEditor(field) ? mField.id() : 0;
         A11yJson.Encoded encoded = A11yJson.encode(complete, mReplyBytes, room, previous);
@@ -601,9 +606,10 @@ final class A11yWatch {
                 return false;
             }
             mIds.publish(display, mNodes);
-            Field observed = reply.read().input() == null ? null : reply.field();
+            Object input = reply.read().input();
+            Field observed = input == null ? null : reply.field();
             // The input can change while the frame is being written.
-            noteFocusLoss(observed);
+            noteFocusLoss(input, observed);
             mObserved = observed;
             // An identical reread may disqualify an old field, but cannot establish
             // a new editor behind bytes the Mac received for a different one.

@@ -16,7 +16,7 @@
 +    private long mReadStart;
      private long mSeq;
 @@ -211,2 +213,4 @@
-         A11yRead read = schedule.begin(display, SystemClock.elapsedRealtime());
+         Object input = read.input();
 +        reader.skipLabels = "without".equals(mLabelMode);
 +        mReadStart = SystemClock.elapsedRealtimeNanos();
          A11yTree.Snapshot complete = reader.read(display, read, item -> number(item, read));

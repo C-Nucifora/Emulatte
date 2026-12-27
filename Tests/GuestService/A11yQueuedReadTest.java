@@ -34,7 +34,8 @@ final class A11yQueuedReadTest {
         new A11yQueuedReadTest().expiredAfterFailedRefresh(false);
         new A11yQueuedReadTest().expiredAfterFailedRefresh(true);
         for (FocusChange change : FocusChange.values()) {
-            new A11yQueuedReadTest().focusAfterFailedRefresh(change);
+            new A11yQueuedReadTest().focusAfterFailedRefresh(change, false);
+            new A11yQueuedReadTest().focusAfterFailedRefresh(change, true);
         }
         for (QueuedEdit work : QueuedEdit.values()) {
             new A11yQueuedReadTest().disconnectWhileWaiting(work);
@@ -96,7 +97,11 @@ final class A11yQueuedReadTest {
     }
 
     private void fillBudget() {
-        while (A11yBudget.SHARED.available() >= A11yBudget.READ) {
+        fillBudget(0);
+    }
+
+    private void fillBudget(long leave) {
+        while (A11yBudget.SHARED.available() >= leave + A11yBudget.READ) {
             A11yBudget.Read room = A11yBudget.SHARED.new Read();
             busy.add(room);
             check(enter(room));
@@ -392,19 +397,8 @@ final class A11yQueuedReadTest {
                     check(!schedule().actionPending() && schedule().next() == Long.MAX_VALUE);
                     check(budget.available() == A11yBudget.READ);
                     // Only the first click can pass a stale ordinary waiter.
-                    for (int i = 0; i < 2; i++) {
-                        A11ySchedule click = new A11ySchedule(SystemClock.now);
-                        click.clicked(SystemClock.now);
-                        try (A11yBudget.Read press = budget.new Read()) {
-                            if (press.enter(0, bridge.cache, () -> true,
-                                    click::takeClick, 0, click)) {
-                                check(press.admittedAction() && press.fresh());
-                                reads.add("click");
-                            }
-                        } catch (InterruptedException e) {
-                            throw new AssertionError(e);
-                        }
-                    }
+                    tryClick();
+                    tryClick();
                 };
             } else if (polls == 4) {
                 check(!schedule().actionPending() && schedule().next() == Long.MAX_VALUE);
@@ -419,17 +413,37 @@ final class A11yQueuedReadTest {
         }
     }
 
+    private void tryClick() {
+        check(A11yBudget.SHARED.available() >= A11yBudget.READ);
+        A11ySchedule click = new A11ySchedule(SystemClock.now);
+        click.clicked(SystemClock.now);
+        try (A11yBudget.Read press = A11yBudget.SHARED.new Read()) {
+            if (press.enter(0, bridge.cache, () -> true, click::takeClick, 0, click)) {
+                check(press.admittedAction() && press.fresh());
+                reads.add("click");
+            }
+        } catch (InterruptedException e) {
+            throw new AssertionError(e);
+        }
+    }
+
     private enum FocusChange { NONE, DISPLAY, CONNECTION, BLUR, READ_ONLY }
 
-    /** Losing focus invalidates a late confirmation even if the new targets don't fit. */
-    private void focusAfterFailedRefresh(FocusChange change) throws Exception {
+    /** Focus can change before the walk runs out of memory or the new targets fail to fit. */
+    private void focusAfterFailedRefresh(FocusChange change, boolean retry) throws Exception {
         A11ySession.stop = () -> {
             switch (++polls) {
                 case 2 -> {
                     edit = A11yWatch.committing(A11yEditor.current(), 7);
                     check(edit != null);
                     bridge.cache.clear(() -> true);
-                    name.children.add(new AccessibilityNodeInfo(42, 82, "Extra"));
+                    if (retry) {
+                        // Three competing reads leave room for the field but not all its children.
+                        fillBudget(A11yBudget.READ);
+                        largeRows(13);
+                    } else {
+                        name.children.add(new AccessibilityNodeInfo(42, 82, "Extra"));
+                    }
                     switch (change) {
                         case DISPLAY -> bridge.windows.put(7,
                                 List.of(new AccessibilityWindowInfo(42, 8, name)));
@@ -441,6 +455,17 @@ final class A11yQueuedReadTest {
                     schedule().request(SystemClock.now = 500);
                 }
                 case 3 -> {
+                    if (retry) {
+                        check(bridge.nodes.get(7).size() == 2 && schedule().next() == 600);
+                        busy.forEach(A11yBudget.Read::close);
+                        busy.clear();
+                        edit.confirmed();
+                        if (schedule().actionPending()) reads.add("edit");
+                        // A click can pass the retry during its clear unless the edit is live.
+                        bridge.onClear = this::tryClick;
+                        SystemClock.now = 600;
+                        return false;
+                    }
                     check(bridge.nodes.get(7).size() == 2 && !A11yBudget.SHARED.canGrow(1));
                     check(schedule().next() == Long.MAX_VALUE);
                     edit.confirmed();
@@ -449,9 +474,22 @@ final class A11yQueuedReadTest {
                     }
                     return true;
                 }
+                case 4 -> { return true; }
             }
             return false;
         };
+        if (retry) {
+            try {
+                watchField();
+            } finally {
+                busy.forEach(A11yBudget.Read::close);
+            }
+            check(polls == 4 && bridge.clears == 1);
+            if (!reads.equals(List.of(change == FocusChange.NONE ? "edit" : "click"))) {
+                throw new AssertionError("retry after " + change + " got " + reads);
+            }
+            return;
+        }
         watchWithoutRoomToGrow();
         check(polls == 3);
     }
@@ -477,6 +515,16 @@ final class A11yQueuedReadTest {
 
     private enum QueuedEdit { ALONE, OTHER_CLICK, OWN_CLICK, REPLACED_CLICK, ORDINARY, RESTING, SETTLED }
 
+    private void largeRows(int count) {
+        for (int i = 0; i < count; i++) {
+            name.children.add(new AccessibilityNodeInfo(42, 82 + i, "Row") {
+                @Override public void writeToParcel(android.os.Parcel parcel, int flags) {
+                    parcel.size = 500_000;
+                }
+            });
+        }
+    }
+
     /** A small read still fits while the editor waits for a larger second walk. */
     private void disconnectWhileWaiting(QueuedEdit work) throws Exception {
         A11yBudget budget = A11yBudget.SHARED;
@@ -490,13 +538,7 @@ final class A11yQueuedReadTest {
                 SystemClock.now += 700;
             };
         }
-        for (int i = 0; i < 26; i++) {
-            name.children.add(new AccessibilityNodeInfo(42, 82 + i, "Row") {
-                @Override public void writeToParcel(android.os.Parcel parcel, int flags) {
-                    parcel.size = 500_000;
-                }
-            });
-        }
+        largeRows(26);
         bridge.onWindows = () -> reads.add(name.text);
         try (A11yBudget.Read held = budget.new Read()) {
             A11ySession.stop = () -> {
