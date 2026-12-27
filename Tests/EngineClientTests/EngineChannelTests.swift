@@ -32,15 +32,14 @@ struct EngineChannelTests {
   @Test func theEngineGetsTheOtherEndOfTheConnection() throws {
     let engine = try StandInEngine()
     let own = try engine.channel.open(.control, as: .manager)
-    defer { close(own) }
     let (record, passed) = try engine.next()
     defer { close(passed) }
     #expect(record.prefix(4) == [1, 1, 1, 255])
-    #expect(write(own, "a", 1) == 1)
+    #expect(write(own.descriptor, "a", 1) == 1)
     #expect(try byte(from: passed) == UInt8(ascii: "a"))
     #expect(write(passed, "b", 1) == 1)
-    #expect(try byte(from: own) == UInt8(ascii: "b"))
-    #expect(fcntl(own, F_GETFD) & FD_CLOEXEC != 0)
+    #expect(try byte(from: own.descriptor) == UInt8(ascii: "b"))
+    #expect(fcntl(own.descriptor, F_GETFD) & FD_CLOEXEC != 0)
   }
 
   /// A descriptor in flight needs an owner until the engine answers.
@@ -48,12 +47,11 @@ struct EngineChannelTests {
     let engine = try StandInEngine()
     let results = Results()
     let own = try engine.channel.open(.guest, as: .window(window)) { results.add($0) }
-    defer { close(own) }
     let (record, passed) = try engine.next()
     close(passed)
-    #expect(!isReadable(own, within: 50))
+    #expect(!isReadable(own.descriptor, within: 50))
     engine.answer(4, to: record)
-    #expect(try byte(from: own) == nil)
+    #expect(try byte(from: own.descriptor) == nil)
     #expect(await results.next() == .connectionRefused(result: 4))
   }
 
@@ -64,7 +62,7 @@ struct EngineChannelTests {
       try engine.channel.open(.guest, as: .manager) { first.add($0) },
       try engine.channel.open(.guest, as: .manager) { second.add($0) },
     ]
-    defer { for connection in connections { close(connection) } }
+    defer { withExtendedLifetime(connections) {} }
     let (one, a) = try engine.next()
     let (two, b) = try engine.next()
     defer { for passed in [a, b] { close(passed) } }
@@ -95,10 +93,9 @@ struct EngineChannelTests {
     let engine = try StandInEngine()
     let results = Results()
     let own = try engine.channel.open(.control, as: .manager) { results.add($0) }
-    defer { close(own) }
     engine.exit()
     #expect(await results.next() == .disconnected)
-    #expect(try byte(from: own) == nil)
+    #expect(try byte(from: own.descriptor) == nil)
     #expect(throws: EngineError.disconnected) {
       try engine.channel.open(.control, as: .manager)
     }
@@ -107,8 +104,7 @@ struct EngineChannelTests {
   @Test func anAnswerToNothingEndsTheChannel() async throws {
     let engine = try StandInEngine()
     let results = Results()
-    let own = try engine.channel.open(.control, as: .manager) { results.add($0) }
-    defer { close(own) }
+    _ = try engine.channel.open(.control, as: .manager) { results.add($0) }
     let (record, passed) = try engine.next()
     defer { close(passed) }
     var wrong = record
@@ -161,21 +157,19 @@ struct EngineChannelTests {
 private final class StandInEngine: Sendable {
   let channel: EngineChannel
   let end: Int32
-  private let isOpen = Mutex(true)
+  private let owned: OwnedDescriptor
 
-  init() throws { (channel, end) = try EngineChannel.make() }
+  init() throws {
+    (channel, owned) = try EngineChannel.make()
+    end = owned.descriptor
+  }
 
   deinit {
     channel.close()
     exit()
   }
 
-  func exit() {
-    isOpen.withLock { isOpen in
-      if isOpen { close(end) }
-      isOpen = false
-    }
-  }
+  func exit() { if let end = owned.take() { close(end) } }
 
   func next(passing: Bool = true) throws -> (record: [UInt8], passed: Int32) {
     try #require(isReadable(end, within: 5000))

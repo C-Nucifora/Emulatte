@@ -33,7 +33,7 @@ public struct EngineConnection: Sendable {
 /// Hands out connections to an engine that has no named sockets.
 public protocol ConnectionSource: AnyObject, Sendable {
   /// In a launcher this waits for the manager, so don't call it on the main thread.
-  func open(_ kind: ConnectionKind) throws(EngineError) -> Int32
+  func open(_ kind: ConnectionKind) throws(EngineError) -> OwnedDescriptor
 }
 
 /// How this process reaches the running engine.
@@ -51,7 +51,7 @@ public enum EngineRoute: Sendable {
     case .runtime(let folder):
       let name = kind == .control ? "control.sock" : "vsock.sock"
       return try EngineConnection(socketPath: "\(folder)/\(name)")
-    case .passed(let source): return EngineConnection(passed: try source.open(kind))
+    case .passed(let source): return EngineConnection(passed: try source.open(kind).take() ?? -1)
     }
   }
 }
@@ -76,7 +76,7 @@ extension EngineRoute: Hashable {
 
 extension EngineChannel: ConnectionSource {
   /// A connection for the manager itself.
-  public func open(_ kind: ConnectionKind) throws(EngineError) -> Int32 {
+  public func open(_ kind: ConnectionKind) throws(EngineError) -> OwnedDescriptor {
     try open(kind, as: .manager)
   }
 }
