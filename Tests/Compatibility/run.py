@@ -327,8 +327,9 @@ def markdown(records):
     lines.extend(f"{key} | {totals[key]}" for key in sorted(totals))
     lines.append(f"Total apps | {len(records)}")
     lines.extend(["", "Outcome | App | Size | Install ms | Launch ms | First RGB change ms | "
-                  "Frame draw ms | Displayed ms | Draw ms | Foreground | Frames | Last frame | Removal | Errors",
-                  "--- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- | --- | --- | ---:"])
+                  "Frame draw ms | Displayed ms | Draw ms | Foreground | Frames | Last frame | Removal | "
+                  "Crashes or ANRs | Errors",
+                  "--- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- | --- | --- | ---: | ---:"])
     for row in sorted(records, key=lambda r: (r["outcome"], r["id"])):
         png = f"[PNG]({row['png']})" if row["png"] else None
         size = "x".join(map(str, row["size"])) if row.get("size") else None
@@ -336,7 +337,8 @@ def markdown(records):
         values.extend(row.get(key) for key in ("install_ms", "launch_ms", "first_rgb_change_ms",
                                                "frame_draw_ms", "displayed_ms", "draw_ms",
                                                "foreground", "frames"))
-        values.extend([png, row["removal"], len(row["errors"])])
+        events = row.get("logcat")
+        values.extend([png, row["removal"], len(events) if events is not None else None, len(row["errors"])])
         lines.append(" | ".join("-" if v is None else str(v) for v in values))
     return "\n".join(lines) + "\n"
 

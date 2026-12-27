@@ -273,6 +273,7 @@ class RunnerTests(unittest.TestCase):
         md = (self.output / "results.md").read_text()
         self.assertNotIn("[PNG]", md)
         self.assertIn("Total apps | 3", md)
+        self.assertIn("left_installed | - | 0", md)
         self.assertLess(md.index("blank | empty"), md.index("changing | moving"))
         self.assertEqual(self.invoke("--all"), rows)
         self.assertEqual(len(self.sim.launches), 3)
@@ -642,6 +643,9 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(rows["unknown"]["outcome"], "crash_or_anr")
         report = (self.output / "results.md").read_text()
         self.assertIn("crash_or_anr | 2", report)
+        self.assertIn("Removal | Crashes or ANRs | Errors", report)
+        self.assertRegex(report, r"not_foreground \| gone .+ removed \| 2 \| 0")
+        self.assertRegex(report, r"healthy_stable \| live .+ removed \| 0 \| 0")
         self.assertNotIn(anr, report)
         self.assertNotIn(crash, report)
         for row in rows.values():

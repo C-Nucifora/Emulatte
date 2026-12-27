@@ -177,6 +177,8 @@ The runner checks for crashes and ANRs in the package and its subprocesses
 since installation began. A match gives `crash_or_anr` in place of `healthy_stable`,
 `permission_prompt`, `stable` or `changing`. The `frames` field keeps the
 original observation. A changing splash can still hide a failed startup.
+The table counts matching events for every outcome, including blank frames.
+A dash means the log was unavailable. Zero means the runner found no matches.
 Use `--redo` to replace old records.
 
 The runners share the [launch measurement rules](../Acceptance/README.md#launch-measurements).
