@@ -72,7 +72,9 @@ The pinned Avo archive supplies `Cargo.lock`. Both engine builds use the 11 thir
 
 ## GPU renderer
 
-[build-renderer.sh](../Tools/Engine/build-renderer.sh) writes the licence texts into `build/Renderer/licenses`. Pins and archive hashes are in [renderer.sources](../Tools/Engine/renderer.sources).
+[build-renderer.sh](../Tools/Engine/build-renderer.sh) writes the licence texts into `build/Renderer/licenses`. The build and release checks compare each upstream text, the cJSON notice and `source-notices.txt` with [the recorded hashes](../Tools/Engine/renderer-licenses.sha256) for [these source pins](../Tools/Engine/renderer.sources). The release checks also compare the ANGLE files with the copies in this repository and the copyright list with the hash in the build's index.
+
+The three libraries built here are the gfxstream backend, Vulkan loader and MoltenVK. [package.sh](../Tools/Release/package.sh) extracts a fourth, the Vulkan layer, from the engine. Its sources are in the [engine table](#engine). The inventory also keeps licences for other platforms and tests. For example, gfxstream links stb into [test support](https://github.com/google/gfxstream/blob/ec3143b4ac345af198b3f5690bfc79c728128704/host/testlibs/support/CMakeLists.txt#L15-L46).
 
 | Component | Upstream | Version or pin | Licence | Our changes | Distributor must |
 | --- | --- | --- | --- | --- | --- |
@@ -81,20 +83,23 @@ The pinned Avo archive supplies `Cargo.lock`. Both engine builds use the 11 thir
 | Avo's ASTC fix, renderer patch 0001 | [nizwar/avo](https://github.com/nizwar/avo) | `8758854f168b` | Apache-2.0 | None | Text, Notice, Avo's `NOTICE` |
 | GLM, inside gfxstream | gfxstream `third_party/glm` | Same as gfxstream | Happy Bunny or MIT | None | Notice, Text |
 | libdrm headers, inside gfxstream | `third_party/drm` | Same | MIT | None | Notice, Text |
-| OpenGL headers, inside gfxstream | `third_party/opengl` | Same | Khronos MIT-style and SGI terms | None | Notice, Text |
+| OpenGL headers, inside gfxstream | `third_party/opengl` | Same | Khronos MIT-style, Apache-2.0 and SGI terms | None | Notice, Text |
 | RenderDoc header, inside gfxstream | `third_party/renderdoc` | Same | MIT | None | Notice, Text |
-| stb, inside gfxstream | `third_party/stb` | Same | MIT or public domain | None | Notice, Text under MIT |
+| stb, gfxstream test support | `third_party/stb` | Same | MIT or public domain | None | Notice, Text under MIT |
 | Vulkan headers, inside gfxstream | `third_party/vulkan` | Same | Apache-2.0 | None | Text, Notice |
 | X11 and XCB headers, inside gfxstream | `third_party/x11`, `third_party/xcb` | Same | MIT-style | None | Notice, Text |
 | Vulkan-Headers, for the loader | [KhronosGroup/Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) | `c46850864f46` | Apache-2.0 or MIT | None | Notice, Text |
 | Vulkan-Loader | [KhronosGroup/Vulkan-Loader](https://github.com/KhronosGroup/Vulkan-Loader) | `f866657ff687`, 1.4.365 | Apache-2.0 | None | Text, Notice |
 | cJSON, inside the loader | `loader/cJSON.c` | Same as loader | MIT | None | Notice, Text |
+| Loader JSON helpers | [`loader/loader_json.c`](https://github.com/KhronosGroup/Vulkan-Loader/blob/f866657ff687a36d767cd7783bab800e31ebafaa/loader/loader_json.c#L1-L23) and `loader_json.h` | Same as loader | MIT | None | Notice, Text |
 | MoltenVK | [KhronosGroup/MoltenVK](https://github.com/KhronosGroup/MoltenVK) | `458870543b9b`, 1.4.0 | Apache-2.0. See the Wine note below. | The build records the revision and [excludes the DXTn fallback](../Tools/Engine/moltenvk-patches) on Apple silicon. | Text, Notice, Mark |
 | cereal | [USCiLab/cereal](https://github.com/USCiLab/cereal) | `51cbda5f30e5` | BSD-3-Clause | None | Notice, Text |
-| SPIRV-Cross | [KhronosGroup/SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross) | `0a88b2d5c087` | Apache-2.0, some files Apache-2.0 or MIT | None | Text, Notice |
+| SPIRV-Cross | [KhronosGroup/SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross) | `0a88b2d5c087` | Apache-2.0 or MIT for the converter sources. MIT for `GLSL.std.450.h` and `spirv.hpp`. | None | Text, Notice |
 | SPIRV-Tools | [KhronosGroup/SPIRV-Tools](https://github.com/KhronosGroup/SPIRV-Tools) | `783d7033613c` | Apache-2.0 | None | Text, Notice |
 | SPIRV-Headers | [KhronosGroup/SPIRV-Headers](https://github.com/KhronosGroup/SPIRV-Headers) | `bab63ff679c4` | Khronos MIT-style | None | Notice, Text |
 | Vulkan-Headers, for MoltenVK | [KhronosGroup/Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) | `088a00d81d1f` | Apache-2.0 or MIT | None | Notice, Text |
+
+`source-notices.txt` includes the full headers of the [arm64 loader assembly](https://github.com/KhronosGroup/Vulkan-Loader/blob/f866657ff687a36d767cd7783bab800e31ebafaa/loader/unknown_ext_chain_gas_aarch.S#L1-L20) and the [SPIRV-Tools disassembler](https://github.com/KhronosGroup/SPIRV-Tools/blob/783d7033613cedaa7147d0700b517abc5c32312d/source/disassemble.cpp#L1-L15). The loader uses the assembly when its assembler check passes. The [SGI licence](https://github.com/google/gfxstream/blob/ec3143b4ac345af198b3f5690bfc79c728128704/third_party/opengl/LICENSE#L23-L38) leaves a placeholder for dates of first publication. The OpenGL ES headers give revision dates only.
 
 **Wine note.** MoltenVK's `MoltenVK/MoltenVK/Utility/MVKCodec.mm` carries an Apache-2.0 header with a CodeWeavers copyright. A comment credits Connor McAdams' DXTn decoder in [Wine](https://github.com/wine-mirror/wine/blob/master/LICENSE), which uses LGPL-2.1 or later. Permission to relicense the decoder remains unconfirmed.
 

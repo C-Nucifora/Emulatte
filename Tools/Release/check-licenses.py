@@ -2,7 +2,8 @@
 """Check that a licence folder holds everything its two indexes name.
 
 The folder holds Engine/ (from build/Engine/licenses) and Renderer/ (from
-build/Renderer/licenses).
+build/Renderer/licenses). The renderer inventory, renderer-licenses.sha256,
+belongs beside renderer.sources in the checkout.
 
 Usage: check-licenses.py [--renderer-sources FILE] [--renderer-properties FILE] LICENSES_DIR
 """
@@ -13,11 +14,7 @@ import sys
 from pathlib import Path
 
 LICENCE_NAMES = ("LICENSE", "LICENCE", "UNLICENSE", "COPYING")
-# Code inside a renderer source that has terms of its own. The index doesn't name it.
-# A test compares this with the list in build-renderer.sh.
-BORROWED = tuple("gfxstream/third_party/%s/LICENSE" % name for name in (
-    "android", "astc-encoder", "drm", "fuchsia", "glm", "opengl", "qnx", "renderdoc", "stb", "vulkan",
-    "vulkan_docs", "x11", "xcb")) + ("mvk/External/cereal/include/cereal/external/rapidxml/license.txt",)
+RENDERER_SOURCES = Path(__file__).resolve().parents[1] / "Engine/renderer.sources"
 
 
 def filled(path):
@@ -34,11 +31,8 @@ def has_licence(folder):
     )
 
 
-def has_own_licence(folder):
-    """The same, but not from another project further down."""
-    texts = list(folder.glob("*")) + list(folder.glob("LICENSES/*"))
-    return any(
-        filled(path) and (path.name.upper().startswith(LICENCE_NAMES) or path.parent != folder) for path in texts)
+def sha256(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def block_after(lines, start):
@@ -132,6 +126,40 @@ def check_renderer_patches(lines, properties, problems):
         problems.append("Renderer/source.properties needs one Pkg.BuildId ending in %s. Rebuild the renderer." % suffix)
 
 
+def check_renderer_texts(folder, sources, lines, problems):
+    """Require each pinned document. Other notices can travel alongside them."""
+    inventory = sources.with_name("renderer-licenses.sha256")
+    if not filled(inventory):
+        problems.append("%s is missing or empty" % inventory)
+        return
+    records = inventory.read_text(encoding="utf-8").splitlines()
+    if len(records) < 2 or records[0] != "# renderer.sources " + sha256(sources):
+        problems.append("%s doesn't match %s. Review the renderer licences." % (inventory.name, sources.name))
+        return
+    for record in records[1:]:
+        digest, name = record.split()
+        path = folder / name
+        if not filled(path):
+            problems.append("Renderer/%s is missing or empty" % name)
+        elif sha256(path) != digest:
+            problems.append("Renderer/%s differs from the pinned text in %s" % (name, inventory.name))
+
+    # This list also covers files added by the local patches.
+    holders = folder / "copyright-holders.txt"
+    prefix = "copyright-holders.txt SHA-256 "
+    recorded = [line for line in lines if line.startswith(prefix)]
+    if not filled(holders) or recorded != [prefix + sha256(holders)]:
+        problems.append("Renderer/copyright-holders.txt is missing or doesn't match Renderer/INDEX.txt")
+
+    angle = Path(__file__).resolve().parents[2] / "ThirdParty/ANGLE"
+    for name in ("LICENSE", "NOTICE"):
+        path = folder / "angle" / name
+        if not filled(path):
+            problems.append("Renderer/angle/%s is missing" % name)
+        elif path.read_bytes() != (angle / name).read_bytes():
+            problems.append("Renderer/angle/%s differs from ThirdParty/ANGLE/%s" % (name, name))
+
+
 def check_renderer(folder, sources, properties, problems):
     index = folder / "INDEX.txt"
     if not filled(index):
@@ -141,32 +169,23 @@ def check_renderer(folder, sources, properties, problems):
     entries = block_after(lines, "Licence directory and source revision")
     if not entries:
         problems.append("Renderer/INDEX.txt lists no sources")
+    sources = sources or RENDERER_SOURCES
+    check_renderer_texts(folder, sources, lines, problems)
     pins = {}
     for entry in entries:
         directory, pin = entry.split()
-        pins[directory.rstrip("/")] = pin
-        if not has_own_licence(folder / directory):
-            problems.append("Renderer/%s has no licence text" % directory)
-    for name in ("loader/cJSON-LICENSE", "source-notices.txt", "copyright-holders.txt", "avo/NOTICE") + BORROWED:
-        if not filled(folder / name):
-            problems.append("Renderer/%s is missing" % name)
-    angle = Path(__file__).resolve().parents[2] / "ThirdParty/ANGLE"
-    for name in ("LICENSE", "NOTICE"):
-        path = folder / "angle" / name
-        if not filled(path):
-            problems.append("Renderer/angle/%s is missing" % name)
-        elif path.read_bytes() != (angle / name).read_bytes():
-            problems.append("Renderer/angle/%s differs from ThirdParty/ANGLE/%s" % (name, name))
-
-    if sources:
-        wanted = {}
-        for line in sources.read_text(encoding="utf-8").splitlines():
-            if line.strip():
-                directory, repository, revision = line.split()[:3]
-                wanted[directory] = "%s@%s" % (repository, revision)
-        for directory in sorted(set(wanted) | set(pins)):
-            if wanted.get(directory) != pins.get(directory):
-                problems.append("Renderer licences for %s don't match %s. Rebuild the renderer." % (directory, sources.name))
+        directory = directory.rstrip("/")
+        if directory in pins:
+            problems.append("Renderer/INDEX.txt repeats %s" % directory)
+        pins[directory] = pin
+    wanted = {}
+    for line in sources.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            directory, repository, revision = line.split()[:3]
+            wanted[directory] = "%s@%s" % (repository, revision)
+    for directory in sorted(set(wanted) | set(pins)):
+        if wanted.get(directory) != pins.get(directory):
+            problems.append("Renderer licences for %s don't match %s. Rebuild the renderer." % (directory, sources.name))
     if properties:
         check_renderer_patches(lines, properties, problems)
     return len(entries)

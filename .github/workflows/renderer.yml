@@ -11,6 +11,7 @@ on:
       - 'Tools/Engine/renderer-source.sh'
       - 'Tools/Engine/build-renderer.sh'
       - 'Tools/Engine/renderer.sources'
+      - 'Tools/Engine/renderer-licenses.sha256'
       - 'ThirdParty/ANGLE/**'
       - 'Tests/Renderer/**'
       - '.github/workflows/renderer.yml'

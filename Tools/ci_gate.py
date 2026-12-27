@@ -29,6 +29,7 @@ RENDERER = (
     "Tools/Engine/renderer-source.sh",
     "Tools/Engine/build-renderer.sh",
     "Tools/Engine/renderer.sources",
+    "Tools/Engine/renderer-licenses.sha256",
 )
 
 # Keep the order of on.push.paths. The last matching rule wins.

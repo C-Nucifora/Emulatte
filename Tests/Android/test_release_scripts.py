@@ -23,6 +23,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 RELEASE = ROOT / "Tools/Release"
 SOURCES = ROOT / "Tools/Engine/renderer.sources"
+INVENTORY = SOURCES.with_name("renderer-licenses.sha256")
+RENDERER_TEXTS = {name: digest for digest, name in
+                  (line.split() for line in INVENTORY.read_text().splitlines()[1:])}
 GFXSTREAM_PATCHES = sorted((SOURCES.parent / "renderer-patches").glob("[!.]*.patch"))
 MVK_PATCHES = sorted((SOURCES.parent / "moltenvk-patches").glob("[!.]*.patch"))
 GFXSTREAM_ID = hashlib.sha256(b"".join(p.read_bytes() for p in GFXSTREAM_PATCHES)).hexdigest()[:12]
@@ -156,6 +159,23 @@ def write_manifest(path, signing_key, sequence=SEQUENCE, index=INDEX, key=DIGEST
     image_package.sign(path, path.with_suffix(".json.sig"), signing_key)
 
 
+def renderer_text(name):
+    # Use the real texts we keep locally. Stand in for the other archives.
+    if name.startswith("avo/"):
+        return (ROOT / "ThirdParty/AvoEngine" / Path(name).name).read_bytes()
+    return ("test text for " + name).encode()
+
+
+def make_renderer_sources(folder):
+    sources = folder / "Tools/Engine/renderer.sources"
+    write(sources, SOURCES.read_bytes())
+    lines = [INVENTORY.read_text().splitlines()[0]]
+    for name in RENDERER_TEXTS:
+        lines.append("%s  %s" % (hashlib.sha256(renderer_text(name)).hexdigest(), name))
+    write(sources.with_name(INVENTORY.name), "\n".join(lines) + "\n")
+    return sources
+
+
 def make_licences(folder):
     for name in ("LICENSE", "NOTICE", "LICENSE-BSD-3-Clause", "README.md"):
         write(folder / "Engine/avo" / name)
@@ -166,17 +186,17 @@ def make_licences(folder):
     write(folder / "Engine/INDEX.txt", "\n".join([
         "crates/ covers the Cargo dependencies", "libc-0.2.1    MIT    crates.io", "",
         "These notices cover installed target libraries", "COPYRIGHT.html", "addr2line-0.1.0", ""]))
-    index = ["Licence directory and source revision"]
+    holders = b"test copyright holders\n"
+    write(folder / "Renderer/copyright-holders.txt", holders)
+    index = ["copyright-holders.txt SHA-256 " + hashlib.sha256(holders).hexdigest(), "",
+             "Licence directory and source revision"]
     for line in SOURCES.read_text().splitlines():
         directory, repository, revision = line.split()[:3]
         index.append("%s/  %s@%s" % (directory, repository, revision))
-        write(folder / "Renderer" / directory / "LICENSE")
-    for name in getattr(check_licenses, "BORROWED", ()):
-        write(folder / "Renderer" / name)
+    for name in RENDERER_TEXTS:
+        write(folder / "Renderer" / name, renderer_text(name))
     for name in ("LICENSE", "NOTICE"):
         write(folder / "Renderer/angle" / name, (ROOT / "ThirdParty/ANGLE" / name).read_bytes())
-    for name in ("loader/cJSON-LICENSE", "source-notices.txt", "copyright-holders.txt", "avo/NOTICE"):
-        write(folder / "Renderer" / name, "\n".join(index) + "\n")
     for name, patches in (("gfxstream", GFXSTREAM_PATCHES), ("MoltenVK", MVK_PATCHES)):
         index.extend(["", name + " patches in the order applied, each with the files it changes"])
         for patch in patches:
@@ -192,6 +212,9 @@ class ScriptCase(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name).resolve()
+        make_renderer_sources(self.folder)
+        self.release = self.folder / "Tools/Release"
+        self.release.symlink_to(RELEASE, target_is_directory=True)
         self.stubs, self.bin = self.folder / "stubs", self.folder / "bin"
         self.home = self.folder / "home"
         self.home.mkdir()
@@ -214,7 +237,7 @@ class ScriptCase(unittest.TestCase):
         environment = {
             "PATH": "%s:%s" % (self.bin, os.environ["PATH"]), "HOME": str(self.home), "STUBS": str(self.stubs)}
         return subprocess.run(
-            ["bash", str(RELEASE / name), *map(str, arguments)], env=environment, stdin=subprocess.DEVNULL,
+            ["bash", str(self.release / name), *map(str, arguments)], env=environment, stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False)
 
     def info(self, **changes):
@@ -649,6 +672,18 @@ class PackageTests(ScriptCase):
                     self.assertFalse(self.output.exists())
                     path.write_bytes(original)
 
+    def test_package_rejects_truncated_renderer_notices(self):
+        for name in ("headers/LICENSES/MIT.txt", "source-notices.txt", "copyright-holders.txt"):
+            with self.subTest(name=name):
+                path = self.renderer / "licenses" / name
+                original = path.read_bytes()
+                path.write_bytes(original[:-1])
+                result = self.package("--avb-key", self.key)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("Renderer/" + name, result.stdout)
+                self.assertFalse(self.output.exists())
+                path.write_bytes(original)
+
     def test_the_key_is_in_place_before_signing(self):
         # A link here must not send the key to another file.
         write(self.folder / "victim")
@@ -835,6 +870,7 @@ class LicenceTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
+        self.sources = make_renderer_sources(self.folder)
         make_licences(self.folder)
 
     def test_rust_compiler_record_must_be_present_and_nonempty(self):
@@ -845,7 +881,7 @@ class LicenceTests(unittest.TestCase):
                     record.unlink()
                 else:
                     write(record, contents)
-                problems = check_licenses.check(self.folder, SOURCES)[0]
+                problems = check_licenses.check(self.folder, self.sources)[0]
                 self.assertEqual(len(problems), 1, problems)
                 self.assertIn("Engine/rust/rustc.txt", problems[0])
 
@@ -856,27 +892,77 @@ class LicenceTests(unittest.TestCase):
         self.assertIn("Copyright 2019 The ANGLE Project Authors. All rights reserved.",
                       (angle / "NOTICE").read_text().splitlines())
 
-    def test_a_missing_text_is_found(self):
-        self.assertEqual(check_licenses.check(self.folder, SOURCES)[0], [])
-        for name in (
-            # Each of these holds other projects, whose licences must not count for it.
-            "Renderer/mvk/LICENSE", "Renderer/gfxstream/LICENSE", "Renderer/mvk/External/SPIRV-Tools/LICENSE",
-            "Renderer/gfxstream/third_party/astc-encoder/LICENSE", "Engine/rust/vendor/addr2line-0.1.0/LICENSE-MIT",
-        ):
-            with self.subTest(name):
-                (self.folder / name).unlink(missing_ok=True)
-                problems = check_licenses.check(self.folder, SOURCES)[0]
-                self.assertEqual(len(problems), 1, problems)
-                self.assertIn(name.rpartition("/")[0], problems[0])
-                write(self.folder / name)
+    def test_missing_rust_notice(self):
+        (self.folder / "Engine/rust/vendor/addr2line-0.1.0/LICENSE-MIT").unlink()
+        problems = check_licenses.check(self.folder, self.sources)[0]
+        self.assertEqual(problems, ["Engine/rust/vendor/addr2line-0.1.0 has no licence text"])
 
-    def test_borrowed_code_matches_the_renderer_build(self):
+    def test_renderer_requires_each_complete_text_but_allows_extras(self):
+        renderer = self.folder / "Renderer"
+        write(renderer / "headers/LICENSES/extra.txt")
+        write(renderer / "loader/NOTICE")
+        self.assertEqual(check_licenses.check(self.folder, self.sources)[0], [])
+        for name in (*RENDERER_TEXTS, "copyright-holders.txt", "angle/LICENSE", "angle/NOTICE"):
+            path = renderer / name
+            original = path.read_bytes()
+            for replacement in (None, original[:-1]):
+                with self.subTest(name=name, missing=replacement is None):
+                    if replacement is None:
+                        path.unlink()
+                    else:
+                        write(path, replacement)
+                    problems = check_licenses.check(self.folder, self.sources)[0]
+                    self.assertEqual(len(problems), 1, problems)
+                    self.assertIn("Renderer/" + name, problems[0])
+            write(path, original)
+
+    def test_renderer_inventory_must_follow_the_source_pins(self):
+        lines = self.sources.read_text().splitlines()
+        lines[0] = lines[0].rsplit(" ", 1)[0] + " " + "0" * 64
+        write(self.sources, "\n".join(lines) + "\n")
+        problems = check_licenses.check(self.folder, self.sources)[0]
+        self.assertIn("renderer-licenses.sha256 doesn't match renderer.sources", problems[0])
+
+    def test_renderer_keeps_the_assembly_and_modification_credits_verbatim(self):
+        script = (ROOT / "Tools/Engine/build-renderer.sh").read_text()
+        start = script.index("source_notice() {")
+        function = script[start:script.index("\n}", start) + 2]
+        # First lines from the pinned files, including the bare // and line break.
+        for name, credit in (
+            ("loader/loader/unknown_ext_chain_gas_aarch.S",
+             "//\n// Copyright (c) 2021 NVIDIA CORPORATION & AFFILIATES. All rights reserved.\n"
+             "// Copyright (c) 2024 Valve Corporation\n// Copyright (c) 2024 LunarG, Inc.\n//\n"),
+            ("$spirv/source/disassemble.cpp",
+             "// Copyright (c) 2015-2020 The Khronos Group Inc.\n"
+             "// Modifications Copyright (C) 2020 Advanced Micro Devices, Inc. All rights\n// reserved.\n//\n"),
+        ):
+            with self.subTest(source=name):
+                self.assertIn(name, script)
+                result = subprocess.run(["bash", "-c", function + "\nsource_notice /dev/stdin"],
+                                        input=credit + "\n", text=True, capture_output=True, check=True)
+                self.assertEqual(result.stdout, credit)
+
+    def test_pinned_renderer_inventory_matches_the_build(self):
+        self.assertEqual(INVENTORY.read_text().splitlines()[0],
+                         "# renderer.sources " + hashlib.sha256(SOURCES.read_bytes()).hexdigest())
+        for name in ("avo/LICENSE", "avo/NOTICE"):
+            self.assertEqual(RENDERER_TEXTS[name], hashlib.sha256(renderer_text(name)).hexdigest())
         script = (ROOT / "Tools/Engine/build-renderer.sh").read_text()
         items = script.split("for item in ", 1)[1].split("; do", 1)[0].replace("\\\n", " ")
         copied = subprocess.check_output(["bash", "-c", "printf '%s\\n' " + items], text=True).split()
-        sources = {line.split()[0] for line in SOURCES.read_text().splitlines()}
-        nested = {item for item in copied if item.rpartition("/")[0] not in sources}
-        self.assertEqual(nested, set(check_licenses.BORROWED))
+        nested = {
+            "headers/LICENSES": ("Apache-2.0", "MIT"),
+            "loader/LICENSES": ("Apache-2.0", "CC-BY-4.0", "HPND-Kevlin-Henney", "MIT-Khronos-old", "MIT"),
+            "mvk/External/SPIRV-Cross/LICENSES": ("Apache-2.0", "CC-BY-4.0", "LicenseRef-KhronosFreeUse", "MIT"),
+            "mvk/External/Vulkan-Headers/LICENSES": ("Apache-2.0", "MIT"),
+        }
+        expected = {"loader/cJSON-LICENSE", "source-notices.txt"}
+        for item in copied:
+            if item.endswith("/LICENSES"):
+                expected.update("%s/%s.txt" % (item, name) for name in nested[item])
+            else:
+                expected.add(item)
+        self.assertEqual(set(RENDERER_TEXTS), expected)
 
 
 class PublishTests(ScriptCase):

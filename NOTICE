@@ -14,9 +14,11 @@ libc, bitflags, byteorder, cfg-if, heapless, hash32, managed,
 stable_deref_trait and log.
 
 The GPU renderer is built from gfxstream, the Vulkan loader, the Vulkan headers
-and MoltenVK with cereal, SPIRV-Cross, SPIRV-Tools and SPIRV-Headers. Emulatte
-contributors changed gfxstream, which also carries one fix from Avo. A gfxstream
-shader adapts code from ANGLE. Copyright 2019 The ANGLE Project Authors.
+and MoltenVK with cereal, SPIRV-Cross, SPIRV-Tools and SPIRV-Headers. The
+Vulkan loader includes cJSON. Emulatte contributors changed gfxstream and
+excluded MoltenVK's DXTn decoder and two Metal kernels on Apple silicon.
+gfxstream also carries one fix from Avo and a shader adapted from ANGLE.
+Copyright 2019 The ANGLE Project Authors.
 See the ANGLE licence and notice in ThirdParty/ANGLE in the source or in
 the renderer licences under angle/.
 

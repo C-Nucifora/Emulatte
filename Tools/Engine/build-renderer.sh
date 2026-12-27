@@ -195,7 +195,7 @@ cp "$root"/ThirdParty/ANGLE/{LICENSE,NOTICE} "$out/licenses/angle/"
 # Copy the first block or line comment, skipping any include guards.
 source_notice() {
     awk '
-        NR == 1 && /^\/\/ Copyright/ { lines = 1 }
+        NR == 1 && /^\/\/( Copyright|$)/ { lines = 1 }
         lines && !/^\/\// { complete = 1; exit }
         /^\/\*/ { block = 1 }
         lines || block { print; if (/Copyright/) found = 1 }
@@ -209,7 +209,10 @@ opengl=gfxstream/third_party/opengl/include
 cross=mvk/External/SPIRV-Cross
 spirv=mvk/External/SPIRV-Tools
 unified="$spirv/external/spirv-headers/include/spirv/unified1"
-for source in loader/loader/loader_json.c \
+# The arm64 loader starts with a bare // and AMD's modification credit
+# spans two lines. Keep both headers intact alongside the other notices.
+for source in loader/loader/loader_json.c loader/loader/unknown_ext_chain_gas_aarch.S \
+    "$spirv/source/disassemble.cpp" \
     gfxstream/third_party/drm/include/drm/drm_fourcc.h \
     gfxstream/third_party/renderdoc/include/renderdoc_app.h \
     gfxstream/third_party/vulkan/include/vulkan/vk_enum_string_helper.h \
@@ -222,6 +225,8 @@ for source in loader/loader/loader_json.c \
     printf '\n'
 done > "$out/licenses/source-notices.txt"
 
+# Keep the wildcard order independent of the build Mac's locale.
+export LC_ALL=C
 # The dual-licensed files share the terms in their respective LICENSES/ directories.
 for source in headers/include/vk_video/*.h headers/include/vulkan/{vk_icd,vk_layer,vk_platform,vulkan}.h \
     headers/include/vulkan/vulkan_{beta,core,macos,metal}.h \
@@ -255,12 +260,17 @@ shader=gfxstream/host/vulkan/emulated_textures/shaders/astc_to_bc3.comp
     sed -n '1,/EtcToBc.comp/p' "$shader"
 } >> "$out/licenses/source-notices.txt"
 
+# Check what the pinned archives supplied, including every LICENSES/ file.
+(cd "$out/licenses" && shasum -a 256 -c "$root/Tools/Engine/renderer-licenses.sha256")
+
 # The top-level Apache texts are templates that name no copyright holders.
+# Leave a split "All rights reserved." in the full notice above. The summary
+# should end at the holder's name instead of halfway through the sentence.
 for tree in gfxstream/{common,host} loader/loader mvk/{Common,MoltenVK,MoltenVKShaderConverter} \
     "$cross" "$spirv/source"; do
     printf '%s/\n' "$tree"
-    grep -rhE --include='*.[chm]*' --include='*.def' 'Copyright (\([Cc]\) )?[0-9]{4}' "$tree" |
-        LC_ALL=C tr -d '\r' | LC_ALL=C sed 's/^.*Copyright/Copyright/' | LC_ALL=C sort -u
+    grep -rhE --include='*.[chm]*' --include='*.def' --include='*.S' 'Copyright (\([Cc]\) )?[0-9]{4}' "$tree" |
+        tr -d '\r' | sed 's/^.*Copyright/Copyright/; s/ All rights$//' | sort -u
     printf '\n'
 done > "$out/licenses/copyright-holders.txt"
 
@@ -291,6 +301,8 @@ still follows the Metal device. The Wine credit describes the pinned
 source. Permission to relicense that code remains unconfirmed.
 
 loader/cJSON-LICENSE and source-notices.txt retain notices from the pinned files.
+The full headers for the arm64 loader assembly and the SPIRV-Tools disassembler
+preserve the assembly authors and AMD's two-line modification credit.
 source-notices.txt also quotes comments crediting Boost, Wine and ANGLE for code in
 cereal, MoltenVK and a gfxstream shader. The Wine and ANGLE comments name no licence.
 angle/NOTICE and angle/LICENSE cover the adaptation of ANGLE's EtcToBc.comp
@@ -303,8 +315,10 @@ The SPIRV-Tools build/ headers come from MoltenVK's Templates/spirv-tools/build.
 The OpenGL ES headers give no first-publication dates for the SGI licence.
 These notices do not establish clearance for redistribution.
 
-Licence directory and source revision
 INDEX
+# Unlike the upstream texts, the list of holders includes the local patches.
+holders=$(shasum -a 256 "$out/licenses/copyright-holders.txt" | cut -d ' ' -f 1)
+printf 'copyright-holders.txt SHA-256 %s\n\nLicence directory and source revision\n' "$holders" >> "$out/licenses/INDEX.txt"
 cat "$work/pins.txt" >> "$out/licenses/INDEX.txt"
 patch_index() {
     local file number
