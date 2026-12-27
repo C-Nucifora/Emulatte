@@ -655,7 +655,9 @@ final class RuntimeManager: NSObject, ObservableObject {
           },
           // There is a downloaded package but the engine found no disks.
           needsEmptyDisk: { $0.images != nil },
-          agreesToEmptyDisk: { await ask { self.confirmNewInstance() } },
+          agreesToEmptyDisk: {
+            await ask { self.confirmNewInstance(storageGB: requested.storageGB) }
+          },
           prepare: { chosen in
             try await Task.detached(executorPreference: OwnThreadExecutor.shared, priority: .userInitiated) {
               try chosen.prepare(cameraAuthorized: cameraAuthorized, source: source)
@@ -857,7 +859,7 @@ final class RuntimeManager: NSObject, ObservableObject {
         guard canChangeInstance, settings == requested else { return }
         if chosen.images != nil {
           // There is a downloaded package but the engine found no disks.
-          guard confirmNewInstance(), canChangeInstance, settings == requested else { return }
+          guard confirmNewInstance(storageGB: chosen.storageGB), canChangeInstance, settings == requested else { return }
         }
         settings = chosen
       }
@@ -870,7 +872,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     else { return }
     let requested = settings
     if settings.selection != nil {
-      guard confirmNewInstance(), canChangeInstance, settings == requested else { return }
+      guard confirmNewInstance(storageGB: requested.storageGB), canChangeInstance, settings == requested else { return }
     }
     var chosen = requested
     chosen.images = images
@@ -878,13 +880,18 @@ final class RuntimeManager: NSObject, ObservableObject {
     settings = chosen
   }
 
-  private func confirmNewInstance() -> Bool {
+  private func confirmNewInstance(storageGB: Int) -> Bool {
+    guard settings.storageGB == storageGB else { return false }
     let alert = NSAlert()
     alert.messageText = "Set up Android with an empty data disk?"
-    alert.informativeText =
-      "Your existing Android instances keep their apps and data. To return to one, stop Android and choose it under Android instance."
+    do {
+      alert.informativeText = try InstanceText.newInstance(storageGB: storageGB)
+    } catch {
+      self.error = error.localizedDescription
+      return false
+    }
     alert.addActions(primary: "Set Up Android")
-    return alert.runModal() == .alertFirstButtonReturn
+    return alert.runModal() == .alertFirstButtonReturn && settings.storageGB == storageGB
   }
 
   /// `mayAsk` only for a start that a person asked for just now.

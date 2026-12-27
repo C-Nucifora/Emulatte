@@ -110,6 +110,12 @@ public enum InstanceText {
   static let oldFolder =
     "Emulatte can’t use this folder. It has an older layout."
 
+  package static func newInstance(storageGB: Int) throws -> String {
+    try AndroidStorage.validate(storageGB)
+    let size = AndroidStorage.label(storageGB)
+    return "The current storage choice is \(size). Your other Android instances keep their apps and data. To return to one, stop Android and choose it under Android instance."
+  }
+
   package static func setAside(storageGB: Int) throws -> String {
     try AndroidStorage.validate(storageGB)
     let size = AndroidStorage.label(storageGB)

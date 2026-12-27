@@ -467,6 +467,8 @@ def walk(driver, program, output, home, stack, *, hosted=False):
     question = "Set up Android with an empty data disk?"
     with dialog("Set Up Another Android…", question):
         wait("Confirm another Android", lambda: tool("alert-ready", manager, "Set Up Android", question))
+        wait("New instance names the saved 64 GB choice", lambda: any(
+            "storage choice is 64 GB" in " ".join(text.split()) for text in texts(presence=True)))
     # The driver checks both in the same alert immediately before pressing.
     with observations.pressed(tool, "press", manager, "Set Up Android", question):
         wait("The new download keeps existing instances",

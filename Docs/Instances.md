@@ -75,7 +75,9 @@ You can change **Android storage** before and after the download, up to the firs
 
 Existing disks keep their size, including across updates. Emulatte shows **Checking…** while it looks up the capacity and **Preparing…** while it creates a new disk. If it can’t read the capacity, it shows **Unavailable**. The storage menu returns when you set up a new instance or the engine confirms that the selected instance has no disk yet.
 
-**Set Aside and Start Fresh** shows the storage choice for the new copy before you confirm. The original disk stays in the renamed folder. If you restore a different folder while the question is open, Emulatte stops. Click **Show in Finder** to check which folder you want to keep.
+If a launcher needs to create a disk, you’ll see the saved storage choice before you confirm. **Set Up Another Android** and **Set Aside and Start Fresh** also show that choice.
+
+When you set an instance aside, its disk stays in the renamed folder. If you restore a different folder while the question is open, Emulatte stops. Click **Show in Finder** to check which folder you want to keep.
 
 An older 64 GiB data disk is 68,719,476,736 bytes. Finder shows about 68.72 GB. Android continues to show 128 GB total and can report about 60 GB used even on a fresh disk. Old setup choices in GiB don't carry over to the next new instance.
 
