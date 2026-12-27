@@ -308,7 +308,8 @@ extension InstanceState {
       switch state.kind {
       case .other: throw refused
       case .damaged(let reason?):
-        guard ["no-manifest", "manifest", "disks", "unknown-disks"].contains(reason) else { throw refused }
+        guard ["no-manifest", "manifest", "disks", "unknown-disks", "replaced-disks"].contains(reason)
+        else { throw refused }
       default: break
       }
       return state

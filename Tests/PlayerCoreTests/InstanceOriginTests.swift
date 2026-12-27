@@ -161,6 +161,19 @@ struct InstanceOriginTests {
     }
   }
 
+  @Test func aRefusedInstanceCanStillGoToTheTrash() throws {
+    // Also after `adopt` failed, which leaves the state as it was.
+    try withTools(adopt: "echo 'error: instance: damaged: disks' >&2; exit 81") { tools, id, folder in
+      let refused = try refusal(tools, id)
+      #expect(throws: PlayerError.self) { try tools.adopt(.init(refused: refused, answer: .copy)) }
+      let entry = try #require(tools.store.entries().first { $0.instance == id })
+      #expect(try tools.checkRemoval(entry).kind == .damaged(reason: "replaced-disks"))
+      // Not while an engine holds it.
+      try Data((Self.refusedState + " held=yes").utf8).write(to: folder.appending(path: "state"))
+      #expect(throws: PlayerError.self) { try tools.checkRemoval(entry) }
+    }
+  }
+
   // MARK: - What the person reads
 
   @Test func theQuestionSaysWhatEachAnswerDoes() throws {
