@@ -120,6 +120,35 @@ struct EngineChannelTests {
     }
   }
 
+  @Test func commandsAndEventsUsePassedConnections() async throws {
+    let engine = try StandInEngine()
+    let route = EngineRoute.passed(engine.channel)
+    let control = try EngineControl(route: route)
+    defer { control.close() }
+    let (record, commands) = try engine.next()
+    defer { close(commands) }
+    #expect(record.prefix(4) == [1, 1, 1, 255])
+    let answer = Task { try await control.reply(to: "features") }
+    let command = try await Task.detached { try readLine(from: commands) }.value
+    #expect(command == "features")
+    #expect(write(commands, "ok one\n", 7) == 7)
+    #expect(try await answer.value == "one")
+
+    let events = try EngineEvents(route: route, frames: .displays([]))
+    defer { events.close() }
+    let (_, stream) = try engine.next()
+    defer { close(stream) }
+    #expect(try readLine(from: stream) == "subscribe none")
+  }
+
+  @Test func routesAreEqualWhenTheyReachTheSameEngine() throws {
+    let one = try StandInEngine(), other = try StandInEngine()
+    #expect(EngineRoute.passed(one.channel) == .passed(one.channel))
+    #expect(EngineRoute.passed(one.channel) != .passed(other.channel))
+    #expect(EngineRoute.runtime("/a") == .runtime("/a"))
+    #expect(EngineRoute.runtime("/a") != .socket("/a"))
+  }
+
   @Test func closingTellsTheEngine() throws {
     let engine = try StandInEngine()
     engine.channel.close()

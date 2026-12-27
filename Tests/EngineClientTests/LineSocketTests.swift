@@ -140,8 +140,8 @@ struct LineSocketTests {
     let lines = Mutex<[String]>([])
     let connection = Mutex<LineSocket?>(nil)
     let (ends, sink) = AsyncStream.makeStream(of: EngineError.self)
-    let socket = try LineSocket(
-      path: path,
+    let socket = LineSocket(
+      connection: try EngineConnection(socketPath: path),
       onLine: { line throws(EngineError) in
         lines.withLock { $0.append(line) }
         connection.withLock { $0 }?.close()

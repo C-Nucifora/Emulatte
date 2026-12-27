@@ -31,11 +31,19 @@ public final class EngineControl: Sendable {
 
   /// Connects to the engine's control socket. Throws at once if the engine is
   /// not listening yet; see `EngineError.cannotConnect`.
-  public init(socketPath: String) throws(EngineError) {
+  public convenience init(socketPath: String) throws(EngineError) {
+    self.init(try EngineConnection(socketPath: socketPath))
+  }
+
+  public convenience init(route: EngineRoute) throws(EngineError) {
+    self.init(try route.open(.control))
+  }
+
+  public init(_ connection: EngineConnection) {
     let replies = ReplyQueue()
     self.replies = replies
-    socket = try LineSocket(
-      path: socketPath, keepLine: { replies.keepLine(bytes: $0) },
+    socket = LineSocket(
+      connection: connection, keepLine: { replies.keepLine(bytes: $0) },
       onLine: { line throws(EngineError) in try replies.receive(line) },
       onEnd: { replies.end($0) })
   }
