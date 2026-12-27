@@ -37,6 +37,11 @@ package struct RuntimeLabels: Sendable {
   static let localOnly = "Choose \(local) in \(page) to let Emulatte start Android on this Mac."
   static let needsSetup = "Open \(page) to set up Android on this Mac."
 
+  /// Under a number that follows this Mac or that a person set.
+  package static func origin(followsMac: Bool) -> String {
+    followsMac ? "Follows this Mac" : "Set by you"
+  }
+
   static func memoryRange(maximum: UInt64) -> String {
     "Set \(memory) to a number between 1 and \(maximum) \(memoryUnit) on this Mac."
   }

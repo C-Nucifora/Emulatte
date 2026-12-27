@@ -1,0 +1,26 @@
+/// The processors and memory Android gets on this Mac until a person sets them.
+struct MachineDefaults: Equatable, Sendable {
+  /// What every Mac got before. Nothing follows the Mac below these.
+  static let oldCPUs = 4
+  static let oldMemoryMiB = 4096
+  /// Past this Android has little use for more, and it keeps what it has touched. It is also
+  /// under the 30,720 MiB that Android can have with the Mac's graphics hardware.
+  static let mostMemoryMiB = 16 * 1024
+
+  let cpus: Int
+  let memoryMiB: Int
+
+  /// One virtual CPU for each performance core, and a quarter of the memory in whole GiB.
+  init(performanceCores: Int, maximumCPUs: Int?, memoryBytes: UInt64) {
+    cpus = max(Self.oldCPUs, min(performanceCores, maximumCPUs ?? Self.oldCPUs))
+    let quarterGiB = Int((memoryBytes / 4) >> 30)
+    memoryMiB = max(Self.oldMemoryMiB, min(quarterGiB * 1024, Self.mostMemoryMiB))
+  }
+
+  /// A saved number without a mark is a person's choice, unless it is the old default: nobody
+  /// is known to have chosen that one.
+  static func saved(_ value: Int, chosen: Bool?, old: Int, mac: Int) -> (value: Int, chosen: Bool) {
+    let chosen = chosen ?? (value != old)
+    return (chosen ? value : mac, chosen)
+  }
+}

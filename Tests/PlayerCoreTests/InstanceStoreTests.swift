@@ -1058,5 +1058,51 @@ struct InstanceStoreTests {
       #expect(settings.selection == InstanceSelection(id: id) && settings.cpus == 6)
       #expect(settings.storageGB == 64)
     }
+
+    @Test func settingsKeepChosenNumbersAndFollowTheMacOtherwise() throws {
+      let mac = MachineDefaults(performanceCores: 6, maximumCPUs: 64, memoryBytes: 36 << 30)
+      func opened(_ numbers: String) throws -> RuntimeConfiguration {
+        let saved = """
+          {"mode":"managed",\(numbers),"displayWidth":720,"displayHeight":1280,"refreshRate":60}
+          """
+        var settings = try JSONDecoder().decode(RuntimeConfiguration.self, from: Data(saved.utf8))
+        settings.follow(mac)
+        return settings
+      }
+      func reopened(_ settings: RuntimeConfiguration) throws -> RuntimeConfiguration {
+        var copy = try JSONDecoder().decode(
+          RuntimeConfiguration.self, from: try JSONEncoder().encode(settings))
+        copy.follow(mac)
+        return copy
+      }
+
+      var old = try opened(#""cpus":4,"memoryMiB":4096"#)
+      #expect(old.cpus == 6 && old.memoryMiB == 9216)
+      #expect(old.cpusFollowMac && old.memoryFollowsMac)
+      #expect(try reopened(old) == old)
+
+      let chosen = try opened(#""cpus":8,"memoryMiB":6144"#)
+      #expect(chosen.cpus == 8 && chosen.memoryMiB == 6144)
+      #expect(!chosen.cpusFollowMac && !chosen.memoryFollowsMac)
+
+      // Setting the old numbers is a choice, and it stays one.
+      old.cpus = 4
+      old.memoryMiB = 4096
+      #expect(!old.cpusFollowMac && !old.memoryFollowsMac)
+      let kept = try reopened(old)
+      #expect(kept.cpus == 4 && kept.memoryMiB == 4096)
+    }
+
+    @Test func newSettingsFollowTheMacAndSavingKeepsTheMarks() throws {
+      let suite = "EmulatteTests.\(UUID().uuidString)"
+      let defaults = try #require(UserDefaults(suiteName: suite))
+      defer { defaults.removePersistentDomain(forName: suite) }
+      var settings = RuntimeConfiguration()
+      #expect(settings.cpusFollowMac && settings.memoryFollowsMac)
+      settings.cpus = 4
+      settings.save(in: defaults)
+      let saved = try #require(RuntimeConfiguration.saved(in: defaults))
+      #expect(saved.cpus == 4 && !saved.cpusFollowMac && saved.memoryFollowsMac)
+    }
   #endif
 }
