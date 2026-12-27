@@ -5,6 +5,7 @@
 #endif
   import Foundation
   import Testing
+  import TestSupport
 
   @testable import EngineClient
 
@@ -44,10 +45,12 @@
     @Test func aSilentEngineEndsTheWaitButNotTheConnection() async throws {
       let path = FileManager.default.temporaryDirectory
         .appending(path: "mic-\(UUID().uuidString.prefix(8)).sock").path
+      let deadline = ManualDeadline()
       let commands = try await withControlPeer(
         at: path,
         script: { peer in
           let first = try readLine(from: peer)
+          deadline.fire()
           // The second command proves the first wait has already ended.
           let second = try readLine(from: peer)
           try writeAll(Data("ok late\nok stats\n".utf8), to: peer)
@@ -55,11 +58,16 @@
         },
         test: { control in
           await #expect(throws: EngineError.noReply(command: "resume")) {
-            try await control.perform(.resume, timeout: .milliseconds(50))
+            try await bounded {
+              try await QueueDeadline.$schedule.withValue(deadline.schedule) {
+                try await control.perform(.resume, timeout: .milliseconds(50))
+              }
+            }
           }
           let features = try await control.features()
           #expect(features == ["stats"])
         })
+      #expect(deadline.limit == .milliseconds(50))
       #expect(commands == ["resume", "features"])
     }
 

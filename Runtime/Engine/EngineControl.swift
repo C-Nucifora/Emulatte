@@ -64,9 +64,8 @@ public final class EngineControl: Sendable {
 
   func reply(to line: String, timeout: Duration = replyTimeout) async throws -> String {
     let wait = ReplyWait()
-    let deadline = Task {
-      // Time the Mac spends asleep doesn't count.
-      try await Task.sleep(for: timeout, clock: .suspending)
+    // Time the Mac spends asleep doesn't count.
+    let deadline = QueueDeadline(after: timeout) {
       wait.finish(.failure(EngineError.noReply(command: line)))
     }
     defer { deadline.cancel() }

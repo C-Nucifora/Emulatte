@@ -116,17 +116,22 @@
     }
 
     @Test func aGuestThatNeverAnswersEndsTheWait() async throws {
+      let deadline = ManualDeadline()
       try await withGuest(
         script: { guest in
           try expectList(guest)
+          deadline.fire()
           try guest.waitForClose()
         },
         test: { client in
-          var client = client
-          client.replyTimeout = .milliseconds(100)
-          let hurried = client
-          await expectError(GuestError.transport(ETIMEDOUT)) { _ = try await hurried.list() }
+          let hurried = client.answering(within: .milliseconds(100))
+          await expectError(GuestError.transport(ETIMEDOUT)) {
+            _ = try await bounded {
+              try await QueueDeadline.$schedule.withValue(deadline.schedule) { try await hurried.list() }
+            }
+          }
         })
+      #expect(deadline.limit == .milliseconds(100))
     }
 
     @Test func aPromptWaitsForThePersonHoweverLongItTakes() async throws {
@@ -191,22 +196,26 @@
     }
 
     @Test func aGuestThatNeverFinishesItsReplyIsGivenUp() async throws {
+      let deadline = ManualDeadline()
       try await withGuest(
         script: { guest in
           try expectList(guest)
-          // One byte at a time, so no single read ever waits long.
-          let reply = Data([0, 0, 1, 0]) + Data(repeating: 0x20, count: 256)
-          for byte in reply {
-            guard (try? guest.write(Data([byte]))) != nil else { return }
-            usleep(50_000)
-          }
+          // The same deadline must still end the exchange partway through a frame.
+          for byte: UInt8 in [0, 0, 1, 0, 0x20, 0x20] { try guest.write(Data([byte])) }
+          deadline.fire()
+          try guest.waitForClose()
         },
         test: { client in
           await expectError(GuestError.transport(ETIMEDOUT)) {
-            _ = try await client.exchange(
-              Data(#"{"v":1,"op":"list"}"#.utf8), timeout: .milliseconds(300))
+            _ = try await bounded {
+              try await QueueDeadline.$schedule.withValue(deadline.schedule) {
+                try await client.exchange(
+                  Data(#"{"v":1,"op":"list"}"#.utf8), timeout: .milliseconds(300))
+              }
+            }
           }
         })
+      #expect(deadline.limit == .milliseconds(300))
     }
 
     @Test func aQuickReplyIsNotAffectedByTheTimeLimit() async throws {

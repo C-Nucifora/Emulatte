@@ -71,8 +71,7 @@
   },
   "Tests/PlayerCoreTests/GuestFailureTests.swift": {
     "usleep": [
-      "usleep(400_000)",
-      "usleep(50_000)"
+      "usleep(400_000)"
     ]
   },
   "Tests/PlayerCoreTests/GuestFileTests.swift": {
