@@ -77,6 +77,20 @@ memory measurements you can pass the engine's PID to
 `emulatte_acceptance.py --pid`. Check that it belongs to the intended
 instance. The runner checks the executable name only.
 
+On a Mac, use a free display to check the frames from a running test
+engine. Set `SUPPORT` to the private folder you passed to the engine as
+`--support-dir`. In a second terminal, run
+
+```sh
+swift run SurfaceProbe real-guest --runtime "$RUNTIME" --support "$SUPPORT" --display 0
+```
+
+Display 0 shows Android System. For an app, use its engine port from 1
+to 15. The probe checks the engine and its surface features before it
+takes the display lock. Without `--runtime`, it looks for a single engine
+with a control socket in a private folder. An app-managed release engine
+has no such socket.
+
 Three checks of the window route need a running guest that lists `window-port`:
 
 1. Send `CONNECT 5701` on `window-3-vsock.sock` and then `install`. The guest

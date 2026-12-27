@@ -4,7 +4,7 @@
 // process: it takes the one offer it asked for, exits on any other event, and
 // checks pixels against Pattern. None of that holds for a running engine. This
 // mode attaches to a live session instead. It finds the engine's runtime and
-// support folders (from the running avo-vmm, or from --runtime/--support),
+// support folders (from a single engine with a control socket or --runtime),
 // subscribes to one display, follows pool offers and their replacements,
 // tolerates layout, ring-frame and frames-off events, survives a dropped
 // stream, and verifies each frame without a pattern: the GPU decode returns the
@@ -12,6 +12,7 @@
 // over sampled rows shows the picture is real and changing. It prints counts.
 
 import EngineClient
+import FileLocks
 import Foundation
 import FrameDisplay
 import FrameMemory
@@ -28,27 +29,31 @@ private struct RealOptions {
 
 private func parseReal(_ a: [String]) -> RealOptions {
   var o = RealOptions()
-  var i = 0
-  while i < a.count {
-    let key = a[i]
-    let value = i + 1 < a.count ? a[i + 1] : nil
+  var args = a[...]
+  while let key = args.popFirst() {
+    guard let value = args.popFirst(), !value.isEmpty, !value.hasPrefix("--") else {
+      sessionError("Missing value after \(key).")
+    }
     switch key {
     case "--display":
-      o.display = value.flatMap { Int($0) } ?? o.display
-      i += 2
+      guard let index = Int(value), (0..<16).contains(index) else {
+        sessionError("Expected an engine display between 0 and 15.")
+      }
+      o.display = index
     case "--seconds":
-      o.seconds = value.flatMap { Double($0) } ?? o.seconds
-      i += 2
+      guard let seconds = Double(value), seconds >= 0, seconds < Double(Int64.max) else {
+        sessionError("Expected a duration in seconds.")
+      }
+      o.seconds = seconds
     case "--frames":
-      o.frames = value.flatMap { Int($0) } ?? o.frames
-      i += 2
-    case "--runtime":
+      guard let frames = Int(value), frames >= 0 else { sessionError("Expected a frame count.") }
+      o.frames = frames
+    case "--runtime" where o.runtime == nil:
       o.runtime = value
-      i += 2
-    case "--support":
+    case "--support" where o.support == nil:
       o.support = value
-      i += 2
-    default: i += 1
+    default:
+      sessionError("Unknown or repeated option \(key).")
     }
   }
   return o
@@ -82,8 +87,8 @@ private func processArguments(_ pid: pid_t) -> [String]? {
 }
 
 /// Every process's argv, for the current user.
-private func allProcessArguments() -> [[String]] {
-  var mib = [CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0]
+private func allProcessArguments() -> [(pid_t, [String])] {
+  var mib = [CTL_KERN, KERN_PROC, KERN_PROC_UID, Int32(bitPattern: getuid())]
   var size = 0
   if sysctl(&mib, 4, nil, &size, nil, 0) != 0 { return [] }
   let capacity = size / MemoryLayout<kinfo_proc>.stride + 16
@@ -91,32 +96,81 @@ private func allProcessArguments() -> [[String]] {
   size = capacity * MemoryLayout<kinfo_proc>.stride
   if sysctl(&mib, 4, &procs, &size, nil, 0) != 0 { return [] }
   let found = size / MemoryLayout<kinfo_proc>.stride
-  return procs.prefix(found).compactMap { processArguments($0.kp_proc.p_pid) }
+  return procs.prefix(found).compactMap { entry in
+    let pid = entry.kp_proc.p_pid
+    return processArguments(pid).map { (pid, $0) }
+  }
 }
 
-/// The runtime and support folders of a running engine: from --runtime and
-/// --support, else read off a running `avo-vmm cuttlefish`. Support falls back
-/// to the engine's own default.
-private func findSession(_ o: RealOptions) -> (runtime: String, support: String)? {
+private func sessionError(_ message: String) -> Never {
+  let help = """
+    SurfaceProbe: \(message)
+    The app's release engine has no control.sock. Run avo-vmm-dev directly.
+    For a disposable release test, start a separate engine with
+    python3 -B Tests/Acceptance/engine_starter.py -- avo-vmm cuttlefish IMAGES \\
+      --instance INSTANCE --runtime RUNTIME --avb-key KEY
+    Pass --runtime RUNTIME [--support DIR] to real-guest. Match --support to the engine's --support-dir.
+
+    """
+  FileHandle.standardError.write(Data(help.utf8))
+  exit(2)
+}
+
+private func hasControlSocket(_ runtime: String) -> Bool {
+  var info = stat()
+  let folder = URL(fileURLWithPath: runtime, isDirectory: true).path
+  return lstat(folder, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR
+    && info.st_uid == getuid() && info.st_mode & 0o077 == 0
+    && lstat("\(runtime)/control.sock", &info) == 0 && info.st_mode & S_IFMT == S_IFSOCK
+    && info.st_uid == getuid()
+}
+
+// The starter passes each connection to its child. Depending on when the
+// engine takes it, either process can be the first peer we see.
+private func serves(_ producer: audit_token_t, via peer: audit_token_t) -> Bool {
+  if peer.matches(producer, process: producer.process) { return true }
+  guard EnginePeer.parent(of: producer.process) == peer.process,
+    let args = processArguments(peer.process)
+  else { return false }
+  return args.prefix { $0 != "--" }.contains {
+    ($0 as NSString).lastPathComponent == "engine_starter.py"
+  }
+}
+
+private typealias GuestSession = (runtime: String, support: String, pid: pid_t?)
+
+private func findSession(_ o: RealOptions) -> GuestSession {
   let home = FileManager.default.homeDirectoryForCurrentUser.path
   let defaultSupport = "\(home)/Library/Application Support/Emulatte"
   if let runtime = o.runtime {
-    return (runtime, o.support ?? defaultSupport)
+    guard hasControlSocket(runtime) else {
+      sessionError("Expected your own socket at \(runtime)/control.sock in a private folder.")
+    }
+    return (runtime, o.support ?? defaultSupport, nil)
   }
-  for args in allProcessArguments() {
-    let name = args.first.map { ($0 as NSString).lastPathComponent } ?? ""
-    guard name == "avo-vmm" || name == "avo-vmm-dev", args.contains("cuttlefish") else { continue }
+
+  var found: GuestSession?
+  for (pid, args) in allProcessArguments() {
+    guard args.count > 2, args[1] == "cuttlefish" else { continue }
+    let name = (args[0] as NSString).lastPathComponent
+    guard name == "avo-vmm" || name == "avo-vmm-dev" else { continue }
     var runtime: String?
     var support: String?
     for (i, arg) in args.enumerated() where i + 1 < args.count {
       if arg == "--runtime" { runtime = args[i + 1] }
       if arg == "--support-dir" { support = args[i + 1] }
     }
-    if let runtime {
-      return (runtime, o.support ?? support ?? defaultSupport)
+    // Relative paths belong to the engine's working directory.
+    guard let runtime, runtime.hasPrefix("/"), hasControlSocket(runtime) else { continue }
+    guard found == nil else { sessionError("Several engines have a control socket. Choose one.") }
+    let folder = o.support ?? support ?? defaultSupport
+    guard o.support != nil || folder.hasPrefix("/") else {
+      sessionError("The engine's --support-dir is relative. Specify its full path.")
     }
+    found = (runtime, folder, pid)
   }
-  return nil
+  guard let found else { sessionError("No running engine has a usable control.sock.") }
+  return found
 }
 
 // MARK: integrity
@@ -155,32 +209,57 @@ private func makeTarget(_ offer: EngineSurfacePool, device: any MTLDevice) -> an
 @MainActor
 func realGuest(_ arguments: [String]) async throws {
   let o = parseReal(arguments)
-  guard let (runtime, support) = findSession(o) else {
-    FileHandle.standardError.write(
-      Data("no running avo-vmm session; pass --runtime DIR [--support DIR]\n".utf8))
-    exit(2)
+  let (runtime, support, pid) = findSession(o)
+  let path = "\(runtime)/control.sock"
+  let control: EngineControl
+  let subscription: EngineConnection
+  var producer = audit_token_t()
+  do {
+    // A stale socket still passes lstat. Check the actual connections before taking the lease.
+    let connection = try EngineConnection(socketPath: path)
+    // Keep a descriptor until the reply identifies the process sending the surfaces.
+    let copy = fcntl(connection.descriptor, F_DUPFD_CLOEXEC, 0)
+    control = EngineControl(connection)
+    guard copy >= 0 else { sessionError("Cannot check the peer at \(path).") }
+    defer { close(copy) }
+    guard let listener = control.peer,
+      try await control.features().isSuperset(of: SurfaceRequest.features),
+      player_broker_peer(copy, &producer), pid == nil || producer.process == pid
+    else { sessionError("No matching engine with surface support answered at \(path).") }
+    guard serves(producer, via: listener) else { sessionError("The peer at \(path) changed.") }
+    subscription = try EngineConnection(socketPath: path)
+    var other = audit_token_t()
+    guard player_broker_peer(subscription.descriptor, &other),
+      serves(producer, via: other)
+    else { sessionError("The listener at \(path) changed.") }
+  } catch {
+    sessionError(error.localizedDescription)
   }
   let window = UInt64(o.display)
   print("session: runtime \(runtime), support \(support), display \(o.display)")
 
   // Hold the display's lease, so the engine serves this consumer.
   let displays = "\(support)/Displays"
-  try? FileManager.default.createDirectory(
+  try FileManager.default.createDirectory(
     atPath: displays, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-  let lock = open("\(displays)/\(window).lock", O_CREAT | O_RDWR | O_EXLOCK | O_NONBLOCK, 0o600)
+  let lock = LockFile.open(
+    "\(displays)/\(window).lock", O_CREAT | O_RDWR | O_EXLOCK | O_NONBLOCK | O_NOFOLLOW, 0o600)
   guard lock >= 0 else {
-    FileHandle.standardError.write(Data("display \(o.display) is already leased\n".utf8))
+    let reason = String(cString: strerror(errno))
+    FileHandle.standardError.write(Data("Cannot lease display \(window). \(reason)\n".utf8))
     exit(3)
   }
   defer { close(lock) }
   let session = UUID()
-  ftruncate(lock, 0)
   let owner = Array("\(session.uuidString):\(getpid())".utf8)
-  _ = write(lock, owner, owner.count)
+  guard ftruncate(lock, 0) == 0,
+    owner.withUnsafeBytes({ write(lock, $0.baseAddress, $0.count) }) == owner.count
+  else {
+    FileHandle.standardError.write(Data("Cannot record the lease of display \(window).\n".utf8))
+    exit(3)
+  }
 
-  let control = try EngineControl(socketPath: "\(runtime)/control.sock")
-  let events = try EngineEvents(
-    socketPath: "\(runtime)/control.sock", frames: .displays([o.display]))
+  let events = try EngineEvents(subscription, frames: .displays([o.display]))
   var reader = events.makeAsyncIterator()
   Task.detached {
     try? await Task.sleep(for: .seconds(o.seconds))
@@ -237,10 +316,6 @@ func realGuest(_ arguments: [String]) async throws {
     switch event {
     case .surfacePool(let offer) where offer.id.window == window:
       offers += 1
-      guard let producer = control.peer else {
-        handoffFailures += 1
-        continue
-      }
       do {
         let next = try SurfaceFrames.connect(
           offer, session: session, producer: producer, device: device
