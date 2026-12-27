@@ -17,6 +17,6 @@ Open the ZIP and review every file before sharing it. Filters can miss names, ac
 
 Run these only when you want their output. `--diagnostics <output.zip>` accepts `--include-apps` and `--include-crashes`. It never requests Android logs. In a build signed with Developer ID, this command collects only files on your Mac. It asks neither the engine nor Android for anything and says so on standard error.
 
-`--probe` and `--inspect` work only in development builds, which have no Developer ID signature. `--probe <socket-folder>` prints app names, components and display details from a running Android to the terminal, even while Android is locked. `--inspect <package>` prints details of package files on your Mac, such as names, identifiers and permissions.
+Run these with the program inside `Emulatte.app`. App launchers and copies of the program outside the app refuse all three. `--probe` and `--inspect` work only in development builds, which have no Developer ID signature. `--probe <socket-folder>` prints app names, components and display details from a running Android to the terminal, even while Android is locked. `--inspect <package>` prints details of package files on your Mac, such as names, identifiers and permissions.
 
 [Read about diagnostics and privacy](../Privacy.md#diagnostics) · [User guide](README.md)

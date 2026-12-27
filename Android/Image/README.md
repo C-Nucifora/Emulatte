@@ -299,7 +299,8 @@ At first start the engine copies eight system images into the instance's `disks-
 Once the system user unlocks, copy the **Socket folder** path from **Android Runtime** into `RUNTIME` and run the probe from the Mac checkout.
 
 ```bash
-swift run Emulatte --probe "$RUNTIME"
+Tools/build-macos.sh
+build/Emulatte.app/Contents/MacOS/Emulatte --probe "$RUNTIME"
 ```
 
 A reply confirms access to the app and display lists over vsock. Check display 0 first, then open two apps, resize them and check that typing and touches reach the intended window. Check adb defaults, SELinux, clean shutdown and persistence before using personal data.

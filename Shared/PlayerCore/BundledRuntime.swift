@@ -134,6 +134,18 @@ public struct SystemSignatures: SignatureChecking {
     return team
   }
 
+  /// The identifier in the running code's signature, or nil if it can't be read.
+  public func signingIdentifier() -> String? {
+    var running: SecCode?
+    var code: SecStaticCode?
+    var information: CFDictionary?
+    guard SecCodeCopySelf([], &running) == errSecSuccess, let running,
+      SecCodeCopyStaticCode(running, [], &code) == errSecSuccess, let code,
+      SecCodeCopySigningInformation(code, [], &information) == errSecSuccess
+    else { return nil }
+    return (information as? [String: Any])?[kSecCodeInfoIdentifier as String] as? String
+  }
+
   public func isSigned(_ file: URL, byTeam team: String) -> Bool {
     // The team goes into the requirement's text.
     guard !team.isEmpty, team.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else {

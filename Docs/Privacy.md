@@ -110,7 +110,7 @@ Development images and [lab builds with the log stream](../Android/Image/release
 
 The developer engine can write speaker audio to a WAV file when started with `AVO_VMM_OUTPUT_WAV`.
 
-The `--inspect` and `--probe` command-line flags work only in development builds of the app.
+The `--inspect` and `--probe` command-line flags work only in development builds of the Emulatte app. App launchers refuse them and `--diagnostics`.
 
 ## Removing data
 

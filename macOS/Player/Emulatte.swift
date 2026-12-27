@@ -12,9 +12,15 @@ enum Emulatte {
   @MainActor static func main() {
     let args = Array(CommandLine.arguments.dropFirst())
     if let first = args.first, ["--inspect", "--probe", "--diagnostics"].contains(first) {
-      if let flag = DeveloperFlag(rawValue: first),
-        let refusal = flag.refusal(isDevelopmentBuild: SystemSignatures().isDevelopmentBuild)
-      {
+      let signatures = SystemSignatures()
+      let caller = CommandLineCaller(
+        signingIdentifier: signatures.signingIdentifier(),
+        bundleIdentifier: Bundle.main.bundleIdentifier,
+        bundleExtension: Bundle.main.bundleURL.pathExtension,
+        isLauncher: Bundle.main.infoDictionary?["PlayerPackage"] != nil,
+        isDevelopmentBuild: signatures.isDevelopmentBuild)
+      // Before anything reads a file or a socket for the caller.
+      if let refusal = caller.refusal(of: first) {
         FileHandle.standardError.write(Data((refusal + "\n").utf8))
         exit(DeveloperFlag.refusedStatus)
       }

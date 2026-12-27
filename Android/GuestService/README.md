@@ -1258,7 +1258,8 @@ The scans know the ways the code builds and reads frames today. A new helper nee
 Run the probe from the repository root against the active socket directory. `--probe` and `--inspect` work only in development builds.
 
 ```sh
-swift run Emulatte --probe "$RUNTIME"
+Tools/build-macos.sh
+build/Emulatte.app/Contents/MacOS/Emulatte --probe "$RUNTIME"
 ```
 
 This checks `list` and `displays` only. It does not exercise the other operations or show the image's SELinux mode.
