@@ -10,6 +10,25 @@ import instances
 
 
 class InstanceChanges:
+    def test_restart_without_install_images_refuses_to_replace_missing_disks(self):
+        images = self.images(1001)
+        self.start(images)
+        runtime = self.root / "run"
+        runtime.mkdir(mode=0o700)
+        self.start(runtime)
+        self.assertEqual(self.state()["state"], "confirmed")
+        # The disks disappear after the app asks for state but before the engine starts.
+        for name in ("disks-1", instances.MANIFEST):
+            (self.instance / name).rename(self.root / name)
+        before = self.files(self.instance)
+        with self.assertRaises(instances.Refusal):
+            self.start(runtime)
+        self.assertEqual(self.files(self.instance), before)
+        self.assertEqual(self.state()["state"], "none")
+        # The same start with the cached images would have installed a new disk.
+        self.start(images)
+        self.assertEqual(self.state()["state"], "confirmed")
+
     def test_saving_the_manifest_leaves_the_target_of_a_partial_link_alone(self):
         other = self.root / "other"
         other.write_bytes(b"another instance")

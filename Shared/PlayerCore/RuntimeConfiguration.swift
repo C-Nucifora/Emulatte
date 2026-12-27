@@ -338,7 +338,7 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
       throw PlayerError(message, damagedInstance: instance)
     }
     var first: [String] = []
-    var disk: AndroidStorage?
+    var install: (images: URL, disk: AndroidStorage)?
     if snapshot.state.kind == .none {
       // Only a first start reads the images, the label and the size.
       guard let images else {
@@ -351,7 +351,8 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
         throw PlayerError(
           "The Android download changed before the first start. Check for updates again in \(RuntimeLabels.page).")
       }
-      disk = try AndroidStorage(totalGB: storageGB, systemBytes: SystemImageSize.read(in: images))
+      let disk = try AndroidStorage(totalGB: storageGB, systemBytes: SystemImageSize.read(in: images))
+      install = (images, disk)
       snapshot = try tools.willInstall(release.map { InstanceRecord.Release($0) }, in: snapshot)
       recorded(snapshot.record.release)
       if let label = InstanceEngine.label(release?.identity) { first = ["--label", label] }
@@ -383,11 +384,12 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
       SetupDiagnostics.record(.temporaryPathTooLong)
       throw PlayerError("The path to this Mac’s temporary folder is too long to start Android. \(RuntimeLabels.restartMac)")
     }
-    // The command still takes IMAGES for an installed instance but ignores it.
-    let images = images ?? instance
+    // The engine still requires IMAGES on restart. This fresh runtime has no
+    // images, so it can't reinstall if the disks disappear after state returned.
+    let images = install?.images ?? runtime
     // The command also takes a positive GiB count on restarts. The engine
     // ignores it then, even for an old disk with no reported length.
-    let dataSizeGiB = disk?.dataGiB ?? max(1, (snapshot.state.dataSize ?? 0) >> 30)
+    let dataSizeGiB = install?.disk.dataGiB ?? max(1, (snapshot.state.dataSize ?? 0) >> 30)
     var arguments = [
       "cuttlefish", images.path, "--runtime", runtime.path, "--instance", instance.path,
       "--data-size-gib", String(dataSizeGiB),
@@ -406,7 +408,7 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
       arguments += try files.boot.arguments(in: runtime)
       log = try EngineLog(folder: instance)
       let output = try log.handle()
-      if let diagnostic = disk?.diagnostic {
+      if let diagnostic = install?.disk.diagnostic {
         try? output.write(contentsOf: Data((diagnostic + "\n").utf8))
       }
       process.standardOutput = output

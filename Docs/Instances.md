@@ -27,7 +27,7 @@ Each `disks-<n>` folder holds eight system images and four writable disks for on
 
 While Android is stopped, **Android instance** lists the folders that haven't been set aside. The app checks the selected folder and record again under its lock, asks the engine for the state and checks the boot key. A missing or replaced folder, an unsupported layout or an incompatible key leaves the selection unchanged.
 
-Choosing an installed instance saves its UUID and clears the old image path. The engine still takes a positional `IMAGES` argument, so the app passes the instance folder there. If the disks disappear, the app refuses to initialize new ones. A download that has yet to start needs its matching signed package and a separate confirmation to start empty.
+Choosing an installed instance saves its UUID and clears the old image path. On every restart, including a pending update, the app passes the new session’s temporary folder as the engine’s required `IMAGES` argument. That folder has no installation images. If the disks disappear between the status check and launch, the engine stops even when the original download is still available. A download that has yet to start needs its matching signed package and a separate confirmation to start empty.
 
 ## Rename or remove an instance
 

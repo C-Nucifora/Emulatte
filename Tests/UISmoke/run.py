@@ -587,6 +587,7 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
     if send_input:
         grid.unlink()
     first_boot = events()[0]
+    check(Path(first_boot["images"]).samefile(home / "images"), "First start missed the chosen images")
     check(not first_boot["returnFreeSpace"], "Unexpected --return-free-space on first start")
     check(not first_boot["allowLocalNetwork"], "Unexpected --allow-local-network on first start")
     tool("menu", manager, "Open Library")
@@ -713,6 +714,7 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
          lambda: "output-level" in commands() and "Unmute Android" in items())
     second_boot = events()[0]
     check(second_boot["instance"] == first_boot["instance"], "Restart changed instances")
+    check(second_boot["images"] == second_boot["runtime"], "Restart could reinstall from saved images")
     check(second_boot["allowLocalNetwork"], "Missing --allow-local-network after restart")
     record = json.loads(session.read_text())
     check(record["manager"] == manager, "Wrong session owner")

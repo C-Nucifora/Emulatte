@@ -419,6 +419,9 @@ def walk(driver, program, output, home, stack, *, hosted=False):
     # An update that Android confirms by answering with the new fingerprint.
     with install_update(2):
         wait("Update confirmed", lambda: runs(2))
+    pending = [event for event in events() if event.get("pending") is True and "pid" in event]
+    check(len(pending) == 1 and pending[0]["images"] == pending[0]["runtime"],
+          "Starting the pending update could reinstall Android")
     check(state()["data-size"] == str(56 << 30), "The update changed the data disk size")
     check((instance / "engine.log").read_text().count(estimate) == 1, "The update planned another disk")
     confirms = [e["command"] for e in events() if str(e.get("command", "")).startswith("update-confirm")]
@@ -590,6 +593,7 @@ def walk(driver, program, output, home, stack, *, hosted=False):
     wait("First Android running again", session.exists)
     started = [event for event in events() if "pid" in event][-1]
     check(f"label={releases.identities[2]}" in started["state"].split(), started)
+    check(started["images"] == started["runtime"], "Picking an installed Android passed setup images")
     check(len(list(support.glob("Instances/*"))) == 2, "Picking an instance created a third one")
     with disk.open("rb") as stream:
         stream.seek(1024)
