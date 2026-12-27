@@ -84,6 +84,7 @@ final class A11yBudget {
         private long mHandoffs;
         private long mDrainChecks;
         private long mDisplacedAt;
+        private long mPassedBy;
         private long mDemand;
         private Cache mWaitingCache;
         private A11ySchedule mWaitingSchedule;
@@ -184,6 +185,19 @@ final class A11yBudget {
             return claimed() || (mWaitingSchedule != null && mWaitingSchedule.actionPending());
         }
 
+        /** Did just the action that passed us cause our first handoff? */
+        private boolean onlyPromotion() {
+            if (mPassedBy == 0 || mHandoffs != 0) {
+                return false;
+            }
+            for (Read active : mActive) {
+                if (active.mPlace > mPlace && active.mPlace != mPassedBy) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
         /**
          * Stop replacing borrowers as soon as their return would let us start. A borrower
          * can itself stall in Android or a write. Only this waiter can let others pass
@@ -194,7 +208,7 @@ final class A11yBudget {
          * again, even with a replacement waiting at every release.
          */
         private void drain() {
-            mProtected = true;
+            mProtected = mProtected || !onlyPromotion();
             // The click's own admission wakes us. Do not mistake it for a stall.
             if (mDisplacedAt != 0) {
                 return;
@@ -312,6 +326,18 @@ final class A11yBudget {
                                 // again before spending its turn ahead of the older reader.
                                 mFresh = false;
                                 continue;
+                            }
+                            // The action took only the first reader's turn. Keep normal
+                            // drain protection for readers that could not start or could
+                            // never share the budget with this reservation.
+                            for (Read waiting : mWaiting) {
+                                if (waiting == this) {
+                                    break;
+                                }
+                                if (waiting.mPlace > first.mPlace && waiting.fits(false)
+                                        && waiting.need() <= mLimit - mKept - need) {
+                                    waiting.mPassedBy = mPlace;
+                                }
                             }
                             first.mProtected = true;
                             first.mDisplacedAt = System.nanoTime();

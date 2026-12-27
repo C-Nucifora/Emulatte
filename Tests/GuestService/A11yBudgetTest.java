@@ -47,6 +47,8 @@ final class A11yBudgetTest {
         displaced(192L << 20, Long.MAX_VALUE, false);
         displaced(96L << 20, 34L << 20, false);
         displaced(192L << 20, Long.MAX_VALUE, true);
+        afterEdit(false);
+        afterEdit(true);
         protectedClick();
         pressurePeers();
         settledClick();
@@ -422,6 +424,46 @@ final class A11yBudgetTest {
             }
         }
         check(budget.available() == heap / 2);
+    }
+
+    /** The edit took the first turn. Only a full retry needs the edit itself to finish. */
+    private static void afterEdit(boolean full) throws Exception {
+        A11yBudget budget = new A11yBudget(4 * A11yBudget.READ);
+        A11yBudget.Cache cache = budget.new Cache();
+        long demand = full ? Long.MAX_VALUE : 0;
+        A11ySchedule edit = new A11ySchedule(0);
+        A11ySchedule click = new A11ySchedule(0);
+        try (A11yBudget.Read first = budget.new Read();
+                A11yBudget.Read next = budget.new Read();
+                A11yBudget.Read last = budget.new Read();
+                A11yBudget.Read again = budget.new Read()) {
+            try (A11yBudget.Read press = budget.new Read()) {
+                try (A11yBudget.Read typing = budget.new Read()) {
+                    try (A11yBudget.Read busy = budget.new Read()) {
+                        check(busy.enter(0, cache, () -> true, CACHED, Long.MAX_VALUE));
+                        check(!first.enter(0));
+                        check(!next.enter(0, cache, () -> true, CACHED, demand));
+                        check(!last.enter(0, cache, () -> true, CACHED, demand));
+                    }
+                    check(edit.committed(() -> true));
+                    check(typing.enter(0, cache, () -> true, CACHED, 0, edit));
+                    check(first.enter(0));
+                    if (full) {
+                        first.sending(false);
+                    }
+                    check(!next.enter(0, cache, () -> true, CACHED, demand));
+                    check(!last.enter(0, cache, () -> true, CACHED, demand));
+                    click.clicked(1);
+                    check(!press.enter(0, cache, () -> false, click::takeClick, demand, click));
+                }
+                check(press.enter(0, cache, () -> true, click::takeClick, demand, click) != full);
+                check(click.actionPending() == full);
+            }
+            click.clicked(2);
+            check(!again.enter(0, cache, () -> false, click::takeClick, 0, click));
+            check(next.enter(0, cache, () -> true, CACHED, demand));
+        }
+        check(budget.available() == 2 * A11yBudget.READ);
     }
 
     /** Protection from younger clicks still lets a window use its own click. */

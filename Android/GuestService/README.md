@@ -1145,9 +1145,9 @@ Android's cache until a clear or disconnect. Repeated visits count again.
 Android [shares one cache per connection](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/accessibilityservice/AccessibilityService.java#2478).
 A click or custom action that succeeds while its window waits makes the queued
 read clear the cache on admission. That read can go first if it fits. The
-window it passes gets the next turn it can use. If the click leaves too little
-room for that window, other reads give it one idle interval (one second) to
-finish. Notifications during this wait do not restart it. If the click stalls,
+window whose turn it took gets the next turn it can use. If the click leaves
+too little room for that window, other reads give it one idle interval (one
+second) to finish. Notifications do not restart the wait. If the click stalls,
 smaller reads can use the remaining space. A replacement watch refreshes
 without inheriting priority. The later settled read still runs.
 
@@ -1158,6 +1158,13 @@ The guest checks that the same editor, display, watch and grant still apply
 before claiming the turn. It passes the watch only the identity of the input
 connection. This request adds no settled read. Later edits, password fields,
 focus changes and animations follow the usual order.
+
+One action can pass several waiting windows. Only the one that would have
+started gets priority automatically. Another window that could have started
+can yield once without gaining priority if its reservation and the action
+fit together and no other newer read is using the space. A second such
+wait protects its turn. A read that needs the entire budget keeps its
+protection from the first wait.
 
 A click during an admitted clear, walk or write requests a new read.
 If a lock, editor change or lack of space prevents delivery, the next attempt
