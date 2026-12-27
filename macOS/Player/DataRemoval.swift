@@ -246,7 +246,7 @@ extension LibraryDelegate {
     progress.beginSheetModal(for: window) { _ in }
     var left: [String]
     do {
-      let result = try await Task.detached(priority: .userInitiated) {
+      let result = try await Task.detached(executorPreference: OwnThreadExecutor.shared, priority: .userInitiated) {
         try plan.remove(android: android, settings: settings, confirmed: confirmed)
       }.value
       left = result.remaining

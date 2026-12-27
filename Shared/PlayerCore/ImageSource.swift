@@ -212,14 +212,17 @@ public struct ImageSource: Sendable {
     guard let tools, tools.store.directory(id) == instances.directory(id) else {
       throw PlayerError("Emulatte couldn’t prepare this Android instance. Check for updates again. If this keeps happening, reinstall Emulatte.")
     }
-    if offer.isUpdate {
-      try store.withInstalledImages(for: release) { images in
-        if let refusal = try tools.update(id, images: images, release: release).refusal {
-          throw PlayerError(UpdateText.explain(update: refusal))
+    let isUpdate = offer.isUpdate
+    try await onOwnThread {
+      if isUpdate {
+        try store.withInstalledImages(for: release) { images in
+          if let refusal = try tools.update(id, images: images, release: release).refusal {
+            throw PlayerError(UpdateText.explain(update: refusal))
+          }
         }
+      } else {
+        try tools.selectForFirstStart(release, of: id)
       }
-    } else {
-      try tools.selectForFirstStart(release, of: id)
     }
     return InstanceSelection(id: id)
   }

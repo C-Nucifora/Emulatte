@@ -43,7 +43,7 @@ extension LibraryModel {
         }
       }
       let requested = session.settings
-      let (tools, state, shared) = try await Task.detached(priority: .userInitiated) {
+      let (tools, state, shared) = try await Task.detached(executorPreference: OwnThreadExecutor.shared, priority: .userInitiated) {
         guard let tools = try? requested.removalTools() else {
           throw PlayerError(InstanceText.cannotCheckRemoval)
         }

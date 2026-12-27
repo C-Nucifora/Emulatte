@@ -140,7 +140,8 @@ public final class ImageSourceModel {
   ) async throws -> InstanceSelection {
     let tools: InstanceTools?
     do {
-      tools = offer.instance != nil && offer.kind != .repair ? try settings.instanceTools() : nil
+      tools = offer.instance != nil && offer.kind != .repair
+        ? try await onOwnThread { try settings.instanceTools() } : nil
     } catch {
       progress.finish()
       throw error

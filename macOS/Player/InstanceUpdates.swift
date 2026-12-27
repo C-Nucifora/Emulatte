@@ -51,7 +51,7 @@ final class InstanceUpdates: ObservableObject {
   private nonisolated static func read(
     _ id: UUID, _ settings: RuntimeConfiguration, _ source: ImageSource?, running: RuntimePlan? = nil
   ) async -> Result<InstanceSnapshot?, any Error> {
-    let task = Task.detached(priority: .userInitiated) {
+    let task = Task.detached(executorPreference: OwnThreadExecutor.shared, priority: .userInitiated) {
       Result { try settings.instanceSnapshot(of: id, source: source, running: running) }
     }
     return await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
@@ -68,7 +68,7 @@ final class InstanceUpdates: ObservableObject {
     let settings = session.settings
     guard settings.mode == .managed, settings.selection != nil else { return }
     soundProbe = Task {
-      let supported = await Task.detached {
+      let supported = await Task.detached(executorPreference: OwnThreadExecutor.shared) {
         (try? settings.instanceTools()?.features.contains(OutputLevel.feature)) == true
       }.value
       guard !Task.isCancelled else { return }
@@ -331,7 +331,7 @@ final class InstanceUpdates: ObservableObject {
     busy = true
     let settings = session.settings
     Task { [weak self] in
-      let result = await Task.detached(priority: .userInitiated) {
+      let result = await Task.detached(executorPreference: OwnThreadExecutor.shared, priority: .userInitiated) {
         Result { try settings.goBack(id, automatic: automatic, current: current) }
       }.value
       guard let self else { return }

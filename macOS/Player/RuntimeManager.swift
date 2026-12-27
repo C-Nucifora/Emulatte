@@ -636,7 +636,7 @@ final class RuntimeManager: NSObject, ObservableObject {
         let outcome = try await SwitchPreflight.run(
           isCurrent: { switcher.active?.id == id },
           choose: {
-            try await Task.detached(priority: .userInitiated) {
+            try await Task.detached(executorPreference: OwnThreadExecutor.shared, priority: .userInitiated) {
               try requested.selecting(Self.entry(wanted), source: source)
             }.value
           },
@@ -644,7 +644,7 @@ final class RuntimeManager: NSObject, ObservableObject {
           needsEmptyDisk: { $0.images != nil },
           agreesToEmptyDisk: { await ask { self.confirmNewInstance() } },
           prepare: { chosen in
-            try await Task.detached(priority: .userInitiated) {
+            try await Task.detached(executorPreference: OwnThreadExecutor.shared, priority: .userInitiated) {
               try chosen.prepare(cameraAuthorized: cameraAuthorized, source: source)
             }.value
           },
@@ -790,7 +790,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     let source = imageSetup?.source
     selectingInstance = true
     Task {
-      let result = await Task.detached(priority: .userInitiated) {
+      let result = await Task.detached(executorPreference: OwnThreadExecutor.shared, priority: .userInitiated) {
         Result { try requested.selecting(entry, source: source) }
       }.value
       switch result {
@@ -861,7 +861,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     let cameraAuthorized = camera.authorized
     let source = imageSetup?.source
     let requested = settings
-    let worker = Task.detached(priority: .userInitiated) {
+    let worker = Task.detached(executorPreference: OwnThreadExecutor.shared, priority: .userInitiated) {
       try requested.prepare(cameraAuthorized: cameraAuthorized, source: source)
     }
     preparing = worker
@@ -1035,7 +1035,9 @@ final class RuntimeManager: NSObject, ObservableObject {
       removingInstance = false
       replyToQuit(true)
     }
-    try await Task.detached(priority: .userInitiated) { try tools.remove(entry, confirmed: confirmed) }.value
+    try await Task.detached(executorPreference: OwnThreadExecutor.shared, priority: .userInitiated) {
+      try tools.remove(entry, confirmed: confirmed)
+    }.value
     // From here on the instance is in the Trash, even if a launcher can't move.
     error = nil
     // Launchers and in-memory sharing choices belong to the live path.
@@ -1052,7 +1054,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     setup.selection = nil
     settings = setup
     let source = imageSetup?.source
-    let next = await Task.detached(priority: .userInitiated) { [setup] in
+    let next = await Task.detached(executorPreference: OwnThreadExecutor.shared, priority: .userInitiated) { [setup] in
       for candidate in InstanceStore().entries() where candidate.instance != nil && candidate.instance != id {
         // A download without disks still needs the person's agreement to start fresh.
         if let chosen = try? setup.selecting(candidate, source: source), chosen.images == nil {
