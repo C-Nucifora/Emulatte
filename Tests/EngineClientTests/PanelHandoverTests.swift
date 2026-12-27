@@ -56,6 +56,7 @@ struct PanelHandoverTests {
     let panels = await panels(engine)
     #expect(try await panels.fix(3, for: "a", within: .seconds(1000)).number == 1)
     let closing = Task { await panels.close("a") }
+    while await panels.unavailable.isEmpty { try await Task.sleep(for: .milliseconds(1)) }
     await #expect(throws: LinkRefusal.panelBusy) {
       _ = try await panels.fix(3, for: "b", within: .milliseconds(100))
     }
@@ -135,16 +136,20 @@ struct PanelHandoverTests {
   @Test func aStallDuringAWaitSaysSo() async throws {
     // The engine stops answering once the wait for the old window has begun.
     let isStalled = Mutex(false)
+    let time = ManualTime()
     let panels = WindowPanels<String>(
-      isStalled: { isStalled.withLock { $0 } },
+      isStalled: { isStalled.withLock { $0 } }, later: time.later,
       release: { _ in
         isStalled.withLock { $0 = true }
         try? await Task.sleep(for: .seconds(1000))
       })
     for link in ["a", "b"] { await panels.add(link) }
     _ = try await panels.fix(3, for: "a")
-    await #expect(throws: LinkRefusal.engineStalled) {
-      _ = try await panels.fix(3, for: "b", within: .milliseconds(20))
+    let waiting = Task { try await panels.fix(3, for: "b") }
+    while !isStalled.withLock({ $0 }) || time.limits.isEmpty {
+      try await Task.sleep(for: .milliseconds(1))
     }
+    time.pass(LinkLimits.panelSettles)
+    await #expect(throws: LinkRefusal.engineStalled) { _ = try await waiting.value }
   }
 }

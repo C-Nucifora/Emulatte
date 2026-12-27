@@ -24,6 +24,7 @@ public actor WindowPanels<Link: Hashable & Sendable> {
   private var lastNumber: UInt32 = 0
   private var lastWork = 0
   private let isStalled: @Sendable () -> Bool
+  private let later: Later
   private let release: @Sendable (WindowLease) async -> Void
 
   /// `release` ends the lease in the engine and unplugs the panel. It must not
@@ -37,6 +38,14 @@ public actor WindowPanels<Link: Hashable & Sendable> {
     isStalled: @escaping @Sendable () -> Bool = { false },
     release: @escaping @Sendable (WindowLease) async -> Void
   ) {
+    self.init(isStalled: isStalled, later: runLater, release: release)
+  }
+
+  init(
+    isStalled: @escaping @Sendable () -> Bool = { false }, later: @escaping Later,
+    release: @escaping @Sendable (WindowLease) async -> Void
+  ) {
+    self.later = later
     self.isStalled = isStalled
     self.release = release
   }
@@ -74,7 +83,7 @@ public actor WindowPanels<Link: Hashable & Sendable> {
         await end(holder)
         settled.finish(.success(()))
       }
-      settled.expire(after: deadline - SuspendingClock.now, "the last window")
+      settled.expire(after: deadline - SuspendingClock.now, "the last window", later)
       do { try await settled.value() } catch is EngineError {
         throw isStalled() ? LinkRefusal.engineStalled : .panelBusy
       }
