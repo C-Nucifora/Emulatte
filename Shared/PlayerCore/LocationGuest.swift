@@ -1,3 +1,4 @@
+import EngineClient
 import Foundation
 
 public enum GuestLocationSwitch: Equatable, Sendable {
@@ -12,16 +13,7 @@ extension GuestClient {
     // The 10 s is a guess.
     _ enabled: Bool, timeout: Duration = .seconds(10)
   ) async throws -> GuestLocationSwitch {
-    try await withThrowingTaskGroup(of: GuestLocationSwitch.self) { group in
-      group.addTask { try await requestLocation(enabled) }
-      group.addTask {
-        try await Task.sleep(for: timeout)
-        throw GuestError.unavailable
-      }
-      defer { group.cancelAll() }
-      guard let result = try await group.next() else { throw CancellationError() }
-      return result
-    }
+    try await withDeadline(timeout, throwing: GuestError.unavailable) { try await requestLocation(enabled) }
   }
 
   private func requestLocation(_ enabled: Bool) async throws -> GuestLocationSwitch {

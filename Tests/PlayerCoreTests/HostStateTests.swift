@@ -1,4 +1,5 @@
 #if os(macOS)
+  import EngineClient
   import Foundation
   import Synchronization
   import Testing
@@ -163,7 +164,9 @@
         test: { client in
           let session = GuestHostStateSession(guest: client)
           savedSession = session
-          let first = await session.sync(GuestHostState(appearance: .light))
+          let first = try await beforeDeadline(.seconds(10)) {
+            await session.sync(GuestHostState(appearance: .light))
+          }
           #expect(first == .unsupported)
           #expect(await session.isSupported == false)
         })
@@ -181,24 +184,33 @@
         },
         test: { client in
           let session = GuestHostStateSession(guest: client)
-          let result = await session.sync(GuestHostState())
+          let result = try await beforeDeadline(.seconds(10)) {
+            await session.sync(GuestHostState())
+          }
           #expect(result == .rejected("Android refused appearance"))
           #expect(await session.isSupported)
         })
     }
 
     @Test func sessionGivesUpOnASilentGuestForNow() async throws {
+      let deadline = ManualDeadline()
       try await withGuest(
         script: { guest in
           try guest.expectRequest(["v": 1, "op": "host.state"])
+          deadline.fire()
           try guest.waitForClose()
         },
         test: { client in
           let session = GuestHostStateSession(guest: client)
-          let result = await session.sync(GuestHostState(), timeout: .milliseconds(200))
+          let result = try await bounded {
+            await QueueDeadline.$schedule.withValue(deadline.schedule) {
+              await session.sync(GuestHostState(), timeout: .milliseconds(200))
+            }
+          }
           #expect(result == nil)
           #expect(await session.isSupported)
         })
+      #expect(deadline.limit == .milliseconds(200))
     }
 
     @Test func guestReportTurnsHeldItemsOff() {

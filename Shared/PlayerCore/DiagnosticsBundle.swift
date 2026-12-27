@@ -71,7 +71,8 @@ public struct DiagnosticsBundle: Sendable {
   private let setup = SetupDiagnostics.snapshot
   var support = PlayerPaths.support
   var bundled = BundledRuntime.current
-  var wait: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+  /// A test sets this to end a wait itself. Without it a queue counts the time.
+  var wait: (@Sendable (Duration) async throws -> Void)?
   var reports = URL.libraryDirectory.appending(path: "Logs/DiagnosticReports")
 
   public init(settings: RuntimeConfiguration, snapshot: InstanceSnapshot? = nil) {
@@ -725,16 +726,23 @@ extension DiagnosticsBundle {
     _ read: @escaping @Sendable (AsyncStream<Value>.Continuation) async -> Void
   ) async -> Value? {
     let (stream, output) = AsyncStream<Value>.makeStream(bufferingPolicy: .bufferingNewest(1))
-    let timer = Task { [wait] in
-      try await wait(timeout)
-      output.finish()
+    let timer = wait.map { wait in
+      Task {
+        try await wait(timeout)
+        output.finish()
+      }
     }
+    let deadline = wait == nil ? QueueDeadline(after: timeout) { output.finish() } : nil
     let reader = Task.detached {
       await read(output)
       output.finish()
     }
+    // Cancel the socket read as soon as the stream ends, even if the collector
+    // cannot get a Swift thread to leave its loop yet.
+    output.onTermination = { _ in reader.cancel() }
     defer {
-      timer.cancel()
+      timer?.cancel()
+      deadline?.cancel()
       reader.cancel()
     }
     var last: Value?

@@ -1,10 +1,26 @@
 #if os(macOS)
   import Darwin
+  import EngineClient
   import Foundation
   import Synchronization
   import Testing
+  import TestSupport
 
   @testable import PlayerCore
+
+  /// Give a scripted reply its turn before the deadline. Check the actual
+  /// duration but keep this request's clock still, since a busy test runner
+  /// can take longer than the guest gets. A missing reply still fails through
+  /// bounded, which cancels the request but cannot stop a stuck peer itself.
+  func beforeDeadline<Value: Sendable>(
+    _ expected: Duration, _ request: @escaping @Sendable () async throws -> Value
+  ) async throws -> Value {
+    let deadline = ManualDeadline()
+    defer { #expect(deadline.limit == expected) }
+    return try await bounded {
+      try await QueueDeadline.$schedule.withValue(deadline.schedule) { try await request() }
+    }
+  }
 
   /// Plays the guest for one connection while `test` drives the real client.
   ///

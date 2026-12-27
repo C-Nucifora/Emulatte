@@ -1483,17 +1483,8 @@ final class RuntimeManager: NSObject, ObservableObject {
   /// A guest can restart while vsock is connecting. Only repeat the
   /// read-only startup call, never a user operation such as an install.
   private func initialLibrary(_ guest: GuestClient) async throws -> GuestClient.Library {
-    try await withThrowingTaskGroup(of: GuestClient.Library.self) { group in
-      group.addTask { try await guest.list() }
-      group.addTask {
-        // Or a dead connection would wait out the 60 s limit for replies. The 10 s is a guess.
-        try await Task.sleep(for: .seconds(10))
-        throw GuestError.unavailable
-      }
-      defer { group.cancelAll() }
-      guard let result = try await group.next() else { throw CancellationError() }
-      return result
-    }
+    // Or a dead connection would wait out the 60 s limit for replies. The 10 s is a guess.
+    try await withDeadline(.seconds(10), throwing: GuestError.unavailable) { try await guest.list() }
   }
 
   private nonisolated static func sortedLibrary(_ result: GuestClient.Library) async -> GuestClient.Library {

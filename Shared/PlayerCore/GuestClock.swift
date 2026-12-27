@@ -1,3 +1,4 @@
+import EngineClient
 import Foundation
 
 public enum GuestClockSync: Equatable, Sendable {
@@ -86,7 +87,7 @@ public actor GuestClockSession {
   ) async -> GuestClockSync? {
     guard isSupported else { return .unsupported }
     do {
-      let result = try await runWithTimeout(timeout) { [guest] in
+      let result = try await withDeadline(timeout, throwing: GuestError.unavailable) { [guest] in
         try await guest.setClock(millis: millis, timeZone: timeZone)
       }
       if result == .unsupported { isSupported = false }
@@ -96,7 +97,7 @@ public actor GuestClockSession {
     {
       // Retry without the time zone so a non-Olson Mac zone still syncs wall time.
       do {
-        let result = try await runWithTimeout(timeout) { [guest] in
+        let result = try await withDeadline(timeout, throwing: GuestError.unavailable) { [guest] in
           try await guest.setClock(millis: millis, timeZone: nil)
         }
         if result == .unsupported { isSupported = false }
@@ -106,21 +107,6 @@ public actor GuestClockSession {
       }
     } catch {
       return nil
-    }
-  }
-
-  private func runWithTimeout<T: Sendable>(
-    _ timeout: Duration, work: @escaping @Sendable () async throws -> T
-  ) async throws -> T {
-    try await withThrowingTaskGroup(of: T.self) { group in
-      group.addTask { try await work() }
-      group.addTask {
-        try await Task.sleep(for: timeout)
-        throw GuestError.unavailable
-      }
-      defer { group.cancelAll() }
-      guard let result = try await group.next() else { throw CancellationError() }
-      return result
     }
   }
 }

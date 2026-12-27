@@ -1,3 +1,4 @@
+import EngineClient
 import Foundation
 
 /// The Mac settings that Android should match. A nil item is left as Android has it.
@@ -331,15 +332,8 @@ public actor GuestHostStateSession {
   ) async -> GuestHostStateSync? {
     guard isSupported else { return .unsupported }
     do {
-      let result = try await withThrowingTaskGroup(of: GuestHostStateSync.self) { group in
-        group.addTask { [guest] in try await guest.setHostState(state, resume: resume) }
-        group.addTask {
-          try await Task.sleep(for: timeout)
-          throw GuestError.unavailable
-        }
-        defer { group.cancelAll() }
-        guard let result = try await group.next() else { throw CancellationError() }
-        return result
+      let result = try await withDeadline(timeout, throwing: GuestError.unavailable) { [guest] in
+        try await guest.setHostState(state, resume: resume)
       }
       if result == .unsupported { isSupported = false }
       return result

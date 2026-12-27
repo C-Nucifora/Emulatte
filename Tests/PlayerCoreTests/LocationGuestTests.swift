@@ -14,7 +14,7 @@
           try guest.reply(#"{"v":1,"ok":true}"#)
         },
         test: { client in
-          let result = try await client.setLocationEnabled(enabled)
+          let result = try await beforeDeadline(.seconds(10)) { try await client.setLocationEnabled(enabled) }
           #expect(result == .applied)
         })
     }
@@ -26,7 +26,7 @@
           try guest.reply(#"{"v":1,"ok":false,"error":"unknown operation"}"#)
         },
         test: { client in
-          let result = try await client.setLocationEnabled(false)
+          let result = try await beforeDeadline(.seconds(10)) { try await client.setLocationEnabled(false) }
           #expect(result == .unsupported)
         })
     }
@@ -39,7 +39,7 @@
         },
         test: { client in
           await expectError(GuestError.rejected("Android refused")) {
-            _ = try await client.setLocationEnabled(true)
+            _ = try await beforeDeadline(.seconds(10)) { try await client.setLocationEnabled(true) }
           }
         })
     }

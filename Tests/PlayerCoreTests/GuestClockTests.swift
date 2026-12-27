@@ -116,7 +116,9 @@
         test: { client in
           let session = GuestClockSession(guest: client)
           savedSession = session
-          let first = await session.sync(millis: millis, timeZone: nil)
+          let first = try await beforeDeadline(.seconds(5)) {
+            await session.sync(millis: millis, timeZone: nil)
+          }
           #expect(first == .unsupported)
           #expect(await session.isSupported == false)
         })
@@ -147,7 +149,10 @@
               try guest.reply(reply)
             },
             test: { _ in
-              #expect(await session.sync(millis: sent, timeZone: nil) == expected)
+              let reply = try await beforeDeadline(.seconds(5)) {
+                await session.sync(millis: sent, timeZone: nil)
+              }
+              #expect(reply == expected)
             })
         }
       }
@@ -168,7 +173,10 @@
             }
           },
           test: { _ in
-            #expect(await session.sync(millis: millis, timeZone: "Mars/Olympus") == .synced)
+            let reply = try await beforeDeadline(.seconds(5)) {
+              await session.sync(millis: millis, timeZone: "Mars/Olympus")
+            }
+            #expect(reply == .synced)
           })
       }
     }
