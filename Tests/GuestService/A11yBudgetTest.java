@@ -61,15 +61,15 @@ final class A11yBudgetTest {
         editDuringClear(false, true);
         editDuringClear(true, true);
         for (Blocker blocker : Blocker.values()) {
-            stalledPeer(blocker, Arrival.FIRST);
-            if (blocker == Blocker.WRITER || blocker == Blocker.WALK) {
-                stalledPeer(blocker, Arrival.LATER);
-                stalledPeer(blocker, Arrival.LATER_WITH_DEBT);
+            for (Arrival arrival : Arrival.values()) {
+                stalledPeer(blocker, arrival);
             }
         }
-        continuousTraffic(1, false);
-        continuousTraffic(4, false);
-        continuousTraffic(4, true);
+        continuousTraffic(1, false, false);
+        continuousTraffic(4, false, false);
+        continuousTraffic(4, true, false);
+        continuousTraffic(4, false, true);
+        continuousTraffic(4, true, true);
         cancelWait();
         retryScreen(false);
         retryScreen(true);
@@ -768,7 +768,7 @@ final class A11yBudgetTest {
     }
 
     /** Offer a replacement before each borrower releases its reservation. */
-    private static void continuousTraffic(int checks, boolean clicked) throws Exception {
+    private static void continuousTraffic(int checks, boolean clicked, boolean revoke) throws Exception {
         A11yBudget budget = new A11yBudget(192L << 20);
         A11yBudget.Cache cache = budget.new Cache();
         long total = budget.available();
@@ -783,6 +783,10 @@ final class A11yBudgetTest {
             // handoffs the next borrower must drain before its replacement can start.
             A11ySchedule schedule = new A11ySchedule(0);
             for (int round = 0; round <= checks; round++) {
+                // A replacement watch can arrive before a cancelled Android call returns.
+                if (revoke) {
+                    active.cancel();
+                }
                 A11yBudget.Read next = budget.new Read();
                 if (clicked) {
                     schedule.clicked(round);

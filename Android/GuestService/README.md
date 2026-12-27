@@ -1135,8 +1135,9 @@ if the groups eventually finish within a bounded number of checks. A permanent
 stall or ever longer delays can still keep it waiting.
 
 Waiters check for a lock, a closed connection and a lost grant at least once
-a second. Replacement removes a waiter
-immediately. A canceled Android call keeps its reservation until it returns.
+a second. Replacing a watch removes its waiting read immediately. If Android
+is already reading, the cancelled call keeps its reservation until it returns.
+Older waiters still count it when deciding whether to admit a replacement.
 Neither reading nor writing holds the budget lock.
 
 The guest charges 4,096 bytes per view plus four times its parcel size, including

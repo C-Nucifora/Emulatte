@@ -119,9 +119,8 @@ final class A11yBudget {
                 if (!mCancelled) {
                     mCancelled = true;
                     leaveQueue();
-                    mActive.remove(this);
-                    // A revoked walk needs no more prefetch. Its graph stays charged
-                    // until Android returns and the owner closes this reservation.
+                    // Keep an admitted borrower visible to older waiters until close().
+                    // It still holds the graph, but needs no more prefetch.
                     if (mOwner != null) {
                         mOwner.mWalking--;
                     }
@@ -149,7 +148,7 @@ final class A11yBudget {
                     if (active.mPlace > mPlace && active.mAdmitted > mLastHandoff) {
                         // Growth already counts against the capacity in need().
                         free += active.mReserved - active.mGrowth;
-                        if (cache != null && active.mOwner == cache) {
+                        if (cache != null && active.mOwner == cache && !active.mCancelled) {
                             walking--;
                         }
                     }
