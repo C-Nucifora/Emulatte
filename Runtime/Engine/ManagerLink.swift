@@ -302,11 +302,14 @@ public final class LauncherConnection: Sendable {
           throw .protocolViolation(line: "A launcher that sends without reading")
         }
         let id = record.bytes.recordID
-        let reply = Reply { Self.send($0, id: id, on: socket, waiting) }
-        guard record.bytes[0] == LinkRecord.version else { return reply(.refused(.otherVersion)) }
-        guard let request = LinkRecord.request(record) else {
+        let request = LinkRecord.request(record)
+        let isOurVersion = record.bytes[0] == LinkRecord.version
+        // Before there is a `Reply`, which would send a refusal as it goes.
+        if isOurVersion, request == nil {
           throw .protocolViolation(line: "A request that no launcher makes")
         }
+        let reply = Reply { Self.send($0, id: id, on: socket, waiting) }
+        guard isOurVersion, let request else { return reply(.refused(.otherVersion)) }
         var starts = true
         if admission == .refuse {
           reply(.refused(.tooMany))

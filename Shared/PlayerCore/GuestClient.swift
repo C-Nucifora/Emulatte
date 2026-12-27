@@ -173,10 +173,19 @@ public struct GuestClient: Sendable {
   }
 
   public func displays() async throws -> [GuestDisplay] {
-    guard let displays = try await call(Request(op: "displays")).displays else {
-      throw GuestError.invalidReply
+    try await Self.emptyIfRefused {
+      guard let displays = try await call(Request(op: "displays")).displays else {
+        throw GuestError.invalidReply
+      }
+      return displays
     }
-    return displays
+  }
+
+  /// A window with a connection of its own gets this refusal for as long as Android
+  /// doesn't list its display, whatever it asks. Every image knows how to list
+  /// displays, so here it can't mean anything else.
+  static func emptyIfRefused<Display>(_ list: () async throws -> [Display]) async throws -> [Display] {
+    do { return try await list() } catch GuestError.rejected("unknown operation") { return [] }
   }
 
   public func launch(_ app: GuestApp, display: Int) async throws {

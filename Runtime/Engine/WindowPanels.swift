@@ -162,22 +162,3 @@ public actor WindowPanels<Link: Hashable & Sendable> {
     if holders[lease.display]?.lease == lease { holders[lease.display] = nil }
   }
 }
-
-extension EngineControl {
-  /// Releases every touch and unplugs a panel. Returns once the engine has
-  /// answered or this connection has ended, and never before, because a command
-  /// that was sent can't be called back. True if the engine did it.
-  public func unplug(_ display: Int) async -> Bool {
-    // The engine finishes each command before it reads the next.
-    post(.touch(display: display, contacts: []))
-    return await withCheckedContinuation { continuation in
-      post(.displayOff(display)) { result in
-        if case .success = result {
-          continuation.resume(returning: true)
-        } else {
-          continuation.resume(returning: false)
-        }
-      }
-    }
-  }
-}

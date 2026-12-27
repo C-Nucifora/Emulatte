@@ -53,8 +53,11 @@ public final class LauncherLinks<Link: LauncherLink>: Sendable {
     state.withLock { if $0.live[link.process]?.link === link { $0.live[link.process] = nil } }
   }
 
-  public func close(process: pid_t) {
-    state.withLock { $0.live[process]?.link }?.close()
+  /// Closes the link of a process that has ended. `hasExited` says whether it is that
+  /// one, because its number can belong to another by now.
+  public func close(process: pid_t, if hasExited: (Link) -> Bool) {
+    guard let link = state.withLock({ $0.live[process]?.link }), hasExited(link) else { return }
+    link.close()
   }
 
   public func closeAll() {

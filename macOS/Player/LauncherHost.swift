@@ -19,6 +19,8 @@ final class LauncherHost: Sendable {
     }
     let id = UUID()
     let process: pid_t
+    /// Tells it from a later process with the same number.
+    private let started: UInt64?
     let app: LauncherApp
     let drop = DropFiles()
     private let connection = Mutex<LauncherConnection?>(nil)
@@ -26,10 +28,12 @@ final class LauncherHost: Sendable {
 
     init(process: pid_t, app: LauncherApp) {
       self.process = process
+      started = EnginePeer.startTime(of: process)
       self.app = app
     }
 
     var isOver: Bool { work.withLock { $0.isOver } }
+    var hasExited: Bool { started == nil || EnginePeer.startTime(of: process) != started }
 
     func opened(_ connection: LauncherConnection) { self.connection.withLock { $0 = connection } }
 
@@ -61,15 +65,6 @@ final class LauncherHost: Sendable {
     }
   }
 
-  /// Which process had each panel last, to unplug it if the process didn't.
-  private final class Processes: Sendable {
-    private let last = Mutex<[Int: pid_t]>([:])
-    subscript(display: Int) -> pid_t? {
-      get { last.withLock { $0[display] } }
-      set { last.withLock { $0[display] = newValue } }
-    }
-  }
-
   private let session: UUID
   private let owner: LauncherOwner
   private let channel: EngineChannel
@@ -78,7 +73,6 @@ final class LauncherHost: Sendable {
   private let own: GuestClient
   private let watch: AnswerWatch
   private let panels: WindowPanels<UUID>
-  private let processes = Processes()
   private let launchers = LauncherLinks<Launcher>()
   private let service = Mutex<ConnectionService?>(nil)
   private let windowPort = Mutex<Bool?>(nil)
@@ -99,20 +93,23 @@ final class LauncherHost: Sendable {
     self.owner = owner
     self.channel = channel
     guest = GuestClient(route: .passed(LauncherErrands(channel)))
-    own = GuestClient(route: .passed(channel))
+    let own = GuestClient(route: .passed(channel))
+    self.own = own
     let watch = AnswerWatch(onChange: onStall)
     self.watch = watch
     channel.report(to: watch)
     control.report(to: watch)
-    panels = WindowPanels(isStalled: { watch.isStalled }) { [processes] lease in
+    // In turn with the windows that open and close, which have their own.
+    let changes = PanelChanges(guest: own) { try await control.finish($0) }
+    panels = WindowPanels(isStalled: { watch.isStalled }) { lease in
       // No step has a limit. A command that was sent can still reach the engine
       // after we stop waiting, and would then hit the next window. Each ends when
       // the engine answers or goes.
       try? await channel.end(lease)
-      guard let process = processes[lease.display] else { return }
-      for lock in await DisplayLease.abandoned(session: session, pid: process) {
-        if await control.unplug(lock.index) { lock.markDisconnected() }
-      }
+      // Always, whoever has the lock by now. The last window may still run, with a link
+      // that has ended, or have died after the next one took its lock. That one can't
+      // switch its panel on before this returns. A second "off" does no harm.
+      try? await changes.unplug(lease.display)
     }
     let service = try ConnectionService { [weak self] request in
       guard let self else { return }
@@ -130,7 +127,10 @@ final class LauncherHost: Sendable {
   }
 
   /// Its lock is free already, but its panel is not until the engine has let go.
-  func exited(_ process: pid_t) { launchers.close(process: process) }
+  ///
+  /// macOS can report this after another launcher has got the same number. That one
+  /// keeps its link.
+  func exited(_ process: pid_t) { launchers.close(process: process) { $0.hasExited } }
 
   // MARK: Admission
 
@@ -248,8 +248,7 @@ final class LauncherHost: Sendable {
         DisplayLease.owns(port: $0, session: session, pid: launcher.process)
       }
       guard held.count == 1 else { throw LinkRefusal.noPanel }
-      let lease = try await panels.fix(held[0], for: launcher.id)
-      processes[lease.display] = launcher.process
+      _ = try await panels.fix(held[0], for: launcher.id)
       reply(.done)
     case .control:
       reply(

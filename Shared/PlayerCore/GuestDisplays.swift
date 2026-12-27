@@ -3,8 +3,10 @@ import Foundation
 
 extension GuestClient {
   package func displayStates() async throws -> [GuestDisplayState] {
-    try await displayRequest(DisplayRequest(op: "displays"), timeout: replyTimeout) { socket in
-      try await DisplayReply.read(socket).states()
+    try await Self.emptyIfRefused {
+      try await displayRequest(DisplayRequest(op: "displays"), timeout: replyTimeout) { socket in
+        try await DisplayReply.read(socket).states()
+      }
     }
   }
 

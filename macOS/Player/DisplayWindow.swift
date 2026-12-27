@@ -536,7 +536,10 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
             self?.watchAccessibility(guest, display: 0)
             return
           }
-          if case GuestError.rejected = error { return }
+          // On a connection of its own, a window is refused while its display is gone.
+          if case GuestError.rejected(let reason) = error, self?.link == nil || reason != "unknown operation" {
+            return
+          }
           if case GuestError.invalidReply = error { return }
           do { try await Task.sleep(for: .seconds(2)) } catch { return }
         }
@@ -978,7 +981,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
       var deadline: Task<Void, Never>?
       do {
         if requestedDisplay {
-          let changes = PanelChanges(guest: GuestClient(runtime: runtime)) { [control] in
+          let changes = PanelChanges(guest: GuestClient(route: route)) { [control] in
             try await control.perform($0)
           }
           let unplugging = Task {
