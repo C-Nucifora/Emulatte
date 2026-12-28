@@ -220,6 +220,7 @@ This check needs the traced guest service, `EmulatteGuestService-lab.apk` in
 | `heapKB` | Java heap in use when the reply is ready, in KiB |
 | `budgetWait` | Milliseconds from requesting memory to admission for the final attempt, including a cache clear at entry. Nonempty reads only. A retry excludes the discarded attempt's wait, walk and rest. Use `readGap` to see the delay between completed reads |
 | `readGap` | Milliseconds between successive nonempty reads finishing on the same display, including unchanged reads |
+| `readProfileNs` | Eight optional timings in nanoseconds after `heapKB`. [Profiling](#where-a-read-spends-its-time) is off by default |
 | `clickDrain` | Times an older read waiting for memory took enough space to block a queued click that had fit just before it |
 | `clickDisplaced` | Same count for older reads that had given up their turn to an action |
 
@@ -401,6 +402,54 @@ tapping and scrolling. Call it T.
 A change can wait for the end of one read and an equal rest before the read
 that finds it. So VoiceOver can be three reads late. 650 ms keeps that under
 two seconds. That bound is our choice, not Android's.
+
+### Where a read spends its time
+
+To profile a page, keep the debug trace from step 1 on and stop the watch.
+Save the first run's files before repeating it. Only the value `on` enables
+the profile. Each watch reads this setting when it opens.
+
+```sh
+profile=$(adb -s "$SERIAL" shell getprop log.tag.EmulatteLabProfile) || exit 1
+case "$profile" in *[!A-Za-z0-9]*) echo "Unexpected profile tag"; exit 1;; esac
+adb -s "$SERIAL" shell setprop log.tag.EmulatteLabProfile on
+```
+
+Repeat steps 4 to 6 on the same page. Stop the watch and restore the setting
+in the same terminal before starting another watch.
+
+```sh
+adb -s "$SERIAL" shell setprop log.tag.EmulatteLabProfile "${profile:-''}"
+```
+
+In the raw log in `after.txt`, group records by display. Each `freshRead` or
+`cachedRead` starts a group. The profile follows `heapKB` even for unchanged
+and empty screens. Attempts discarded before the reply is ready have no profile.
+
+```text
+display readProfileNs root child hint parcel tree json entryClear readClear
+```
+
+| Column | What the watch timed |
+| --- | --- |
+| `root`, `child` | Android's `getRoot` and `getChild` calls, including cache hits, waits and missing results |
+| `hint` | Traversal and label lookups, including calls that return nothing |
+| `parcel` | Obtaining a parcel, copying a returned view into it and reading its size. Includes views from hint lookups. Excludes charging the budget and recycling the parcel |
+| `tree` | Building the snapshot, including masking, ordering, action targets and references |
+| `json` | Encoding the snapshot, including trimming and any second pass. Excludes the reply digest |
+| `entryClear` | Android's `clearCache` calls during admission. These also count in `budgetWait` for nonempty reads |
+| `readClear` | The same calls after admission. A clear during encoding also counts in `json` |
+
+Divide by 1,000,000 for milliseconds. Keep Android awake because the profile
+clock includes sleep and the read timers use uptime. A timed-out app can give
+a zero read duration even when its fetch took seconds.
+
+The columns overlap and omit window discovery, copying view fields, most
+accounting, permission checks and delivery. Clear times exclude waiting for
+the cache lock and clears by other watches. To check the cost of profiling,
+compare `freshRead`, `cachedRead` and `readGap` at matching node counts.
+The profile samples the clock twice per lookup, parcel, tree, encode and clear.
+Its one extra log line shares the access check for `heapKB`.
 
 ## Measure 15 windows, clicks and typing
 

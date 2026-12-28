@@ -11,7 +11,30 @@ index a4d57d8a..30ed58cc 100644
 diff --git a/Android/GuestService/src/org/local/emulatte/guest/A11yReader.java b/Android/GuestService/src/org/local/emulatte/guest/A11yReader.java
 --- a/Android/GuestService/src/org/local/emulatte/guest/A11yReader.java
 +++ b/Android/GuestService/src/org/local/emulatte/guest/A11yReader.java
-@@ -144,2 +144,7 @@ final class A11yReader {
+@@ -64,2 +64,10 @@ final class A11yReader {
++    /** One attempt on the watch thread. Only completed reads log these totals. */
++    static final class Profile {
++        long root, child, hint, parcel, tree, json, entryClear, readClear;
++    }
++
++    Profile profile;
++    private enum Fetch { ROOT, CHILD, HINT }
++
+     private final A11yBridge mBridge;
+     private final A11yIds mIds;
+@@ -133,3 +141,10 @@ final class A11yReader {
+         }
+-        A11yTree.Snapshot tree = stopped() ? null : read.build(windows, mIds, mCut, number);
++        if (stopped()) {
++            return null;
++        }
++        long start = profile == null ? 0 : SystemClock.elapsedRealtimeNanos();
++        A11yTree.Snapshot tree = read.build(windows, mIds, mCut, number);
++        if (profile != null) {
++            profile.tree = SystemClock.elapsedRealtimeNanos() - start;
++        }
+         if (tree != null && read.input() != null) {
+@@ -258,2 +273,7 @@ final class A11yReader {
  
 +    /** Every view asked for, sent or not. */
 +    int viewsRead() {
@@ -19,6 +42,49 @@ diff --git a/Android/GuestService/src/org/local/emulatte/guest/A11yReader.java b
 +    }
 +
      /** True if an app stopped answering, so the snapshot lacks some of its views. */
+@@ -268,2 +288,6 @@ final class A11yReader {
+     private AccessibilityNodeInfo ask(Supplier<AccessibilityNodeInfo> call) {
++        return ask(call, Fetch.HINT);
++    }
++
++    private AccessibilityNodeInfo ask(Supplier<AccessibilityNodeInfo> call, Fetch kind) {
+         if (mHung || mFull || stopped()) {
+@@ -272,3 +296,12 @@ final class A11yReader {
+         long start = SystemClock.uptimeMillis();
++        long fetch = profile == null ? 0 : SystemClock.elapsedRealtimeNanos();
+         AccessibilityNodeInfo info = call.get();
++        if (profile != null) {
++            long elapsed = SystemClock.elapsedRealtimeNanos() - fetch;
++            switch (kind) {
++                case ROOT -> profile.root += elapsed;
++                case CHILD -> profile.child += elapsed;
++                case HINT -> profile.hint += elapsed;
++            }
++        }
+         if (info == null && SystemClock.uptimeMillis() - start >= CALL_TIMEOUT_MS) {
+@@ -280,2 +313,3 @@ final class A11yReader {
+             // Measure what Android actually sent, including extras, children and span data.
++            long copy = profile == null ? 0 : SystemClock.elapsedRealtimeNanos();
+             Parcel parcel = Parcel.obtain();
+@@ -283,3 +317,7 @@ final class A11yReader {
+                 info.writeToParcel(parcel, 0);
+-                if (!mRoom.view(parcel.dataSize())) {
++                int size = parcel.dataSize();
++                if (profile != null) {
++                    profile.parcel += SystemClock.elapsedRealtimeNanos() - copy;
++                }
++                if (!mRoom.view(size)) {
+                     mFull = mCut = true;
+@@ -306,3 +344,3 @@ final class A11yReader {
+         mViewsRead++;
+-        AccessibilityNodeInfo root = ask(() -> windowInfo.getRoot(PREFETCH));
++        AccessibilityNodeInfo root = ask(() -> windowInfo.getRoot(PREFETCH), Fetch.ROOT);
+         if (root == null) {
+@@ -347,3 +385,3 @@ final class A11yReader {
+             int index = i;
+-            AccessibilityNodeInfo child = ask(() -> info.getChild(index, PREFETCH));
++            AccessibilityNodeInfo child = ask(() -> info.getChild(index, PREFETCH), Fetch.CHILD);
+             if (child == null) {
 --- a/Android/GuestService/src/org/local/emulatte/guest/A11yBudget.java
 +++ b/Android/GuestService/src/org/local/emulatte/guest/A11yBudget.java
 @@ -93,2 +93,6 @@
@@ -79,11 +145,11 @@ diff --git a/Android/GuestService/src/org/local/emulatte/guest/A11yReader.java b
 +        mLabClaimedClick = mAction;
          mCommit = null;
 diff --git a/Android/GuestService/src/org/local/emulatte/guest/A11yWatch.java b/Android/GuestService/src/org/local/emulatte/guest/A11yWatch.java
-index 9abbe25d..891f9e6a 100644
 --- a/Android/GuestService/src/org/local/emulatte/guest/A11yWatch.java
 +++ b/Android/GuestService/src/org/local/emulatte/guest/A11yWatch.java
-@@ -200,11 +200,18 @@ final class A11yWatch {
+@@ -204,11 +204,23 @@ final class A11yWatch {
                  try (A11yBudget.Read room = A11yBudget.SHARED.new Read(actionOnly)) {
++                    mProfile = mProfileReads && tracing() ? new A11yReader.Profile() : null;
 +                    long queued = SystemClock.uptimeMillis();
                      boolean entered = enter(room, in);
                      // A click picked up in the queue still needs its fresh read.
@@ -96,21 +162,52 @@ index 9abbe25d..891f9e6a 100644
                      }
 +                    mBudgetWait = SystemClock.uptimeMillis() - queued;
 +                    mFresh = room.fresh();
++                    if (mProfile != null) {
++                        mProfile.entryClear = mProfile.readClear;
++                        mProfile.readClear = 0;
++                    }
 +                    if (room.labClick) {
 +                        trace(display, "clickDrain", room.labDrain);
 +                        trace(display, "clickDisplaced", room.labDisplaced);
 +                    }
                      if (room.reread()) {
-@@ -367,2 +374,24 @@ final class A11yWatch {
+@@ -327,3 +339,3 @@ final class A11yWatch {
+         while (!replaced()) {
+-            if (room.enter(IDLE_MS, mCache, mBridge::clearCache,
++            if (room.enter(IDLE_MS, mCache, this::clearCache,
+                     this::needsFresh, need, schedule)) {
+@@ -382,2 +394,53 @@ final class A11yWatch {
  
++    private static final String TRACE_TAG = "EmulatteLab";
++    private final boolean mProfileReads =
++            "on".equals(android.os.SystemProperties.get("log.tag.EmulatteLabProfile"));
++    private A11yReader.Profile mProfile;
++
++    private boolean clearCache() {
++        if (mProfile == null) {
++            return mBridge.clearCache();
++        }
++        long start = SystemClock.elapsedRealtimeNanos();
++        boolean cleared = mBridge.clearCache();
++        mProfile.readClear += SystemClock.elapsedRealtimeNanos() - start;
++        return cleared;
++    }
++
 +    private boolean mFresh;
 +    private long mBudgetWait;
 +    private long mCompleted;
 +
++    private static boolean tracing() {
++        return android.os.Build.IS_DEBUGGABLE && !"user".equals(android.os.Build.TYPE)
++                && android.util.Log.isLoggable(TRACE_TAG, android.util.Log.DEBUG);
++    }
++
 +    static void trace(int display, String kind, long uptime) {
-+        String tag = "EmulatteLab";
-+        if (!android.os.Build.IS_DEBUGGABLE || "user".equals(android.os.Build.TYPE)
-+                || !android.util.Log.isLoggable(tag, android.util.Log.DEBUG)) {
++        trace(display, kind, uptime, null);
++    }
++
++    private static void trace(int display, String kind, long uptime, A11yReader.Profile profile) {
++        if (!tracing()) {
 +            return;
 +        }
 +        A11yBridge bridge = A11yBridge.current();
@@ -118,7 +215,14 @@ index 9abbe25d..891f9e6a 100644
 +            for (A11yWatch watch : bridge.watches) {
 +                if ((watch.display == display || (display < 0 && "passwordDisplay".equals(kind)))
 +                        && watch.canSend()) {
-+                    android.util.Log.d(tag, watch.display + " " + kind + " " + uptime);
++                    android.util.Log.d(TRACE_TAG, watch.display + " " + kind + " " + uptime);
++                    // Share the heap record's access check. No extra Binder call per phase.
++                    if (profile != null) {
++                        android.util.Log.d(TRACE_TAG, watch.display + " readProfileNs "
++                                + profile.root + " " + profile.child + " " + profile.hint + " "
++                                + profile.parcel + " " + profile.tree + " " + profile.json + " "
++                                + profile.entryClear + " " + profile.readClear);
++                    }
 +                    return;
 +                }
 +            }
@@ -126,7 +230,19 @@ index 9abbe25d..891f9e6a 100644
 +    }
 +
      private boolean canSend() {
-@@ -536,2 +565,15 @@ final class A11yWatch {
+@@ -499,2 +562,3 @@ final class A11yWatch {
+         A11yReader reader = new A11yReader(mBridge, mIds, room, () -> cancelled(in));
++        reader.profile = mProfile;
+         A11yRead read = schedule.begin(display, SystemClock.elapsedRealtime());
+@@ -531,3 +595,7 @@ final class A11yWatch {
+                 && mField.sameEditor(field) ? mField.id() : 0;
++        long encode = mProfile == null ? 0 : SystemClock.elapsedRealtimeNanos();
+         A11yJson.Encoded encoded = A11yJson.encode(complete, mReplyBytes, room, previous);
++        if (mProfile != null) {
++            mProfile.json = SystemClock.elapsedRealtimeNanos() - encode;
++        }
+         if (room.retry()) {
+@@ -576,2 +644,15 @@ final class A11yWatch {
          }
 +        trace(display, mFresh ? "freshRead" : "cachedRead", mReadTook);
 +        if (!nodes.isEmpty()) {
@@ -140,7 +256,7 @@ index 9abbe25d..891f9e6a 100644
 +        trace(display, "viewsRead", reader.viewsRead());
 +        trace(display, "nodesSent", nodes.size());
 +        Runtime runtime = Runtime.getRuntime();
-+        trace(display, "heapKB", (runtime.totalMemory() - runtime.freeMemory()) / 1024);
++        trace(display, "heapKB", (runtime.totalMemory() - runtime.freeMemory()) / 1024, mProfile);
          return new Reply(Arrays.equals(digest, mSent) ? null : body, digest, read, announcements,
 diff --git a/Android/GuestService/src/org/local/emulatte/guest/TextInputService.java b/Android/GuestService/src/org/local/emulatte/guest/TextInputService.java
 index dcee982b..afe301a9 100644
