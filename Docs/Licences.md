@@ -111,27 +111,41 @@ gfxstream [imported ANGLE's shader](https://github.com/google/gfxstream/commit/6
 
 The image is Google's CI build with our additions. The development repack and the [release re-signing](../Android/Image/release/README.md) both keep Google's kernel and most of its userspace. No full source build has been made, so this section does not cover one.
 
-Each partition carries its notices in `etc/NOTICE.xml.gz` and each APEX module in `assets/NOTICE.html.gz`. They are incomplete.
+On 28 December 2026 we checked a private image built from CI 17174557 at `fa08fc3e` and signed with test keys. The [notice scan](../Android/Image/release/README.md#check-notice-coverage) at `79d21651` looked up regular files in `bin`, `lib`, `lib64`, `app` and `priv-app` in each partition's `etc/NOTICE.xml.gz`.
 
-- They have no entry for the kernel or its modules.
-- In the virtualisation module they give the second kernel and U-Boot the Apache 2.0 entry. That is wrong for both.
-- 47 files in the program, library and app folders of the partitions have no entry. `webview.apk` is one.
-- The repacker and the release tool add no entry for the guest service or our other additions.
-- Inside APEX modules they list licence texts without saying which file each belongs to.
+| Partition | Files checked | Missing an exact path |
+| --- | ---: | ---: |
+| `system` | 1,121 | 44 |
+| `system_ext` | 23 | 3 |
+| `product` | 27 | 1 |
+| `vendor` | 126 | 0 |
+| Total | 1,297 | 48 |
+
+Of those 48 files, 45 came from Android. We traced each to a project in the build's module list. Forty-four matched the input byte for byte. The release tool re-signed `webview.apk`. Emulatte added `EmulatteGuestService.apk`, `libplayerguest_jni.so` and `EmulatteLogReader.apk` in `system_ext`.
+
+Only the `system_ext` index parsed as strict XML. The reader had to replace invalid characters in copies of the other three partitions' licence texts. Every referenced content ID had a non-empty text.
+
+A missing path can still have credits elsewhere. A listed path can also have an incomplete or incorrect entry.
+
+- The partition indexes omit the kernel, its modules and Emulatte's additions.
+- The virtualisation module gives the second kernel and U-Boot the Apache 2.0 entry. That is wrong for both.
+- The 91 compressed APEX notices in `assets/NOTICE.html.gz` matched the originals byte for byte. They list licence texts without mapping each one to a file.
 
 | Component | Upstream | Version or pin | Licence | Our changes | Distributor must |
 | --- | --- | --- | --- | --- | --- |
 | **GPL** Linux kernel in `boot.img` | `kernel/common` | `6.18.32-android17-5-g7db742ad9d16-ab16041044-4k` | GPL-2.0 with the Linux syscall note | None | Source, Text, Notice |
-| **GPL** 169 kernel modules | `kernel/common` and two module projects, below | Same build | GPL. Module tags are below. | None | Source, Text, Notice |
+| **GPL** 161 kernel modules in 169 locations | `kernel/common` and two module projects, below | Same build | GPL. Module tags are below. | None | Source, Text, Notice |
 | **GPL** Second kernel, in `com.android.virt` | `kernel/common` | `6.12.77-android16-6-g6302a0abb9ea-ab15373265` | GPL-2.0 with the Linux syscall note | None | Source, Text, Notice |
 | **GPL** Crash dump kernel, in the Microdroid image | `kernel/common` | `6.12.63-android16-6-g9d9c7472ef9e-ab14882719` | GPL-2.0 with the Linux syscall note | None | Source, Text, Notice |
 | **GPL** U-Boot, in `com.android.virt` | `external/u-boot` | `2025.01-g9d63f7b17f69-ab16106771` | GPL-2.0 | None | Source, Text, Notice |
 | **GPL** and **LGPL** userspace | AOSP projects, below | `manifest_17174557.xml` | Below | The release tool drops debug files. | Source, Text, Notice, Relink |
 | Other AOSP userspace | [android.googlesource.com](https://android.googlesource.com/platform/manifest) | `manifest_17174557.xml` | Mostly Apache-2.0, with many others in the notice files | Properties, configuration, SELinux policy, removed files. Re-signed for release. | Text, Notice, Mark |
-| Guest service | This repository, `Android/GuestService` | Commit in `ro.emulatte.revision` | Apache-2.0 | Our own code | Text, Notice |
+| Guest service | This repository, `Android/GuestService` | Commit in `ro.emulatte.revision` | Apache-2.0 for our code. See the native library below. | Added | Text, Notice |
 | Overlays, configuration and SELinux rules | This repository, `Android/Image`. The audio policy file is AOSP's. | Same | Apache-2.0 | Added. The audio policy file is marked as changed. | Text, Notice, Mark |
 | Display composer service | `device/generic/goldfish` | `6d6774dfaa9a` | Apache-2.0 | [goldfish-hwc3.patch](../Android/Image/goldfish-hwc3.patch). The external display patch is off by default. | Text, Notice, Mark |
 | Code linked into our composer build | Source trees and Rust crates, [below](#code-in-the-patched-composer) | Below | Permissive. See below. | Only goldfish is patched. | Text, Notice |
+
+The guest service's JNI library matched the default build. It loads `libc` and `libdl`. The linker map shows 96 bytes of startup code from `crtbegin_so` and no members from either compiler archive. Include the startup code when checking the NDK notices.
 
 ### Code in the patched composer
 
@@ -169,18 +183,20 @@ The version string identifies the source.
 - `ab16041044` is Android CI build [16041044](https://ci.android.com/builds/submitted/16041044/kernel_aarch64/latest). Its `manifest_16041044.xml` pins every project. The SHA-256 of that manifest is `0e91f61dac064656f940894b9b39c9f819ab3d35d12ad9612cceccc1de333661`.
 - `4k` is the page size.
 
-The `boot.img` kernel carries that string. So does the `vermagic` of all 169 modules. They sit in the `vendor_boot` ramdisk (20), `vendor_dlkm` (44) and `system_dlkm` (105). Their licence tags read `GPL` (109), `GPL v2` (37), `Dual BSD/GPL` (22) and `GPL and additional rights` (1). Each module's `scmversion` names its source commit.
+The `boot.img` kernel carries that string. So does each module's `vermagic`. The `vendor_boot` ramdisk holds 20 copies, `vendor_dlkm` holds 44 and `system_dlkm` holds 105. Eight modules appear in both the ramdisk and `system_dlkm`, leaving 161 distinct modules. All 169 copies matched the corresponding paths in the original target-files archive. Counting copies, their licence tags read `GPL` (109), `GPL v2` (37), `Dual BSD/GPL` (22) and `GPL and additional rights` (1). Each module's `scmversion` names its source commit.
 
 A distributor has to provide the complete source for this exact build.
 
 | Project | Commit | Covers |
 | --- | --- | --- |
-| `kernel/common` | `7db742ad9d16a7d148b90d8d776f0dcf046bd2c0` | The kernel and 164 modules |
+| `kernel/common` | `7db742ad9d16a7d148b90d8d776f0dcf046bd2c0` | The kernel and 156 modules in 164 locations |
 | `kernel/common-modules/virtual-device` | `138b39b97781f34fe3cbfccad59e32a7dd0d3a5f` | 4 modules |
 | `platform/external/virtio-media` | `c8d880c2ac0aa5bbf309cf64d61d3852f99e2b25` | `virtio-media.ko` |
 | `kernel/build` | `e87de61feda6df60866f0921fc19917c6ae3a498` | Build scripts |
 
-The source also needs the configuration that the build used. The target-files archive holds `META/kernel_configs.txt`. We have not checked that file against the build, or rebuilt the kernel from these commits.
+Use the kernel build's [manifest](https://ci.android.com/builds/submitted/16041044/kernel_aarch64/1/raw/manifest_16041044.xml) for all 58 projects. The Android platform manifest selects a different revision of `virtio-media`. Preserve the [kernel](https://ci.android.com/builds/submitted/16041044/kernel_aarch64/1/raw/BUILD_INFO) and [virtual-device](https://ci.android.com/builds/submitted/16041044/kernel_virt_aarch64/1/raw/BUILD_INFO) build commands, module lists and toolchain pins.
+
+The [generated kernel configuration](https://ci.android.com/builds/submitted/16041044/kernel_aarch64/1/raw/kernel_aarch64_dot_config) has SHA-256 `8ecb5ed3a03159b694332948739c6f8333a7abcd649da770394b9946979d1831`. It matched `META/kernel_configs.txt`, the configuration embedded in `BOOT/kernel` and the one in the finished `boot.img`. We have yet to verify the expanded virtual-device configuration or rebuild the kernel and modules from source.
 
 ### The virtualisation module
 
@@ -193,11 +209,11 @@ The source also needs the configuration that the build used. The target-files ar
 | `etc/fs/microdroid.img`, the Microdroid system image | From the platform build | 29,949,952 |
 | Two initrds and a vbmeta | From the platform build | |
 
-Our images carry the module as Google built it, so anyone who distributes one owes the source for its GPL contents. Its own notice file gives the kernel and U-Boot the Apache 2.0 entry, which is wrong for both.
+The release tool re-signs the module. Anyone distributing it must also provide source for its GPL contents. Preserve the manifest, build rules and configuration for each target below. Check kernel payloads separately from the verified boot metadata that signing changes.
 
-- The second kernel's source is `kernel/common` at `6302a0abb9ea64263f0297145ba7c13819e4313e`, from CI build 15373265. Its `manifest_15373265.xml` pins that commit. The SHA-256 of that manifest is `de02909db92e73f919d38f970d1eacacb1b01fa91aafac2f3906dd927a9afcc2`.
-- U-Boot comes from the prebuilt in `device/google/cuttlefish_prebuilts`, which AOSP declares as GPL-2.0-only. Its source is `external/u-boot` at the commit starting `9d63f7b17f69`.
-- The Microdroid image holds a third kernel, `system/etc/microdroid_crashdump_kernel`, of 4,509,704 bytes. Its source is `kernel/common` at `9d9c7472ef9e4400d2d360e19df0fade98591607`, from CI build 14882719. Its `manifest_14882719.xml` pins that commit. The SHA-256 of that manifest is `518b48dc0e706f0e4801957ef8356261144f599971be44fbe56d814041d2a0ed`.
+- [Microdroid build 15373265](https://ci.android.com/builds/submitted/15373265/kernel_microdroid_aarch64/latest/raw/BUILD_INFO) uses `microdroid_defconfig` and `kernel/common` at `6302a0abb9ea64263f0297145ba7c13819e4313e`. Its manifest SHA-256 is `de02909db92e73f919d38f970d1eacacb1b01fa91aafac2f3906dd927a9afcc2`.
+- The [Cuttlefish U-Boot import](https://android.googlesource.com/device/google/cuttlefish_prebuilts/+/d82bb77122954374065da85ab805a4ff98e22d2e) names [build 16106771](https://ci.android.com/builds/submitted/16106771/u-boot_crosvm_aarch64/latest/raw/BUILD_INFO). It uses `platform/external/u-boot` at `9d63f7b17f6915f6fccf9f7941df675449466b27` and `qemu_arm64_defconfig` with the crosvm fragments. Its manifest SHA-256 is `ffa17e7bcf5a5b36193f7bee932906933ed06448362f94eaaaabac2e11fa3792`.
+- The 4,509,704-byte `system/etc/microdroid_crashdump_kernel` inside the Microdroid image identifies [crashdump build 14882719](https://ci.android.com/builds/submitted/14882719/kernel_crashdump_aarch64/latest/raw/BUILD_INFO). It uses `crashdump_defconfig` and `kernel/common` at `9d9c7472ef9e4400d2d360e19df0fade98591607`. Its manifest SHA-256 is `518b48dc0e706f0e4801957ef8356261144f599971be44fbe56d814041d2a0ed`. The Microdroid and crashdump targets for that build share a manifest but produce different kernels.
 - The Microdroid image also holds programs from e2fsprogs, which the userspace table covers, and its own `com.android.runtime` APEX.
 
 The module cannot simply be removed. `android.app.SystemServiceRegistry` initialises it unconditionally, and Android would not boot. Android has its own reduced form of the module without the kernel, U-Boot and Microdroid. Whether our images can carry that form is an open question.
@@ -223,12 +239,16 @@ Commits are the first 12 characters of the revision in `manifest_17174557.xml`. 
 | `libexif.so` | `external/libexif` | `d2e45a3cf351` | **LGPL-2.1** | None | Source, Text, Notice, Relink |
 | `libnl.so` | `external/libnl` | `2fb958638b29` | **LGPL-2.1** | None | Source, Text, Notice, Relink |
 | `libfec.so`, `libfec_rs.so`, also in the ramdisk | `external/fec` | `90857deb7973`, 3.0.1 | **LGPL-2.1** | None | Source, Text, Notice, Relink |
-| WebView, `webview.apk` | [Chromium](https://github.com/chromium/chromium/tree/149.0.7827.5) through `external/chromium-webview` | `d623e7b66d22`, Chromium 149.0.7827.5 | BSD-style, with **LGPL-2.1** parts from FFmpeg and Blink. Full third-party list **not established**. | None | Source, Text, Notice, Relink |
+| WebView, `webview.apk` | [Chromium](https://github.com/chromium/chromium/tree/149.0.7827.5) through `external/chromium-webview` | `d623e7b66d22`, Chromium 149.0.7827.5 | BSD-style, with **LGPL-2.1** parts from FFmpeg and Blink. Full third-party list **not established**. | Re-signed | Source, Text, Notice, Relink |
 | Hyphenation data for Armenian, Hungarian, Latvian, Russian and Swedish | `external/hyphenation-patterns` | `487eaf7776fa` | **LGPL** for Armenian and Russian. **LGPL** or **GPL** for Latvian. MPL, **GPL** or **LGPL** for Hungarian. MPL or **LGPL-3.0** for Swedish. | None | Source, Text, Notice |
-| Code inside APEX modules | Several | `manifest_17174557.xml` | 24 modules carry **LGPL** texts. Which files they cover is **not established**. | None | **Not established** |
+| Code inside APEX modules | Several | `manifest_17174557.xml` | **LGPL** texts appear in the notices. Which files they cover is **not established**. | Re-signed | **Not established** |
 | eBPF programs in the tethering and uprobestats modules | Several | `manifest_17174557.xml` | **Not established** | None | **Not established** |
 
-The FFmpeg revision that this Chromium tag pins, `4d96f67ec9ee`, sets its Android arm64 licence to "LGPL version 2.1 or later". The AOSP project for the prebuilt APK declares only a Unicode licence and ships no licence text.
+The FFmpeg revision that this Chromium tag pins, `4d96f67ec9ee`, sets its Android arm64 licence to "LGPL version 2.1 or later". The AOSP project for the prebuilt APK declares only a Unicode licence. WebView has no exact path in the partition index. Inside the APK, resource 41561 in the resource pack contains 843 credits. The pack matched the original after signing. We have yet to check those credits against the dependencies of that build.
+
+The notice scan found the uppercase GNU Lesser or Library General Public License phrase in 21 of the 91 APEX notices. The earlier inventory counted 24 modules with LGPL texts. A literal search can miss formatted text and match a passing reference. Neither count identifies the covered files.
+
+The eight VNDK copies of `libexif` and `libnl` matched Git objects in the pinned prebuilt repositories. Trace their sources separately from the platform revisions above. Three Android Packet Filter tools also load `libnl`.
 
 Some LGPL code is linked into a program instead of shipping as a shared library, as `libsepol` is in `secilc`. Providing the whole program's source meets Relink.
 
@@ -246,7 +266,7 @@ Keep our own copy of the manifests and sources. A link to Google's servers can s
 
 ### Other terms found in the image
 
-- The notices give the Android Software Development Kit licence agreement for code from `prebuilts/sdk` in 36 files, `Settings.apk` and `SystemUI.apk` among them. Its section 3.3 limits copying and redistribution except where third party licences require otherwise. Whether it restricts us is **not established**.
+- The indexes refer to the 2009 Android Software Development Kit licence agreement at 36 paths for code from `prebuilts/sdk`. The test image had 29 regular files, six links and one absent path. Section 3.3 limits copying and redistribution except where third-party licences require otherwise. Whether it restricts us is **not established**.
 - Some files carry MPL, EPL or CDDL texts, which have their own source terms. Fonts use the SIL Open Font License. These are not traced file by file here.
 - Whether Google's terms allow redistributing a CI build is **not established**. We did not find or read such terms.
 

@@ -335,12 +335,12 @@ to redistribute the image.
 
 ## Licences
 
-Google built every binary in the image except our own APKs and the composer service. Redistribution still carries duties. Get legal advice before the first release.
+See the [image inventory](../../../Docs/Licences.md#android-image) for the pinned sources, the guest service's native code and the notice gaps in the test image. Get legal advice before the first release.
 
-- **Kernel, GPL-2.0.** `boot.img` and all 169 modules come from [kernel build 16041044](https://ci.android.com/builds/submitted/16041044/kernel_aarch64/latest), `kernel/common` at `7db742ad9d16a7d148b90d8d776f0dcf046bd2c0`. That build's `manifest_16041044.xml` pins the module sources and toolchain. The NOTICE files in the image do not mention the kernel or its modules, so the release must.
+- **Kernel, GPL-2.0.** The kernel in `boot.img` and 161 distinct modules in 169 locations come from [kernel build 16041044](https://ci.android.com/builds/submitted/16041044/kernel_aarch64/latest). Its `manifest_16041044.xml` pins [all three source trees and the build tools](../../../Docs/Licences.md#kernel-and-modules). The NOTICE files in the image omit the kernel and its modules, so the release must include them.
 - **Two more kernels and U-Boot, GPL-2.0.** They sit inside `com.android.virt.apex`, version 372899999, for nested VMs that the engine turns off. They ship all the same, so they carry the same duties. The notices of the partition and of the module both list these files as Android under Apache 2.0. Don't rely on them here.
   - `etc/fs/microdroid_kernel` is Linux 6.12.77 from [build 15373265](https://ci.android.com/builds/submitted/15373265/kernel_microdroid_aarch64/latest), `kernel/common` at `6302a0abb9ea64263f0297145ba7c13819e4313e`.
-  - `system/etc/microdroid_crashdump_kernel`, inside the file system in `etc/fs/microdroid.img`, is Linux 6.12.63 from [build 14882719](https://ci.android.com/builds/submitted/14882719/kernel_microdroid_aarch64/latest), `kernel/common` at `9d9c7472ef9e4400d2d360e19df0fade98591607`.
+  - `system/etc/microdroid_crashdump_kernel`, inside the file system in `etc/fs/microdroid.img`, is Linux 6.12.63 from [build 14882719](https://ci.android.com/builds/submitted/14882719/kernel_crashdump_aarch64/latest), `kernel/common` at `9d9c7472ef9e4400d2d360e19df0fade98591607`.
   - `etc/u-boot.bin` is U-Boot 2025.01 from [build 16106771](https://ci.android.com/builds/submitted/16106771/u-boot_crosvm_aarch64/latest), `platform/external/u-boot` at `9d63f7b17f6915f6fccf9f7941df675449466b27`.
 - **GPL and LGPL userspace.** Examples are iptables, iproute2, dnsmasq, e2fsprogs, f2fs-tools, exfatprogs, bpftool, sgdisk, libexif, libnl and v4l-utils. The [CI manifest](https://ci.android.com/builds/submitted/17174557/aosp_cf_arm64_only_phone-userdebug/latest) pins each project.
 - **Source offer.** Links to Google's servers can disappear. Keep our own copy of the manifest of each build named here and of the complete source for the copyleft projects, build scripts included, and offer that.
