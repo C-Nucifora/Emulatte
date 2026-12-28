@@ -264,11 +264,15 @@ class WindowSimulator(Simulator):
             self.log(unsubscribed=sorted(displays))
         super().unsubscribe(stream)
 
-    def command(self, line):
+    def received(self, line, window):
         if line.startswith("touch "):
             self.log(command=line, received_ns=time.monotonic_ns())
+        elif line.startswith("key "):
+            self.log(command=line, window=window)
         else:
             self.log(command=line)
+
+    def command(self, line):
         if line == "features":
             # The driver makes this file partway through. Windows opened after that ask
             # for surface frames, which takes both words. This engine agrees and never

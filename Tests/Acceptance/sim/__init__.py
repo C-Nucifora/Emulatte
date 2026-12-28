@@ -125,6 +125,7 @@ class Control(socketserver.StreamRequestHandler):
                             if not subscribed:
                                 return
                         else:
+                            sim.received(command, window)
                             body = sim.command(command)
                             self.wfile.write(b"ok\n" if body is None else f"ok {body}\n".encode())
                     except Unavailable:
@@ -361,6 +362,9 @@ class Simulator(Android):
 
     def named(self, kind):
         """Somebody connected to a socket by name."""
+
+    def received(self, command, window):
+        """A control command arrived. Only a passed window connection has a display port."""
 
     def hears(self, stream, word):
         """A window only gets events about its display, and the pause."""

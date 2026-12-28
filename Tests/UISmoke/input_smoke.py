@@ -100,11 +100,26 @@ def check_pace(trace, first, second):
     print("Pace tap gap at the simulated engine", gap)
 
 
-def focus_released(sent, lift, tap, skill):
+def input_events(trace):
+    return [event for event in trace
+            if event.get("command", "").startswith(("key ", "touch ")) or "text" in event]
+
+
+def window_command(event, port):
+    # Raw key commands have no display number. Check which connection sent them.
+    command = event.get("command")
+    if command and command.startswith("key ") and event.get("window") != port:
+        raise RuntimeError(f"Expected {command} from window {port}, got {event.get('window')}")
+    return command
+
+
+def focus_released(sent, port, tap, skill):
     """Key releases can interleave with a joint lift or two individual lifts."""
+    lift = f"touch {port}"
     keys = []
     touches = []
-    for command in sent:
+    for event in sent:
+        command = window_command(event, port)
         if command in ("key 31 0", "key 32 0") and command not in keys:
             keys.append(command)
         elif command == lift and lift not in touches:
@@ -112,7 +127,7 @@ def focus_released(sent, lift, tap, skill):
         elif not touches and command in (tap, skill):
             touches.append(command)
         else:
-            raise RuntimeError(f"Wrong releases on focus loss {sent}")
+            raise RuntimeError(f"Unexpected {command or 'text'} on focus loss")
     return len(keys) == 2 and lift in touches
 
 
@@ -212,13 +227,8 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     # Keep one cursor across the whole test. Extra contacts on either port,
     # duplicate releases and raw keys leaking from text or controls all count.
     def inputs():
-        result = []
-        for event in events():
-            if event.get("command", "").startswith(("key ", "touch ")):
-                result.append(event["command"])
-            if "text" in event:
-                result.append((event["port"], event["text"]))
-        return result
+        return [window_command(event, port) if "command" in event else (event["port"], event["text"])
+                for event in input_events(events())]
 
     def take(description, count):
         nonlocal cursor
@@ -420,11 +430,10 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
         focus("Lime")
 
         def released():
-            sent = inputs()[cursor:]
-            return sent if focus_released(sent, lift, tap_down, skill_down) else None
+            sent = input_events(events())[cursor:]
+            return len(sent) if focus_released(sent, port, tap_down, skill_down) else None
 
-        received = wait("Plum released both touches and both keys before physical key up", released)
-        cursor += len(received)
+        cursor += wait("Plum released both touches and both keys before physical key up", released)
 
     focus("Plum")
     wait("Prompt cleared on focus loss", lambda: prompt not in texts("Plum"))
