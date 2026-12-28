@@ -29,15 +29,16 @@ PROGRAMS = ("bin", "lib", "lib64", "app", "priv-app")
 APEX_NOTICE = "assets/NOTICE.html.gz"
 LGPL = re.compile(rb"\bGNU\s+(?:LESSER|LIBRARY)\s+GENERAL\s+PUBLIC\s+LICENSE\b")
 APACHE_SHA256 = "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+LGPL21_SHA256 = "dc626520dcd53a22f727af3ee42c770e56c97a64fe3adb063799d8ab032fe551"
 SUPPLEMENTS = {
     "Android/GuestService/LICENSE": APACHE_SHA256,
     "ThirdParty/Android/Protobuf/LICENSE": "6e5e117324afd944dcf67f36cf329843bc1a92229a8cd9bb573d7a83130fea7d",
     "ThirdParty/Android/Protobuf/LICENSE-APACHE": APACHE_SHA256,
     "ThirdParty/Android/Protobuf/NOTICE": "507c830f3e63286338675eff5d4c3e28e66cc6052e9d3a2a06ed1daa70ab9395",
     "ThirdParty/Android/libfuse/LICENSE": "b8832d9caaa075bbbd2aef24efa09f8b7ab66a832812d88c602da0c7b4397fad",
-    "ThirdParty/Android/libfuse/LGPL2.txt": "dc626520dcd53a22f727af3ee42c770e56c97a64fe3adb063799d8ab032fe551",
+    "ThirdParty/Android/libfuse/LGPL2.txt": LGPL21_SHA256,
     "ThirdParty/Android/libfuse/NOTICE": "73b9a97e60aa9fe1daaae22ee303ea6669a6dff47389a5fbcce6596d235e70db",
-    "ThirdParty/Android/Boot.md": "78d7a1d949d01f7136dd9e3040b8c49c95d5869c0e095638e5eed07a134212c9",
+    "ThirdParty/Android/Boot.md": "52d0ea241357f4f048baa902cf87106db6572f554b6a1fb262556704424a59ba",
     "ThirdParty/Android/Kernel/COPYING": "fb5a425bd3b3cd6071a3a9aff9909a859e7c1158d54d32e07658398cd67eb6a0",
     "ThirdParty/Android/Kernel/LICENSES/exceptions/Linux-syscall-note":
         "8e378ab93586eb55135d3bc119cce787f7324f48394777d00c34fa3d0be3303f",
@@ -50,6 +51,12 @@ SUPPLEMENTS = {
     "ThirdParty/Android/U-Boot/Licenses/Exceptions": "ef1e9499f4a4f2a7a3bf35f18f5f9b0174eba9d6ec5489c4b73dc3889b304477",
     "ThirdParty/Android/U-Boot/Licenses/README": "79feed9f3865276aa9acb7fdc5ea2aba63d2f2502eda0327c10af03c8f639db2",
     "ThirdParty/Android/U-Boot/Licenses/gpl-2.0.txt": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643",
+    "ThirdParty/Android/U-Boot/Licenses/bsd-2-clause.txt": "3139f288c2e4cbe4a8c0e8c13c82661f3c798d446e1fbbc27a48a69aa7b4ec0d",
+    "ThirdParty/Android/U-Boot/Licenses/bsd-3-clause.txt": "e27a3e87706b3aa5ff2e50eaafe2e6ed5397fbf2d7679eaf444a6d000518a3a6",
+    "ThirdParty/Android/U-Boot/Licenses/lgpl-2.1.txt": LGPL21_SHA256,
+    "ThirdParty/Android/U-Boot/Licenses/mit.txt": "bd53240dd357ae51323b0522fa033d79e1d947178bc4811f8a02101d30855946",
+    "ThirdParty/Android/U-Boot/libxbc/COPYING": APACHE_SHA256,
+    "ThirdParty/Android/U-Boot/NOTICE": "8d5baee05de427d70ebd4939f1f91a7dfcbe8d4ae46e332aea59b86e28cab105",
 }
 
 

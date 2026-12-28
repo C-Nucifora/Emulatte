@@ -47,5 +47,44 @@ The [project licence](U-Boot/LICENSE) names Wolfgang Denk and the other
 contributors. The [licence guide](U-Boot/Licenses/README) explains which
 terms to check in individual files. Keep the [GPLv2 text](U-Boot/Licenses/gpl-2.0.txt)
 and [standalone application exception](U-Boot/Licenses/Exceptions) with
-those notices. Check the linked objects against the final build before
-deciding which additional notices to include.
+those notices.
+
+### Boot configuration needs a licence review
+
+The [Cuttlefish prebuilt](https://android.googlesource.com/device/google/cuttlefish_prebuilts/+/20b21be88b5631b7fc8d76c64bfa4c1a068ef0e9/bootloader/Android.bp#20)
+specifies GPL-2.0-only. Its [symbol map](https://android.googlesource.com/device/google/cuttlefish_prebuilts/+/20b21be88b5631b7fc8d76c64bfa4c1a068ef0e9/bootloader/crosvm_aarch64/System.map#1987)
+matches [build 16106771](https://ci.android.com/builds/submitted/16106771/u-boot_crosvm_aarch64/1/raw/System.map)
+and lists `addBootConfigParameters` and `addBootConfigTrailer`.
+The [Cuttlefish configuration](https://android.googlesource.com/platform/external/u-boot/+/9d63f7b17f6915f6fccf9f7941df675449466b27/cuttlefish.fragment#54)
+enables `CONFIG_XBC`. [U-Boot links to the source](https://android.googlesource.com/platform/external/u-boot/+/9d63f7b17f6915f6fccf9f7941df675449466b27/lib/libxbc/libxbc.c)
+in [Android's bootloader library](https://android.googlesource.com/platform/bootable/libbootloader/+/e51122a59fb87ff25079cfd0980b49a6b4f78649/libxbc/libxbc.c),
+which uses [Apache 2.0](U-Boot/libxbc/COPYING).
+
+Resolve the [Apache 2.0 and GPLv2 compatibility question](https://www.apache.org/licenses/GPL-compatibility.html)
+before distributing this binary. The standalone exception concerns
+applications that call U-Boot through its jump table. The build compiles
+`libxbc` into U-Boot. Including both licences does not resolve that issue.
+
+### Other components
+
+The [notices](U-Boot/NOTICE) group matching attributions by source file
+and preserve the separate terms for the sparse image writer, EFI code,
+regular expressions, DNS and compression. They cover selected components
+identified from the map, source headers and build rules.
+
+- Android boot, fastboot, EFI, virtio and Verified Boot use the
+  [BSD two-clause](U-Boot/Licenses/bsd-2-clause.txt),
+  [BSD three-clause](U-Boot/Licenses/bsd-3-clause.txt) and
+  [MIT](U-Boot/Licenses/mit.txt) texts. U-Boot's MIT file credits EPAM
+  Systems. The notices preserve the Android and Chromium credits.
+- The [hash table](https://android.googlesource.com/platform/external/u-boot/+/9d63f7b17f6915f6fccf9f7941df675449466b27/lib/hashtable.c#1)
+  specifies [LGPL 2.1](U-Boot/Licenses/lgpl-2.1.txt) or later. Review
+  the GPL conversion or relinking terms for the combination.
+- The [device tree library](https://android.googlesource.com/platform/external/dtc/+/6ab7e35a241f6b1513c4701c66fe479ab040eafb/libfdt/fdt.c#1)
+  offers GPLv2 or later or BSD two-clause terms. U-Boot imports it from
+  a separate project.
+
+Use the [bootloader build manifest](https://ci.android.com/builds/submitted/16106771/u-boot_crosvm_aarch64/1/raw/manifest_16106771.xml)
+for the external sources and the [ARM64 build rules](https://android.googlesource.com/platform/external/u-boot/+/9d63f7b17f6915f6fccf9f7941df675449466b27/BUILD.bazel#15)
+for the configuration fragments. Check the final link inputs and embedded
+programs before deciding which other notices apply.

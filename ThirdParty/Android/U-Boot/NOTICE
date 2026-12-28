@@ -1,0 +1,535 @@
+Selected notices for the ARM64 Cuttlefish bootloader
+Android CI build 16106771, u-boot_crosvm_aarch64
+
+Keep these notices with the licence texts in this directory. The source
+files listed below include headers used by the build. Check the complete
+source and build configuration for each binary you distribute.
+
+platform/bootable/libbootloader at e51122a59fb87ff25079cfd0980b49a6b4f78649
+
+libxbc/libxbc.c
+libxbc/libxbc.h
+
+/*
+ * Copyright (C) 2021 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+Licence text in libxbc/COPYING
+
+platform/external/u-boot at 9d63f7b17f6915f6fccf9f7941df675449466b27
+
+Licence text in Licenses/mit.txt
+
+lib/libavb/avb_chain_partition_descriptor.c
+lib/libavb/avb_chain_partition_descriptor.h
+lib/libavb/avb_cmdline.c
+lib/libavb/avb_cmdline.h
+lib/libavb/avb_crypto.c
+lib/libavb/avb_crypto.h
+lib/libavb/avb_descriptor.c
+lib/libavb/avb_descriptor.h
+lib/libavb/avb_footer.c
+lib/libavb/avb_footer.h
+lib/libavb/avb_hash_descriptor.c
+lib/libavb/avb_hash_descriptor.h
+lib/libavb/avb_hashtree_descriptor.c
+lib/libavb/avb_hashtree_descriptor.h
+lib/libavb/avb_kernel_cmdline_descriptor.c
+lib/libavb/avb_kernel_cmdline_descriptor.h
+lib/libavb/avb_ops.h
+lib/libavb/avb_property_descriptor.c
+lib/libavb/avb_property_descriptor.h
+lib/libavb/avb_sha.h
+lib/libavb/avb_slot_verify.c
+lib/libavb/avb_slot_verify.h
+lib/libavb/avb_sysdeps.h
+lib/libavb/avb_sysdeps_posix.c
+lib/libavb/avb_util.c
+lib/libavb/avb_util.h
+lib/libavb/avb_vbmeta_image.c
+lib/libavb/avb_vbmeta_image.h
+lib/libavb/libavb.h
+
+SPDX-License-Identifier: MIT
+Copyright (C) 2016 The Android Open Source Project
+
+lib/libavb/avb_version.c
+lib/libavb/avb_version.h
+
+SPDX-License-Identifier: MIT
+Copyright (C) 2017 The Android Open Source Project
+
+Licence text in Licenses/mit.txt or Licenses/bsd-3-clause.txt
+
+lib/libavb/avb_rsa.c
+lib/libavb/avb_rsa.h
+
+SPDX-License-Identifier: MIT OR BSD-3-Clause
+Copyright (C) 2016 The Android Open Source Project
+
+lib/libavb/avb_rsa.h
+
+/* Copyright (c) 2011 The Chromium OS Authors. All rights reserved.
+ * Use of this source code is governed by a BSD-style license that can be
+ * found in the LICENSE file.
+ */
+
+Licence text in Licenses/bsd-2-clause.txt
+
+boot/android_bootloader.c
+drivers/fastboot/fb_command.c
+drivers/fastboot/fb_getvar.c
+include/android_bootloader.h
+include/net/fastboot_udp.h
+net/fastboot_udp.c
+
+SPDX-License-Identifier: BSD-2-Clause
+Copyright (C) 2016 The Android Open Source Project
+
+boot/android_ab.c
+include/android_ab.h
+
+SPDX-License-Identifier: BSD-2-Clause
+Copyright (C) 2017 The Android Open Source Project
+
+boot/android_bootloader_keymint.c
+include/android_bootloader_keymint.h
+
+SPDX-License-Identifier: BSD-2-Clause
+Copyright (C) 2021 The Android Open Source Project
+
+boot/android_bootloader_oemlock.c
+boot/android_bootloader_transport.c
+drivers/fastboot/fb_block.c
+include/android_bootloader_oemlock.h
+include/android_bootloader_transport.h
+include/fb_block.h
+include/net/fastboot_tcp.h
+net/fastboot_tcp.c
+
+SPDX-License-Identifier: BSD-2-Clause
+Copyright (C) 2023 The Android Open Source Project
+
+include/gbl_efi_boot_control_protocol.h
+include/gbl_efi_os_configuration.h
+lib/efi_driver/gbl_efi_boot_control_protocol.c
+lib/efi_driver/gbl_efi_os_configuration_protocol.c
+lib/efi_selftest/efi_selftest_gbl_boot_control_protocol.c
+
+SPDX-License-Identifier: BSD-2-Clause
+Copyright (C) 2024 The Android Open Source Project
+
+include/gbl_efi_fastboot_protocol.h
+include/gbl_efi_fastboot_transport.h
+include/gbl_efi_fastboot_transport_interactive_serial.h
+lib/efi_driver/gbl_efi_fastboot_protocol.c
+lib/efi_driver/gbl_efi_fastboot_transport_protocol.c
+lib/efi_driver/gbl_efi_fastboot_transport_protocol_interactive_serial.c
+lib/efi_selftest/efi_selftest_gbl_fastboot_protocol.c
+lib/efi_selftest/efi_selftest_gbl_fastboot_transport_protocol.c
+
+SPDX-License-Identifier: BSD-2-Clause
+Copyright (C) 2025 The Android Open Source Project
+
+include/efi_dt_fixup_cf.h
+include/gbl_efi_avb_protocol.h
+include/gbl_efi_avf_protocol.h
+lib/efi_driver/efi_dt_fixup_cf.c
+lib/efi_driver/gbl_efi_avb_protocol.c
+lib/efi_driver/gbl_efi_avf_protocol_mock.c
+
+SPDX-License-Identifier: BSD-2-Clause
+Copyright (C) 2026 The Android Open Source Project
+
+Licence text in Licenses/bsd-3-clause.txt
+
+include/android_image.h
+
+SPDX-License-Identifier: BSD-3-Clause
+Copyright (C) 2007 The Android Open Source Project
+
+include/android_bootloader_message.h
+
+SPDX-License-Identifier: BSD-3-Clause
+Copyright (C) 2008 The Android Open Source Project
+
+include/sparse_format.h
+
+SPDX-License-Identifier: BSD-3-Clause
+Copyright (C) 2010 The Android Open Source Project
+
+lib/libavb/avb_sha256.c
+lib/libavb/avb_sha512.c
+
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * Copyright (C) 2005, 2007 Olivier Gay <olivier.gay@a3.epfl.ch>
+ * All rights reserved.
+ *
+ * FIPS 180-2 SHA-224/256/384/512 implementation
+ * Last update: 02/02/2007
+ * Issue date:  04/30/2005
+ */
+
+include/virtio_ring.h
+
+/* SPDX-License-Identifier: BSD-3-Clause */
+/*
+ * Copyright (C) 2018, Tuomas Tynkkynen <tuomas.tynkkynen@iki.fi>
+ * Copyright (C) 2018, Bin Meng <bmeng.cn@gmail.com>
+ *
+ * From Linux kernel include/uapi/linux/virtio_ring.h
+ */
+
+include/virtio_types.h
+
+/* SPDX-License-Identifier: BSD-3-Clause */
+/*
+ * Copyright (C) 2018, Tuomas Tynkkynen <tuomas.tynkkynen@iki.fi>
+ * Copyright (C) 2018, Bin Meng <bmeng.cn@gmail.com>
+ *
+ * From Linux kernel include/uapi/linux/virtio_types.h
+ */
+
+lib/image-sparse.c
+
+/*
+ * Copyright (c) 2009, Google Inc.
+ * All rights reserved.
+ *
+ * Copyright (c) 2009-2014, The Linux Foundation. All rights reserved.
+ * Portions Copyright 2014 Broadcom Corporation.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions are met:
+ *     * Redistributions of source code must retain the above copyright
+ *       notice, this list of conditions and the following disclaimer.
+ *     * Redistributions in binary form must reproduce the above copyright
+ *       notice, this list of conditions and the following disclaimer in the
+ *       documentation and/or other materials provided with the distribution.
+ *     * Neither the name of The Linux Foundation nor
+ *       the names of its contributors may be used to endorse or promote
+ *       products derived from this software without specific prior written
+ *       permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+ * NON-INFRINGEMENT ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
+ * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+ * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+ * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS;
+ * OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
+ * WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
+ * OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF
+ * ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ *
+ * NOTE:
+ *   Although it is very similar, this license text is not identical
+ *   to the "BSD-3-Clause", therefore, DO NOT MODIFY THIS LICENSE TEXT!
+ */
+
+arch/arm/lib/reloc_aarch64_efi.c
+
+/* reloc_aarch64.c - position independent x86 ELF shared object relocator
+   Copyright (C) 2014 Linaro Ltd. <ard.biesheuvel@linaro.org>
+   Copyright (C) 1999 Hewlett-Packard Co.
+	Contributed by David Mosberger <davidm@hpl.hp.com>.
+
+    All rights reserved.
+
+    Redistribution and use in source and binary forms, with or without
+    modification, are permitted provided that the following conditions
+    are met:
+
+    * Redistributions of source code must retain the above copyright
+      notice, this list of conditions and the following disclaimer.
+    * Redistributions in binary form must reproduce the above
+      copyright notice, this list of conditions and the following
+      disclaimer in the documentation and/or other materials
+      provided with the distribution.
+    * Neither the name of Hewlett-Packard Co. nor the names of its
+      contributors may be used to endorse or promote products derived
+      from this software without specific prior written permission.
+
+    THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND
+    CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES,
+    INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+    MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+    DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS
+    BE LIABLE FOR ANYDIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY,
+    OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+    PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+    PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+    THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR
+    TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF
+    THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+    SUCH DAMAGE.
+*/
+
+arch/arm/lib/crt0_aarch64_efi.S
+
+/* SPDX-License-Identifier: GPL-2.0+ OR BSD-2-Clause */
+/*
+ * crt0-efi-aarch64.S - PE/COFF header for aarch64 EFI applications
+ *
+ * Copright (C) 2014 Linaro Ltd. <ard.biesheuvel@linaro.org>
+ *
+ *
+ * This file is taken and modified from the gnu-efi project.
+ */
+
+lib/efi_selftest/efi_selftest_hii_data.c
+
+// SPDX-License-Identifier:     GPL-2.0+
+/*
+ * This file's test data is derived from UEFI SCT.
+ * The original copyright is attached below.
+ */
+
+/*
+ * Copyright 2006 - 2016 Unified EFI, Inc.<BR>
+ * Copyright (c) 2010 - 2016, Intel Corporation. All rights reserved.<BR>
+ *
+ * This program and the accompanying materials
+ * are licensed and made available under the terms and conditions of the BSD
+ * License which accompanies this distribution.  The full text of the license
+ * may be found at
+ * http://opensource.org/licenses/bsd-license.php
+ *
+ * THE PROGRAM IS DISTRIBUTED UNDER THE BSD LICENSE ON AN "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR REPRESENTATIONS OF ANY KIND, EITHER EXPRESS OR IMPLIED.
+ */
+
+Licence text in Licenses/lgpl-2.1.txt
+
+lib/hashtable.c
+
+// SPDX-License-Identifier: LGPL-2.1+
+/*
+ * This implementation is based on code from uClibc-0.9.30.3 but was
+ * modified and extended for use within U-Boot.
+ *
+ * Copyright (C) 2010-2013 Wolfgang Denk <wd@denx.de>
+ *
+ * Original license header:
+ *
+ * Copyright (C) 1993, 1995, 1996, 1997, 2002 Free Software Foundation, Inc.
+ * This file is part of the GNU C Library.
+ * Contributed by Ulrich Drepper <drepper@gnu.ai.mit.edu>, 1993.
+ */
+
+include/slre.h
+lib/slre.c
+
+/*
+ * Copyright (c) 2004-2005 Sergey Lyubka <valenok@gmail.com>
+ * All rights reserved
+ *
+ * "THE BEER-WARE LICENSE" (Revision 42):
+ * Sergey Lyubka wrote this file.  As long as you retain this notice you
+ * can do whatever you want with this stuff. If we meet some day, and you think
+ * this stuff is worth it, you can buy me a beer in return.
+ */
+
+net/dns.c
+
+/*
+ * DNS support driver
+ *
+ * Copyright (c) 2008 Pieter Voorthuijsen <pieter.voorthuijsen@prodrive.nl>
+ * Copyright (c) 2009 Robin Getz <rgetz@blackfin.uclinux.org>
+ *
+ * This is a simple DNS implementation for U-Boot. It will use the first IP
+ * in the DNS response as net_server_ip. This can then be used for any other
+ * network related activities.
+ *
+ * The packet handling is partly based on TADNS, original copyrights
+ * follow below.
+ *
+ */
+
+/*
+ * Copyright (c) 2004-2005 Sergey Lyubka <valenok@gmail.com>
+ *
+ * "THE BEER-WARE LICENSE" (Revision 42):
+ * Sergey Lyubka wrote this file.  As long as you retain this notice you
+ * can do whatever you want with this stuff. If we meet some day, and you think
+ * this stuff is worth it, you can buy me a beer in return.
+ */
+
+lib/lz4.c
+
+// SPDX-License-Identifier: GPL 2.0+ OR BSD-2-Clause
+/*
+ * LZ4 - Fast LZ compression algorithm
+ * Copyright (C) 2011 - 2016, Yann Collet.
+ * BSD 2 - Clause License (http://www.opensource.org/licenses/bsd - license.php)
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions are
+ * met:
+ *	* Redistributions of source code must retain the above copyright
+ *	  notice, this list of conditions and the following disclaimer.
+ *	* Redistributions in binary form must reproduce the above
+ * copyright notice, this list of conditions and the following disclaimer
+ * in the documentation and/or other materials provided with the
+ * distribution.
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+ * "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+ * LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+ * A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+ * OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+ * SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+ * LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+ * DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+ * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * You can contact the author at :
+ *	- LZ4 homepage : http://www.lz4.org
+ *	- LZ4 source repository : https://github.com/lz4/lz4
+ */
+
+include/u-boot/zlib.h
+
+/* zlib.h -- interface of the 'zlib' general purpose compression library
+  version 1.2.3, July 18th, 2005
+
+  Copyright (C) 1995-2005 Jean-loup Gailly and Mark Adler
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+
+  Jean-loup Gailly        Mark Adler
+  jloup@gzip.org          madler@alumni.caltech.edu
+
+  The data format used by the zlib library is described by RFCs (Request for
+  Comments) 1950 to 1952 in the files http://www.ietf.org/rfc/rfc1950.txt
+  (zlib format), rfc1951.txt (deflate format) and rfc1952.txt (gzip format).
+*/
+
+lib/zlib/zlib.c
+
+/*
+ * This file is derived from various .h and .c files from the zlib-1.2.3
+ * distribution by Jean-loup Gailly and Mark Adler, with some additions
+ * by Paul Mackerras to aid in implementing Deflate compression and
+ * decompression for PPP packets.  See zlib.h for conditions of
+ * distribution and use.
+ *
+ * Changes that have been made include:
+ * - changed functions not used outside this file to "local"
+ * - added minCompression parameter to deflateInit2
+ * - added Z_PACKET_FLUSH (see zlib.h for details)
+ * - added inflateIncomp
+ */
+
+lib/zlib/zutil.h
+
+/* zutil.h -- internal interface and configuration of the compression library
+ * Copyright (C) 1995-2005 Jean-loup Gailly.
+ * For conditions of distribution and use, see copyright notice in zlib.h
+ */
+
+lib/zlib/inflate.c
+
+/* inflate.c -- zlib decompression
+ * Copyright (C) 1995-2005 Mark Adler
+ * For conditions of distribution and use, see copyright notice in zlib.h
+ */
+
+lib/zlib/inffast.c
+
+/* inffast.c -- fast decoding
+ * Copyright (C) 1995-2008, 2010, 2013 Mark Adler
+ * For conditions of distribution and use, see copyright notice in zlib.h
+ */
+
+lib/zlib/inftrees.c
+
+/* inftrees.c -- generate Huffman trees for efficient decoding
+ * Copyright (C) 1995-2005 Mark Adler
+ * For conditions of distribution and use, see copyright notice in zlib.h
+ */
+
+lib/zlib/zutil.c
+
+/* zutil.c -- target dependent utility functions for the compression library
+ * Copyright (C) 1995-2005 Jean-loup Gailly.
+ * For conditions of distribution and use, see copyright notice in zlib.h
+ */
+
+lib/zlib/inftrees.h
+
+/* inftrees.h -- header to use inftrees.c
+ * Copyright (C) 1995-2005 Mark Adler
+ * For conditions of distribution and use, see copyright notice in zlib.h
+ */
+
+lib/zlib/inflate.h
+
+/* inflate.h -- internal inflate state definition
+ * Copyright (C) 1995-2004 Mark Adler
+ * For conditions of distribution and use, see copyright notice in zlib.h
+ */
+
+lib/zlib/inffast.h
+
+/* inffast.h -- header to use inffast.c
+ * Copyright (C) 1995-2003 Mark Adler
+ * For conditions of distribution and use, see copyright notice in zlib.h
+ */
+
+lib/zlib/adler32.c
+
+/* adler32.c -- compute the Adler-32 checksum of a data stream
+ * Copyright (C) 1995-2004 Mark Adler
+ * For conditions of distribution and use, see copyright notice in zlib.h
+ */
+
+platform/external/dtc at 6ab7e35a241f6b1513c4701c66fe479ab040eafb
+
+Licence texts in Licenses/gpl-2.0.txt and Licenses/bsd-2-clause.txt
+
+libfdt/fdt.c
+libfdt/fdt.h
+libfdt/fdt_ro.c
+libfdt/fdt_rw.c
+libfdt/fdt_strerror.c
+libfdt/libfdt.h
+libfdt/libfdt_env.h
+libfdt/libfdt_internal.h
+
+SPDX-License-Identifier: (GPL-2.0-or-later OR BSD-2-Clause)
+Copyright (C) 2006 David Gibson, IBM Corporation.
+
+libfdt/fdt_addresses.c
+
+SPDX-License-Identifier: (GPL-2.0-or-later OR BSD-2-Clause)
+Copyright (C) 2014 David Gibson <david@gibson.dropbear.id.au>
+Copyright (C) 2018 embedded brains GmbH

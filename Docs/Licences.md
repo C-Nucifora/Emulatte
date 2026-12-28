@@ -229,6 +229,12 @@ On 28 December 2026 the [offline comparison](../Android/Image/release/README.md#
 | [Crash dump Image](https://ci.android.com/builds/submitted/14882719/kernel_crashdump_aarch64/1/raw/multiple.intoto.jsonl) | `045ecd68cd1e3272464621d3d95d72ffb76323a0ebf2a51fdf39909ea43dc5ec` |
 | [u-boot.bin](https://ci.android.com/builds/submitted/16106771/u-boot_crosvm_aarch64/1/raw/multiple.intoto.jsonl) | `0c667c876f822bc6effbec47d6b10489b8654f45364402450077134614095080` |
 
+The [U-Boot build](../ThirdParty/Android/Boot.md#boot-configuration-needs-a-licence-review)
+needs a licensing decision before distribution. Android marks the prebuilt
+GPL-2.0-only. Its symbol map and build rules show that it includes the
+Apache-2.0 boot configuration library. Supplying the notices alone does
+not settle whether we can distribute the combination.
+
 Android initialises the framework even when the phone cannot start a VM.
 The [source comparison](../Android/Image/reduced-virt.md) keeps the framework
 and asks AOSP to leave out Microdroid, both of its kernels and U-Boot.
@@ -327,7 +333,7 @@ Review the licence choice for each combined binary. Under the LGPLv3 static link
 ### What a binary distribution of the image has to provide
 
 1. The source of all three kernels and the modules, with build scripts and configuration.
-2. The U-Boot source for the commit above.
+2. The U-Boot source, including the matching `libxbc` and `libfdt` projects, configuration fragments and build scripts.
 3. The source of each GPL and LGPL project in the userspace table at the pinned commit, with its build files. For WebView that means the Chromium source for the tag and its dependencies.
 4. Equivalent access to the corresponding source alongside the image download. Check each licence before relying on a written offer instead.
 5. The licence texts and notices, including the ones the image leaves out.
@@ -366,7 +372,7 @@ Four apps in the signed image define classes under `androidx.datastore.preferenc
 
 [DataStore relocates](https://android.googlesource.com/platform/frameworks/support/+/8329e1710673387e10337b78081156f49378de9b/datastore/datastore-preferences-external-protobuf/build.gradle#33) Protobuf Java Lite 4.33.5. All 539 class files in its library matched after relocation. The [full licence](../ThirdParty/Android/Protobuf/LICENSE) matches both the [AndroidX prebuilt](https://android.googlesource.com/platform/prebuilts/androidx/external/+/2af7753093ea53bd5add598cb275c32c1b489d3a/com/google/protobuf/LICENSE) and [Protobuf v33.5](https://github.com/protocolbuffers/protobuf/blob/b6f9284da830b69be787732ffdaa35049d20a088/LICENSE). Preserve it with the [notices](../ThirdParty/Android/Protobuf/NOTICE) and [Apache licence](../ThirdParty/Android/Protobuf/LICENSE-APACHE) for Guava code in [Utf8](https://github.com/protocolbuffers/protobuf/blob/b6f9284da830b69be787732ffdaa35049d20a088/java/core/src/main/java/com/google/protobuf/Utf8.java#L199) and [ByteString](https://github.com/protocolbuffers/protobuf/blob/b6f9284da830b69be787732ffdaa35049d20a088/java/core/src/main/java/com/google/protobuf/ByteString.java#L235). Include these files with the image documentation. The Mac packager does not add them.
 
-The [supplemental notice export](../Android/Image/release/README.md#collect-supplemental-notices) collects these files, the libfuse, kernel and bootloader notices, the guest service licence and the signed image's WebView credits for review. Its manifest records the image identity and digests for all 19 files. Only the WebView credits come from the supplied image. Check the other files against the final build and keep the original notices. Source and relinking requirements still apply.
+The [supplemental notice export](../Android/Image/release/README.md#collect-supplemental-notices) collects these files, the libfuse, kernel and bootloader notices, the guest service licence and the signed image's WebView credits for review. Its manifest records the image identity and digests for all 25 files. Only the WebView credits come from the supplied image. Check the other files against the final build and keep the original notices. Source and relinking requirements still apply.
 
 All 51 installed apps whose build paths reached `androidx.concurrent:concurrent-futures:1.4.0-alpha01` retained its exact JetBrains notice for `kotlinx.coroutines`. The one other app on those paths was absent. Preserve the embedded notices.
 
@@ -429,7 +435,7 @@ The developer script [fetch.py](../Tests/Compatibility/fetch.py) also downloads 
 - Whether the stock notice of the composer module covers every tree in the composer table.
 - The applicable libfuse texts, notices and replacement procedure in MediaProvider, and which other files in APEX modules hold LGPL code.
 - Which terms permit distribution of the nine UprobeStats objects, and how to meet the terms for the statically linked elfutils code in each binary.
-- Which additional file-level notices apply to the kernel, its modules and U-Boot.
+- Whether we can distribute U-Boot with `libxbc`, and which additional file-level notices apply to the kernel, its modules and U-Boot.
 - WebView's full third-party list.
 - Licences of the rest of the userspace in the Microdroid image.
 - Whether the Android SDK agreement or Google's CI build terms limit redistribution.

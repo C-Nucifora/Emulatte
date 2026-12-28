@@ -139,7 +139,10 @@ class NoticeTests(unittest.TestCase):
             "ThirdParty/Android/Kernel/LICENSES/exceptions/Linux-syscall-note",
             "ThirdParty/Android/Kernel/Microdroid/GPL-2.0", "ThirdParty/Android/Kernel/virtio-media/LICENSE",
             "ThirdParty/Android/U-Boot/LICENSE", "ThirdParty/Android/U-Boot/Licenses/README",
-            "ThirdParty/Android/U-Boot/Licenses/Exceptions", "ThirdParty/Android/U-Boot/Licenses/gpl-2.0.txt")}
+            "ThirdParty/Android/U-Boot/Licenses/Exceptions", "ThirdParty/Android/U-Boot/Licenses/gpl-2.0.txt",
+            "ThirdParty/Android/U-Boot/Licenses/bsd-2-clause.txt", "ThirdParty/Android/U-Boot/Licenses/bsd-3-clause.txt",
+            "ThirdParty/Android/U-Boot/Licenses/lgpl-2.1.txt", "ThirdParty/Android/U-Boot/Licenses/mit.txt",
+            "ThirdParty/Android/U-Boot/libxbc/COPYING", "ThirdParty/Android/U-Boot/NOTICE")}
         expected["webview-credits.bin"] = CREDITS
         self.assertEqual({p.relative_to(output).as_posix() for p in output.rglob("*") if p.is_file()},
                          expected.keys() | {"manifest.json"})
@@ -148,12 +151,22 @@ class NoticeTests(unittest.TestCase):
                                              for name, data in expected.items()})
         for name, data in expected.items():
             self.assertEqual((output / name).read_bytes(), data)
-        self.assertEqual((output / "ThirdParty/Android/libfuse/LGPL2.txt").read_bytes().count(b"\f"), 9)
         android = output / "ThirdParty/Android"
+        for name in ("libfuse/LGPL2.txt", "U-Boot/Licenses/lgpl-2.1.txt"):
+            self.assertEqual((android / name).read_bytes().count(b"\f"), 9)
         for name in ("Kernel/LICENSES/preferred/GPL-2.0", "Kernel/Microdroid/GPL-2.0"):
             self.assertEqual((android / name).read_bytes().count(b"\f"), 5)
         for name in ("Kernel/LICENSES/exceptions/Linux-syscall-note", "U-Boot/Licenses/Exceptions"):
             self.assertTrue((android / name).read_bytes().endswith(b"\n\n"))
+
+    def test_bootloader_notices_preserve_the_sparse_image_licence_verbatim(self):
+        data = (ROOT / "ThirdParty/Android/U-Boot/NOTICE").read_bytes()
+        # lib/image-sparse.c in U-Boot 9d63f7b17f69 explicitly forbids editing this notice.
+        header = b"\nlib/image-sparse.c\n\n"
+        start = data.index(header) + len(header)
+        notice = data[start:data.index(b"*/\n", start) + 3]
+        self.assertEqual(hashlib.sha256(notice).hexdigest(),
+                         "66513d79868f01529373e08e424efcdb5936426a03919ec42c607f167107264c")
 
     def test_supplemental_notices_require_a_new_directory_outside_the_image_and_checkout(self):
         images = self.fs / "images"
@@ -173,7 +186,8 @@ class NoticeTests(unittest.TestCase):
 
     def test_changed_licence_leaves_no_partial_review_or_staging_directory(self):
         for name in ("ThirdParty/Android/Protobuf/NOTICE", "ThirdParty/Android/libfuse/NOTICE",
-                     "ThirdParty/Android/Kernel/NOTICE", "ThirdParty/Android/U-Boot/Licenses/gpl-2.0.txt"):
+                     "ThirdParty/Android/Kernel/NOTICE", "ThirdParty/Android/U-Boot/Licenses/gpl-2.0.txt",
+                     "ThirdParty/Android/U-Boot/NOTICE", "ThirdParty/Android/U-Boot/libxbc/COPYING"):
             with self.subTest(name=name), patch.dict(notices.SUPPLEMENTS, {name: "0" * 64}):
                 with self.assertRaisesRegex(ValueError, name):
                     self.webview_report("--supplemental-notices", "review")
