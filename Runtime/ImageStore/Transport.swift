@@ -129,8 +129,10 @@ struct Downloader: Sendable {
     try await retry(passingTries: DownloadRetry.chunkTries) {
       let output = try openPartial(part)
       defer { try? output.close() }
-      var count = Int(try output.seekToEnd())
-      guard count <= chunk.compressedSize else { throw ImageStoreError.damagedChunk }
+      let saved = Int(try output.seekToEnd())
+      guard saved <= chunk.compressedSize else { throw ImageStoreError.damagedChunk }
+      progress(saved)
+      var count = saved
       if count < chunk.compressedSize {
         try await get("chunks/" + url.lastPathComponent, offset: count) { reply in
           switch reply.statusCode {
@@ -149,7 +151,6 @@ struct Downloader: Sendable {
           default:
             throw Self.refusal(reply.statusCode)
           }
-          progress(count)
           return chunk.compressedSize - count
         } body: { bytes in
           try Task.checkCancellation()
@@ -158,7 +159,7 @@ struct Downloader: Sendable {
           }
           try output.write(contentsOf: bytes)
           count += bytes.count
-          progress(count)
+          if count > saved { progress(count) }
         }
       }
       try Task.checkCancellation()

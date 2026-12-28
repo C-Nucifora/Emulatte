@@ -210,6 +210,34 @@ struct InstallTests {
     try fixture.check(reopened, sequence: 1)
   }
 
+  @Test(arguments: [5, 80, 128])
+  func resumeReportsBytesOnDiskWhenRangeIsIgnored(saved: Int) async throws {
+    let fixture = try Fixture()
+    defer { withExtendedLifetime(fixture) {} }
+    let url = fixture.root.appending(path: "chunk.xz")
+    let data = Data(0..<128)
+    let chunk = Manifest.Chunk(size: 128, compressedSize: data.count, digest: SHA256.hash(data: data).hex)
+    let part = url.appendingPathExtension("part")
+    try data.prefix(saved).write(to: part)
+    // The first retry writes ten bytes from the start. The others send only headers.
+    let server = Server(files: ["chunk.xz": data], ignoreRange: true, interruptFirstDownload: true)
+    let downloader = Downloader(base: base, transport: server, backoff: { _ in })
+    var counts = [Int]()
+    if saved == data.count {
+      try await downloader.download(chunk, to: url) { counts.append($0) }
+      #expect(await server.requests.chunks.isEmpty)
+      #expect(try Data(contentsOf: url) == data)
+    } else {
+      await #expect(throws: ImageStoreError.download) {
+        try await downloader.download(chunk, to: url) { counts.append($0) }
+      }
+      #expect(try Data(contentsOf: part) == data.prefix(max(saved, 10)))
+    }
+    #expect(counts.first == saved)
+    #expect(counts == counts.sorted())
+    #expect(counts.last == max(saved, 10))
+  }
+
   @Test(arguments: [
     (408, 6), (429, 6), (500, 6), (503, 6), (599, 6),
     (302, 3), (403, 3), (404, 3), (410, 3),
