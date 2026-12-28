@@ -541,6 +541,14 @@ and every entry in `indicators`. A name or an arm64 boot header can also
 belong to a different program. Use [the kernel comparison](#check-the-kernel-and-modules)
 to check the signing key and compare against the original target files.
 
+The full report also identifies the Linux guest media inside Android
+Terminal. `avf.terminal` records the asset path, guest build ID, byte count,
+SHA-256 and the ten arm64 programs and libraries inside it. The byte
+ranges apply only to the [reviewed ISO](../../../Docs/Licences.md#android-terminal-guest-media).
+The check rejects an unexpected build ID, a changed ISO or another
+unreviewed ISO identified by its extension or ISO 9660 signature.
+Review new media independently before replacing those ranges.
+
 For a [reduced build](../reduced-virt.md), use `--expect reduced`. It
 requires the smaller AVF layout and rejects any remaining indicator,
 including CompOS. Neither mode recognises arbitrary containers or proves

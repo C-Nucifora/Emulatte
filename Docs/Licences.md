@@ -252,6 +252,40 @@ kernel, its modules and the remaining userspace still need their own review.
 This choice changes neither Emulatte's Apache 2.0 licence nor permission to
 ship Google apps.
 
+### Android Terminal guest media
+
+The full virtualisation module includes `VmTerminalApp.apk`. Its
+`assets/cidata.iso` comes from a separate
+[build](https://android.googlesource.com/platform/packages/modules/Virtualization/+/02a88bc1a52142cf0cc0c1ea43f1e12681824773).
+The [import script](https://android.googlesource.com/platform/packages/modules/Virtualization/+/02a88bc1a52142cf0cc0c1ea43f1e12681824773/android/TerminalApp/fetch-cidata.sh)
+names `debian_cidata_arm64.iso` from `cf_arm64_only_phone-trunk_staging-userdebug_musl`.
+Both the stock and test-signed phone images report build `16043602`.
+Their 12,087,296-byte assets match the
+[arm64 prebuilt](https://android.googlesource.com/platform/packages/modules/Virtualization/+/52a278e3355aeffb1bd87e355a17a76a75d228a6/android/TerminalApp/assets-arm64/)
+with SHA-256 `8f87aa36f09cb11b1014a971f05e970088d24e0f5c616f983c6d0cf069234cd6`.
+
+On 29 December 2026 we checked 38 files in that ISO. Ten are arm64 ELF
+files. They include `linux_vm_manager`, three Binder libraries, musl,
+libc++, libbase, libcutils, liblog and libutils. All shared libraries named
+by their ELF dependency entries are present in the ISO. The
+[offline inventory](../Android/Image/release/README.md#find-nested-vm-components-in-a-signed-image)
+reports the path, size and SHA-256 of each ELF file.
+
+All nine other ELF files depend on `libc_musl.so`. Include the matching
+[musl copyright file](https://android.googlesource.com/platform/external/musl/+/c2f20d4cea847d485c2921e289bfc30ccc28c204/COPYRIGHT)
+and check the individual source notices. The Android 17
+[runtime build](https://android.googlesource.com/platform/external/musl/+/c2f20d4cea847d485c2921e289bfc30ccc28c204/Android.bp#231)
+also links Bionic and LLVM code. The
+[manager build](https://android.googlesource.com/platform/packages/modules/Virtualization/+/52a278e3355aeffb1bd87e355a17a76a75d228a6/guest/linux_vm_manager/Android.bp)
+prefers Rust libraries linked into the executable. Check the notices for
+those libraries separately from the shared objects.
+
+The [phone software bill of materials](https://ci.android.com/builds/submitted/17174557/aosp_cf_arm64_only_phone-userdebug/latest/sbom/sbom.spdx.json)
+has no entry for `cidata` or `linux_vm_manager`. Obtain the matching guest
+build manifest and notices, including the statically linked dependencies,
+or rebuild the media from recorded sources and check it again. A matching
+disk hash alone cannot establish redistribution rights.
+
 ### GPL and LGPL userspace
 
 Commits are the first 12 characters of the revision in `manifest_17174557.xml`. The files named are examples.

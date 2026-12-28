@@ -27,6 +27,7 @@ SEARCH = "SYSTEM/apex/com.android.appsearch.apex"
 FEATURE_XML = "VENDOR/etc/permissions/features_com.android.virt.xml"
 FEATURE = "android.software.virtualization_framework"
 EXT_PROPS = "SYSTEM_EXT/etc/build.prop"
+TERMINAL = "priv-app/VmTerminalApp/VmTerminalApp.apk"
 COMMON = {
     "app/android.system.virtualmachine.res/android.system.virtualmachine.res.apk",
     "javalib/framework-virtualization.jar", "javalib/service-virtualization.jar",
@@ -37,7 +38,7 @@ FULL = {
     virt.KERNEL, virt.SYSTEM, virt.LOADER, "etc/service_vm.bin", "etc/fs/microdroid_vbmeta.img",
     "etc/microdroid_initrd_normal.img", "etc/microdroid_initrd_debuggable.img",
     "bin/crosvm", "bin/virtmgr", "bin/virtualizationservice",
-    "app/EmptyPayloadApp/EmptyPayloadApp.apk", "priv-app/VmTerminalApp/VmTerminalApp.apk",
+    "app/EmptyPayloadApp/EmptyPayloadApp.apk", TERMINAL,
 }
 # Other files in the reduced ARM64 module from Android CI 17174557.
 # MicrodroidExitNativeLib.so alone is not evidence of an installed VM.
@@ -47,12 +48,16 @@ SUPPORT = {"apex_manifest.pb", "etc/aconfig_flags.pb", "etc/flag.info", "etc/fla
            "lib64/libbase.so", "lib64/libc++.so"}
 
 
+def payload_name(root, path):
+    # AOSP appends the build ID to each app directory.
+    return re.sub(r"^((?:priv-)?app/[^/@]+)@[^/]+/", r"\1/", path.relative_to(root).as_posix())
+
+
 def payload(root, full):
     files = {}
     required = COMMON | FULL if full else COMMON
     for path, link in compare.entries(root):
-        # AOSP appends the build ID to each app directory.
-        name = re.sub(r"^((?:priv-)?app/[^/@]+)@[^/]+/", r"\1/", path.relative_to(root).as_posix())
+        name = payload_name(root, path)
         if name in files:
             raise ValueError(f"duplicate virtualisation payload: {name}")
         size = None if link else path.stat().st_size

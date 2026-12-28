@@ -28,6 +28,14 @@ def erofs(key):
     return bytes(1024) + inv.EROFS + key.encode()
 
 
+PROGRAM = b"\x7fELF" + bytes(14) + b"\xb7\x00"
+MEDIA = bytes(32768) + b"\x01CD001\x01" + PROGRAM
+
+
+def terminal(data=MEDIA, build=b"16043602\n"):
+    return archive(**{"assets/cidata.iso": data, "assets/cidata.build_id": build})
+
+
 def apex(module):
     return archive(**{"apex_payload.img": b"payload", "apex_manifest.pb": module.encode()})
 
@@ -130,6 +138,11 @@ class InventoryTest(unittest.TestCase):
                 inv.match(data)
 
     def test_full_build_requires_all_three_pinned_files_and_compos(self):
+        media = patch.object(inv, "CIDATA_SHA256", inv.sha256(MEDIA))
+        programs = patch.object(inv, "CIDATA_ELF", {"test": (len(MEDIA) - len(PROGRAM), len(PROGRAM))})
+        for change in (media, programs):
+            change.start()
+            self.addCleanup(change.stop)
         self.payload.update({p: b"program" for p in check_virt.FULL})
         self.payload.update({virt.KERNEL: b"kernel", virt.LOADER: b"loader", virt.SYSTEM: erofs("micro"),
                              "etc/fs/microdroid_vbmeta.img": b"AVB0",
@@ -138,6 +151,9 @@ class InventoryTest(unittest.TestCase):
         for name in check_virt.FULL:
             if name.endswith(".apk"):
                 self.payload[name] = archive(asset=b"file")
+        del self.payload[check_virt.TERMINAL]
+        app = "priv-app/VmTerminalApp@CP4A.261205.010/VmTerminalApp.apk"
+        self.payload[app] = terminal()
         self.partitions["micro"] = {virt.CRASH: b"crash"}
         pinned = {inv.sha256(binary): key for binary, key in [
             (b"kernel", virt.KERNEL), (b"loader", virt.LOADER), (b"crash", virt.CRASH)]}
@@ -147,6 +163,11 @@ class InventoryTest(unittest.TestCase):
             self.partitions["system_ext"]["com.android.compos.apex"] = apex("com.android.compos")
             report = self.scan(full=True)
             self.assertEqual(set(report["binaries"].values()), set(virt.BINARIES))
+            disk = report["avf"]["terminal"]
+            self.assertTrue(disk["path"].endswith(f"!/apex_payload.img!/{app}!/assets/cidata.iso"))
+            self.assertIn(disk["path"], report["indicators"])
+            self.assertEqual(disk["programs"], {"test": dict(size=len(PROGRAM), sha256=inv.sha256(PROGRAM))})
+            self.assertEqual(disk["buildId"], "16043602")
             self.assertEqual(report["inspected"]["ramdisks"], 2)
             self.partitions["product"]["wrong-location"] = b"crash"
             self.partitions["micro"][virt.CRASH] = b"changed"
@@ -169,8 +190,33 @@ class InventoryTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "system_ext_a.img"):
             self.scan()
 
+    def test_terminal_requires_both_the_pinned_media_and_build(self):
+        apk = self.root / check_virt.TERMINAL
+        apk.parent.mkdir(parents=True)
+        with patch.object(inv, "CIDATA_SHA256", inv.sha256(MEDIA)):
+            for data, error in ((terminal(MEDIA + b"x"), "unreviewed"), (terminal(build=b"1\n"), "unreviewed"),
+                                (archive(**{"assets/cidata.iso": MEDIA}), "cidata.build_id"),
+                                (archive(**{"assets/cidata.build_id": b"16043602\n"}), "cidata.iso"),
+                                (terminal(), "arm64 ELF")):
+                apk.write_bytes(data)
+                with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
+                    inv.terminal_media(self.root, "module")
+            apk.unlink()
+            apk.symlink_to(self.data)
+            with self.assertRaisesRegex(ValueError, "expected one"):
+                inv.terminal_media(self.root, "module")
+
+    def test_media_in_another_apk_still_counts_in_a_reduced_build(self):
+        self.partitions["product"]["other.apk"] = archive(**{"assets/renamed": MEDIA})
+        with patch.object(inv, "CIDATA_SHA256", inv.sha256(MEDIA)):
+            with self.assertRaisesRegex(ValueError, "nested VM indicators.*other.apk!/assets/renamed"):
+                self.scan()
+        with self.assertRaisesRegex(ValueError, "unreviewed ISO image.*assets/renamed"):
+            self.scan()
+
     def test_reject_unknown_archive_or_nested_image(self):
         for path, data, error in (("bad.apk", b"not zip", BadZipFile),
+                                  ("bad.iso", b"not ISO", ValueError),
                                   ("bad.img", b"not erofs", ValueError),
                                   ("bad.capex", archive(unrelated=b"wrong"), ValueError),
                                   ("bad.apex", archive(other=b"wrong"), ValueError),

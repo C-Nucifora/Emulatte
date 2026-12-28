@@ -29,6 +29,24 @@ LZ4 = (bytes.fromhex("02214c18"), bytes.fromhex("04224d18"))
 PINNED = {digest: name for name, (_, digest) in virt.BINARIES.items()}
 FULL_NAMES = {Path(path).name for path in check_virt.FULL} | {
     "service-compos.jar", "features_com.android.virt.xml", "early_virtmgr", "vmnic",
+    "cidata.iso", "linux_vm_manager",
+}
+
+# Terminal's arm64 guest media comes from a separate Android build. The byte
+# ranges below apply only to this exact ISO. See Docs/Licences.md for the source.
+CIDATA_BUILD = "16043602"
+CIDATA_SHA256 = "8f87aa36f09cb11b1014a971f05e970088d24e0f5c616f983c6d0cf069234cd6"
+CIDATA_ELF = {
+    "root_files/usr/bin/linux_vm_manager": (178176, 5052928),
+    "root_files/usr/lib64/libbase.so": (5236736, 440016),
+    "root_files/usr/lib64/libbinder.so": (5677056, 1863704),
+    "root_files/usr/lib64/libbinder_ndk.so": (7542784, 296544),
+    "root_files/usr/lib64/libbinder_rpc_unstable.so": (7839744, 51352),
+    "root_files/usr/lib64/libcutils.so": (7892992, 109528),
+    "root_files/usr/lib64/libc_musl.so": (8003584, 1537320),
+    "root_files/usr/lib64/libc++.so": (9541632, 1919648),
+    "root_files/usr/lib64/liblog.so": (11462656, 81704),
+    "root_files/usr/lib64/libutils.so": (11544576, 202016),
 }
 
 
@@ -39,6 +57,27 @@ def candidate(name):
 
 def sha256(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def terminal_media(root, label):
+    """Read the regular APK in the checked APEX, even when its directory has a build suffix."""
+    apps = [p for p, link in compare.entries(root)
+            if not link and check_virt.payload_name(root, p) == check_virt.TERMINAL]
+    if len(apps) != 1:
+        raise ValueError("expected one Terminal APK in the AVF module")
+    with ZipFile(apps[0]) as apk:
+        build = virt.member(apk, "assets/cidata.build_id")
+        data = virt.member(apk, "assets/cidata.iso")
+    if build != (CIDATA_BUILD + "\n").encode() or sha256(data) != CIDATA_SHA256:
+        raise ValueError("unreviewed Terminal guest media or build ID")
+    programs = {}
+    for name, (offset, size) in CIDATA_ELF.items():
+        body = memoryview(data)[offset:offset + size]
+        if len(body) != size or body[:4] != b"\x7fELF" or body[18:20] != b"\xb7\x00":
+            raise ValueError(f"expected an arm64 ELF in Terminal media: {name}")
+        programs[name] = dict(size=size, sha256=sha256(body))
+    path = f"{label}!/apex_payload.img!/{apps[0].relative_to(root).as_posix()}!/assets/cidata.iso"
+    return dict(path=path, buildId=CIDATA_BUILD, size=len(data), sha256=CIDATA_SHA256, programs=programs)
 
 
 def match(data):
@@ -99,7 +138,10 @@ class Inventory:
                 if str(manifest["version"]) != str(virt.MODULE_VERSION):
                     raise ValueError(f"unexpected AVF version in {label}")
                 files = check_virt.payload(root, self.full)
-                self.modules.append(dict(path=label, sha256=sha256(data), entries=len(files)))
+                module = dict(path=label, sha256=sha256(data), entries=len(files))
+                if self.full:
+                    module["terminal"] = terminal_media(root, label)
+                self.modules.append(module)
             if name == "com.android.compos":
                 self.indicators.add(label)
             self.tree(root, label + "!/apex_payload.img")
@@ -134,7 +176,11 @@ class Inventory:
                 (data[56:60] == b"ARM\x64" and label != "boot.img!/kernel")):
             self.indicators.add(label)
         lower = name.lower()
-        if data.startswith((b"PK\x03\x04", b"PK\x05\x06")) or lower.endswith(
+        if lower.endswith(".iso") or data[32769:32774] == b"CD001":
+            if sha256(data) != CIDATA_SHA256:
+                raise ValueError(f"unreviewed ISO image in {label}")
+            self.indicators.add(label)
+        elif data.startswith((b"PK\x03\x04", b"PK\x05\x06")) or lower.endswith(
                 (".apex", ".capex", ".jar", ".apk", ".zip")) or name == "original_apex":
             self.archive(label, data)
         elif data[1024:1028] == EROFS:
