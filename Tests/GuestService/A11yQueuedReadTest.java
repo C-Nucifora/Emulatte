@@ -1,6 +1,7 @@
 package org.local.emulatte.guest;
 
 import android.os.SystemClock;
+import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
 
@@ -11,6 +12,9 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 
 /** Drive the real watch with a label that stays stale until Android clears its cache. */
@@ -25,8 +29,15 @@ final class A11yQueuedReadTest {
     private int polls;
 
     public static void main(String[] args) throws Exception {
-        new A11yQueuedReadTest().queuedAction(false);
-        new A11yQueuedReadTest().queuedAction(true);
+        for (Action action : Action.values()) {
+            new A11yQueuedReadTest().queuedAction(action);
+        }
+        new A11yQueuedReadTest().focusAfterClick();
+        new A11yQueuedReadTest().focusWithEdit(false);
+        new A11yQueuedReadTest().focusWithEdit(true);
+        for (SkipFocus reason : SkipFocus.values()) {
+            new A11yQueuedReadTest().skipFocus(reason);
+        }
         new A11yQueuedReadTest().slowScreen(false);
         new A11yQueuedReadTest().slowScreen(true);
         new A11yQueuedReadTest().expiredEdit(false);
@@ -49,8 +60,10 @@ final class A11yQueuedReadTest {
         new A11yQueuedReadTest().commitIdentity();
         new A11yQueuedReadTest().commitAcrossLock(false);
         new A11yQueuedReadTest().commitAcrossLock(true);
-        new A11yQueuedReadTest().lostAccessDuringClear(false);
-        new A11yQueuedReadTest().lostAccessDuringClear(true);
+        for (Action action : List.of(Action.EDIT, Action.FOCUS)) {
+            new A11yQueuedReadTest().lostAccessDuringClear(action, false);
+            new A11yQueuedReadTest().lostAccessDuringClear(action, true);
+        }
         new A11yQueuedReadTest().restartedEditor(false);
         new A11yQueuedReadTest().restartedEditor(true);
         for (Overlap overlap : Overlap.values()) {
@@ -67,7 +80,7 @@ final class A11yQueuedReadTest {
         cancelledAction();
         mixedSizes();
         animation();
-        System.out.println("pass: clicks and confirmed commits while waiting for screen memory");
+        System.out.println("pass: clicks, focus and confirmed commits while waiting for screen memory");
     }
 
     private static void check(boolean condition) {
@@ -81,13 +94,20 @@ final class A11yQueuedReadTest {
     }
 
     private void click() {
+        act("click", null);
+    }
+
+    private void act(String action, String error) {
         int id = bridge.ids.of(new A11yNode.Key(42, 81));
         JSONObject request = new JSONObject(Map.of("display", 7, "node", id,
-                "grant", "test", "action", "click"));
+                "grant", "test", "action", action));
         try {
             A11yActor.act(bridge, displays, request);
+            check(error == null);
         } catch (RequestException e) {
-            throw new AssertionError(e);
+            if (!e.getCode().equals(error)) {
+                throw new AssertionError(e);
+            }
         }
     }
 
@@ -111,13 +131,15 @@ final class A11yQueuedReadTest {
         }
     }
 
-    private void queuedAction(boolean typing) throws Exception {
+    private enum Action { CLICK, EDIT, FOCUS }
+
+    private void queuedAction(Action action) throws Exception {
         long total = A11yBudget.SHARED.available();
         A11yBudget.Read first = A11yBudget.SHARED.new Read();
         bridge.onServiceConnected();
         SystemClock.now = 0;
         A11yEditor editor = A11yEditor.start(7, 1);
-        editor.connected(7);
+        if (action != Action.FOCUS) editor.connected(7);
         AccessibilityNodeInfo button = new AccessibilityNodeInfo(42, 81, "Hide") {
             @Override public String getText() {
                 String label = switch (bridge.clears) {
@@ -129,7 +151,13 @@ final class A11yQueuedReadTest {
                 return label;
             }
         };
-        button.editable = button.focused = typing;
+        button.editable = action != Action.CLICK;
+        button.focused = action == Action.EDIT;
+        if (action == Action.FOCUS) {
+            button.refreshed = new AccessibilityNodeInfo(42, 81, "Hide");
+            button.refreshed.editable = true;
+            bridge.onClear = () -> button.focused = true;
+        }
         bridge.windows.put(7, List.of(new AccessibilityWindowInfo(42, 7, button)));
         A11ySession.stop = () -> {
             switch (++polls) {
@@ -143,24 +171,36 @@ final class A11yQueuedReadTest {
                     // The queued watch checks its connection between admission attempts.
                     check(reads.size() == 1);
                     SystemClock.now = 200;
-                    if (typing) {
-                        A11yWatch.Commit commit = A11yWatch.committing(editor, 7);
-                        check(commit != null && !schedule().actionPending());
-                        commit.confirmed();
-                    } else {
-                        click();
+                    switch (action) {
+                        case CLICK -> click();
+                        case EDIT -> {
+                            A11yWatch.Commit commit = A11yWatch.committing(editor, 7);
+                            check(commit != null && !schedule().actionPending());
+                            commit.confirmed();
+                        }
+                        case FOCUS -> act("focus", null);
                     }
                     busy.forEach(A11yBudget.Read::close);
                     busy.clear();
-                    check(!enter(first)); // The older reader wakes first.
+                    check(A11yBudget.SHARED.available() >= A11yBudget.READ);
+                    if (enter(first)) {
+                        throw new AssertionError("older reader ran before " + action);
+                    }
                 }
                 case 4 -> {
                     if (!reads.equals(List.of("Hide", "Opening"))) {
                         throw new AssertionError("first available read after action: " + reads);
                     }
+                    if (action == Action.FOCUS) {
+                        // A second action cannot take the displaced reader's next turn.
+                        tryClick();
+                        check(reads.size() == 2);
+                    }
                     check(enter(first));
-                    if (typing) {
-                        check(A11yWatch.committing(editor, 7) == null);
+                    if (action != Action.CLICK) {
+                        if (action == Action.EDIT) {
+                            check(A11yWatch.committing(editor, 7) == null);
+                        }
                         check(bridge.clears == 1 && schedule().next() == Long.MAX_VALUE);
                         return true;
                     }
@@ -176,13 +216,16 @@ final class A11yQueuedReadTest {
             }
             return false;
         };
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
         try {
             A11yWatch.stream(bridge, displays, new JSONObject(Map.of("display", 7, "grant", "test")),
-                    null, out);
-            check(reads.equals(typing ? List.of("Hide", "Opening")
-                    : List.of("Hide", "Opening", "Reveal")));
-            check(out.toString(StandardCharsets.UTF_8).contains(typing ? "Opening" : "Reveal"));
+                    null, frames);
+            check(reads.equals(action == Action.CLICK ? List.of("Hide", "Opening", "Reveal")
+                    : List.of("Hide", "Opening")));
+            check(frames.toString(StandardCharsets.UTF_8).contains(
+                    action == Action.CLICK ? "Reveal" : "Opening"));
+            if (action == Action.FOCUS) {
+                checkFocus(button);
+            }
         } finally {
             editor.finish();
             first.close();
@@ -190,6 +233,168 @@ final class A11yQueuedReadTest {
             bridge.onDestroy();
         }
         check(A11yBudget.SHARED.available() == total);
+    }
+
+    /** The click still settles at 600. A commit during the focus clear needs its own read. */
+    private void focusAfterClick() throws Exception {
+        name.onRead = () -> {
+            if (polls == 2) SystemClock.now += 250;
+        };
+        bridge.onClear = () -> {
+            if (bridge.clears == 2) {
+                name.focused = true;
+                A11yEditor editor = A11yEditor.start(7, 1);
+                editor.connected(7);
+                edit = A11yWatch.committing(editor, 7);
+                check(edit != null);
+                edit.confirmed();
+            }
+        };
+        A11ySession.stop = () -> {
+            switch (++polls) {
+                case 1 -> name.focused = false;
+                case 2 -> {
+                    SystemClock.now = 100;
+                    click();
+                }
+                case 3 -> {
+                    check(SystemClock.now == 350 && schedule().next() == 600);
+                    act("focus", null);
+                    check(schedule().take(449) == A11ySchedule.Work.NONE);
+                    check(schedule().next() == 450);
+                    SystemClock.now = 450;
+                }
+                case 4 -> {
+                    checkFocus(name);
+                    check(bridge.clears == 2 && schedule().actionPending());
+                    check(schedule().next() == 550);
+                    SystemClock.now = 550;
+                }
+                case 5 -> {
+                    check(bridge.clears == 3 && !schedule().actionPending());
+                    check(schedule().next() == 650);
+                    SystemClock.now = 650;
+                }
+                default -> {
+                    check(bridge.clears == 4 && schedule().next() == Long.MAX_VALUE);
+                    return true;
+                }
+            }
+            return false;
+        };
+        watchField();
+        check(polls == 6);
+    }
+
+    /** Either request can expire during a shared clear. The other still owns the turn. */
+    private void focusWithEdit(boolean expireEdit) throws Exception {
+        bridge.onClear = () -> {
+            if (expireEdit) {
+                A11yEditor.current().disconnected();
+            } else {
+                bridge.nodes.remove(7);
+            }
+        };
+        bridge.onWindows = () -> reads.add(name.text);
+        A11ySession.stop = () -> {
+            if (++polls == 1) return false;
+            if (polls == 2) {
+                SystemClock.now = 100;
+                edit = A11yWatch.committing(A11yEditor.current(), 7);
+                check(edit != null);
+                name.focused = false;
+                if (!expireEdit) edit.confirmed();
+                act("focus", null);
+                if (expireEdit) {
+                    check(A11yWatch.committing(A11yEditor.current(), 7) != null);
+                    edit.confirmed();
+                }
+                return false;
+            }
+            check(bridge.clears == 1 && schedule().next() == Long.MAX_VALUE);
+            return true;
+        };
+        watchField();
+        check(polls == 3 && reads.size() == 2);
+    }
+
+    private enum SkipFocus {
+        EVENT, ACCESSIBILITY, REFUSED, FALLBACK, ALREADY, READ_ONLY, DISABLED, HIDDEN, SENSITIVE,
+        PASSWORD, VISIBLE_PASSWORD, TOO_LONG, BAD_TEXT, STALE, GONE, REPLACED, REVOKED, PASSWORD_EDITOR,
+        OTHER_WATCH, SHOWN_READ_ONLY, PARTIAL, CUT, FRAME, SHOWN_PASSWORD
+    }
+
+    private void skipFocus(SkipFocus reason) throws Exception {
+        int[] attempts = {0};
+        AccessibilityNodeInfo live = new AccessibilityNodeInfo(42, 81, "Name") {
+            @Override public boolean isEnabled() { return reason != SkipFocus.DISABLED; }
+            @Override public boolean isVisibleToUser() { return reason != SkipFocus.HIDDEN; }
+            @Override public boolean isAccessibilityDataSensitive() { return reason == SkipFocus.SENSITIVE; }
+            @Override public int getInputType() { return reason == SkipFocus.VISIBLE_PASSWORD ? 0x91 : 1; }
+
+            @Override public CharSequence getText() {
+                if (reason == SkipFocus.BAD_TEXT) throw new IllegalStateException();
+                return super.getText();
+            }
+
+            @Override public boolean performAction(int action, android.os.Bundle args) {
+                attempts[0]++;
+                check(action == (reason == SkipFocus.ACCESSIBILITY
+                        ? ACTION_ACCESSIBILITY_FOCUS : ACTION_FOCUS));
+                switch (reason) {
+                    case GONE -> bridge.nodes.remove(7);
+                    case REPLACED -> bridge.watches.iterator().next().revoke();
+                    case OTHER_WATCH -> {
+                        int field = bridge.ids.of(new A11yNode.Key(42, 81));
+                        bridge.nodes.get(7).compute(field, (id, shown) -> A11yActions.Target.from(
+                                A11yReader.copy(name), shown.connection(), new Object(), shown.read()));
+                    }
+                    case REVOKED -> A11ySession.active = "new";
+                    case PASSWORD_EDITOR -> A11yEditor.start(7, 0x81);
+                    case REFUSED, FALLBACK -> { return false; }
+                    default -> {}
+                }
+                return true;
+            }
+        };
+        live.editable = reason != SkipFocus.READ_ONLY;
+        live.focused = reason == SkipFocus.FALLBACK || reason == SkipFocus.ALREADY;
+        live.password = reason == SkipFocus.PASSWORD;
+        if (reason == SkipFocus.STALE) live.id++;
+        if (reason == SkipFocus.TOO_LONG) live.text = "é".repeat(A11yTree.MAX_STRING_BYTES / 2 + 1);
+        name.refreshed = live;
+        if (reason == SkipFocus.PARTIAL) name.text = "x".repeat(A11yTree.MAX_STRING_BYTES + 1);
+        name.password = reason == SkipFocus.SHOWN_PASSWORD;
+        // A password mark survives the end of this watch.
+        AccessibilityNodeInfo form = new AccessibilityNodeInfo(42, name.password ? 79 : 80, "Form");
+        form.children.add(name);
+        if (reason == SkipFocus.CUT) form.children.add(null);
+        if (reason == SkipFocus.FRAME) {
+            form.children.add(new AccessibilityNodeInfo(42, 82, "x".repeat(4096)));
+        }
+        A11ySession.stop = () -> {
+            if (++polls == 1) {
+                name.focused = false;
+                name.editable = reason != SkipFocus.SHOWN_READ_ONLY;
+                return false;
+            }
+            switch (reason) {
+                case EVENT -> bridge.onAccessibilityEvent(new AccessibilityEvent(7, 42,
+                        AccessibilityEvent.TYPE_WINDOWS_CHANGED, 0));
+                case ACCESSIBILITY -> act("a11yFocus", null);
+                case REFUSED -> act("focus", "refused");
+                case STALE -> act("focus", "stale");
+                default -> act("focus", null);
+            }
+            if (schedule().actionPending()
+                    || schedule().next() != (reason == SkipFocus.EVENT ? 100 : Long.MAX_VALUE)) {
+                throw new AssertionError("promoted " + reason);
+            }
+            return true;
+        };
+        watchField(form, reason == SkipFocus.FRAME ? 2048 : GuestLimits.REPLY_BYTES);
+        check(polls == 2 && bridge.clears == 0);
+        check(attempts[0] == (reason == SkipFocus.EVENT || reason == SkipFocus.STALE ? 0 : 1));
     }
 
     /** Capture before dispatch. Multiple operations can share one later editor answer. */
@@ -281,6 +486,10 @@ final class A11yQueuedReadTest {
     }
 
     private void watchField(AccessibilityNodeInfo root) throws Exception {
+        watchField(root, GuestLimits.REPLY_BYTES);
+    }
+
+    private void watchField(AccessibilityNodeInfo root, int replyBytes) throws Exception {
         long total = A11yBudget.SHARED.available();
         bridge.onServiceConnected();
         SystemClock.now = 0;
@@ -289,7 +498,7 @@ final class A11yQueuedReadTest {
         bridge.windows.put(7, List.of(new AccessibilityWindowInfo(42, 7, root)));
         try {
             A11yWatch.stream(bridge, displays, new JSONObject(Map.of("display", 7, "grant", "test")),
-                    null, frames);
+                    null, frames, replyBytes);
         } finally {
             GuestApplication.locked = false;
             A11ySession.active = "test";
@@ -657,7 +866,10 @@ final class A11yQueuedReadTest {
         }
     }
 
-    private enum QueuedEdit { ALONE, OTHER_CLICK, OWN_CLICK, REPLACED_CLICK, ORDINARY, RESTING, SETTLED }
+    private enum QueuedEdit {
+        ALONE, OTHER_CLICK, OWN_CLICK, REPLACED_CLICK, ORDINARY, RESTING, SETTLED,
+        FOCUS_BEFORE_INPUT, FOCUS_BEFORE_COMMIT
+    }
 
     private static void largeRows(AccessibilityNodeInfo parent, int count) {
         for (int i = 0; i < count; i++) {
@@ -673,6 +885,8 @@ final class A11yQueuedReadTest {
     private void disconnectWhileWaiting(QueuedEdit work) throws Exception {
         A11yBudget budget = A11yBudget.SHARED;
         boolean resting = work == QueuedEdit.RESTING || work == QueuedEdit.SETTLED;
+        boolean focus = work == QueuedEdit.FOCUS_BEFORE_INPUT || work == QueuedEdit.FOCUS_BEFORE_COMMIT;
+        boolean competing = work == QueuedEdit.OTHER_CLICK || focus;
         if (resting) {
             name.onRead = () -> {
                 if (SystemClock.now == 0) {
@@ -687,7 +901,10 @@ final class A11yQueuedReadTest {
         try (A11yBudget.Read held = budget.new Read()) {
             A11ySession.stop = () -> {
                 switch (++polls) {
-                    case 1 -> {}
+                    case 1 -> {
+                        if (focus) name.focused = false;
+                        if (work == QueuedEdit.FOCUS_BEFORE_INPUT) A11yEditor.current().disconnected();
+                    }
                     case 2 -> {
                         // The next walk needs 56 MB. A walker leaves 50 MB free
                         // and prevents reclaiming the 26 MB still in Android's cache.
@@ -700,14 +917,18 @@ final class A11yQueuedReadTest {
                         if (work == QueuedEdit.ORDINARY) {
                             schedule().request(100);
                         }
-                        A11yWatch.committing(A11yEditor.current(), 7).confirmed();
+                        if (focus) {
+                            act("focus", null);
+                        } else {
+                            A11yWatch.committing(A11yEditor.current(), 7).confirmed();
+                        }
                     }
                     case 3 -> {
                         check(reads.size() == 1 && bridge.clears == 0 && schedule().actionPending());
-                        if (resting || work == QueuedEdit.OTHER_CLICK) {
-                            otherClick(held);
+                        if (resting || competing) {
+                            otherClick(held, work);
                             // Keep the original deadline if work was already pending.
-                            if (!resting) {
+                            if (work == QueuedEdit.OTHER_CLICK) {
                                 schedule().request(100);
                             }
                             return false;
@@ -731,7 +952,7 @@ final class A11yQueuedReadTest {
                             SystemClock.now = 1_400;
                             return false;
                         }
-                        if (work == QueuedEdit.OTHER_CLICK) {
+                        if (competing) {
                             return false;
                         }
                         if (work == QueuedEdit.REPLACED_CLICK) {
@@ -750,7 +971,7 @@ final class A11yQueuedReadTest {
                 return false;
             };
             watchField();
-            check(polls == (resting || work == QueuedEdit.OTHER_CLICK || work == QueuedEdit.REPLACED_CLICK ? 5 : 4));
+            check(polls == (resting || competing || work == QueuedEdit.REPLACED_CLICK ? 5 : 4));
             check(reads.size() == (work == QueuedEdit.ALONE ? 1 : 2));
             int clears = switch (work) {
                 case ALONE -> 0;
@@ -761,7 +982,7 @@ final class A11yQueuedReadTest {
         }
     }
 
-    private void otherClick(A11yBudget.Read held) {
+    private void otherClick(A11yBudget.Read held, QueuedEdit work) {
         A11yBudget budget = A11yBudget.SHARED;
         A11ySchedule click = new A11ySchedule(0);
         try (A11yBudget.Read borrower = budget.new Read();
@@ -772,11 +993,47 @@ final class A11yQueuedReadTest {
             // Only the younger borrower now blocks the edit. While it is live, let it drain.
             click.clicked(SystemClock.now);
             check(!press.enter(0, bridge.cache, bridge::clearCache, click::takeClick, 0, click));
-            A11yEditor.current().disconnected();
+            switch (work) {
+                case FOCUS_BEFORE_INPUT -> passwordWhileWaiting(press, click, 0x81);
+                case FOCUS_BEFORE_COMMIT -> passwordWhileWaiting(press, click, 0x91);
+                default -> A11yEditor.current().disconnected();
+            }
             check(press.enter(0, bridge.cache, bridge::clearCache, click::takeClick, 0, click));
             check(press.admittedAction() && press.fresh() && !click.actionPending());
         } catch (InterruptedException e) {
             throw new AssertionError(e);
+        }
+    }
+
+    /** A password cancels the focus turn without releasing any memory or confirming an edit. */
+    private void passwordWhileWaiting(A11yBudget.Read press, A11ySchedule click, int type)
+            throws InterruptedException {
+        A11yBudget budget = A11yBudget.SHARED;
+        CountDownLatch started = new CountDownLatch(1);
+        FutureTask<Boolean> waiting = new FutureTask<>(() -> {
+            synchronized (budget) {
+                started.countDown();
+                return press.enter(30_000, bridge.cache, bridge::clearCache, click::takeClick, 0, click);
+            }
+        });
+        Thread reader = new Thread(waiting, "click behind focus");
+        reader.start();
+        try {
+            check(started.await(30, TimeUnit.SECONDS));
+            // The click releases this monitor only once it starts waiting.
+            synchronized (budget) {
+                check(!waiting.isDone() && schedule().actionPending());
+            }
+            A11yEditor previous = A11yEditor.current();
+            A11yEditor.start(7, type);
+            A11yBridge.editorChanged(previous);
+            check(!waiting.get(5, TimeUnit.SECONDS));
+            check(!schedule().actionPending());
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException e) {
+            throw new AssertionError("password did not wake the queued click", e);
+        } finally {
+            waiting.cancel(true);
+            reader.join();
         }
     }
 
@@ -858,7 +1115,7 @@ final class A11yQueuedReadTest {
         check(polls == (unlock ? 4 : 3));
     }
 
-    private void lostAccessDuringClear(boolean lock) throws Exception {
+    private void lostAccessDuringClear(Action action, boolean lock) throws Exception {
         bridge.onClear = () -> {
             if (lock) {
                 GuestApplication.locked = true;
@@ -872,7 +1129,12 @@ final class A11yQueuedReadTest {
         A11ySession.stop = () -> {
             if (++polls == 2) {
                 SystemClock.now = 100;
-                A11yWatch.committing(A11yEditor.current(), 7).confirmed();
+                if (action == Action.FOCUS) {
+                    name.focused = false;
+                    act("focus", null);
+                } else {
+                    A11yWatch.committing(A11yEditor.current(), 7).confirmed();
+                }
                 check(schedule().actionPending());
             }
             return polls > 2;

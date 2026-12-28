@@ -24,6 +24,7 @@ final class A11ySchedule {
      */
     static final long SETTLE_MS = 500;
 
+    // EDIT waits for admission of an edit or focus request. Neither makes an ordinary read due.
     enum Work { NONE, READ, REREAD, EDIT }
 
     private static final long NEVER = Long.MAX_VALUE;
@@ -35,6 +36,7 @@ final class A11ySchedule {
     private long mClick = NEVER;
     private boolean mAction;
     private BooleanSupplier mCommit;
+    private BooleanSupplier mFocus;
     private long mAfterClick = NEVER;
     private boolean mDeferredClick;
     private long mEarliest;
@@ -125,6 +127,21 @@ final class A11ySchedule {
         return wakeQueue;
     }
 
+    /** Focus can precede the input connection. It never claims that connection's first edit. */
+    synchronized boolean focused(BooleanSupplier current) {
+        boolean wakeQueue = !actionPending();
+        mFocus = current;
+        notifyAll();
+        return wakeQueue;
+    }
+
+    private boolean focusPending() {
+        if (mFocus != null && !mFocus.getAsBoolean()) {
+            mFocus = null;
+        }
+        return mFocus != null;
+    }
+
     /** Only in-memory identity checks here. The budget can hold its lock while asking. */
     private boolean commitPending() {
         if (mCommit != null && !mCommit.getAsBoolean()) {
@@ -134,16 +151,24 @@ final class A11ySchedule {
     }
 
     synchronized boolean actionPending() {
+        if (focusPending()) {
+            return true;
+        }
         return mAction || commitPending();
     }
 
-    /** Keep an edit conditional until the reader has actually reserved its space.
-     * A click in the same turn remains valid if the input connection goes away. */
+    /** One clear covers all actions claimed together. Each can expire independently
+     * until the reader has actually reserved its space. */
     synchronized BooleanSupplier takeAction() {
         BooleanSupplier pending = mAction ? () -> true : commitPending() ? mCommit : null;
         mCommit = null;
         mAction = false;
-        return pending;
+        if (!focusPending()) {
+            return pending;
+        }
+        BooleanSupplier focus = mFocus;
+        mFocus = null;
+        return pending == null ? focus : () -> pending.getAsBoolean() || focus.getAsBoolean();
     }
 
     /** A queued read can cover a click. Leave its settled read and other requests pending. */
@@ -168,7 +193,7 @@ final class A11ySchedule {
         if (now < next()) {
             return Work.NONE;
         }
-        // If only the edit woke us, losing it must not create an ordinary request.
+        // Losing the only edit or focus request must not create an ordinary request.
         Work work = mDue == NEVER ? Work.EDIT : Work.READ;
         mDue = NEVER;
         boolean reread = takeClick() || now >= mSettled || now >= mAfterClick || now >= mConfirm;
@@ -225,8 +250,8 @@ final class A11ySchedule {
 
     /** When the next work is due. Never sooner than the interval allows. */
     synchronized long next() {
-        // Leave the commit for admission, so a change of editor can still cancel it.
-        if (commitPending()) {
+        // Leave conditional actions for admission, so a change of editor can still cancel them.
+        if (commitPending() || focusPending()) {
             return mEarliest;
         }
         long click = Math.max(mClick, mAction ? mEarliest : mRested);

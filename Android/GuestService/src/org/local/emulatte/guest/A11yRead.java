@@ -8,6 +8,7 @@ final class A11yRead {
     private final int mDisplay;
     private final A11yEditor mEditor = A11yEditor.current();
     private Object mInput;
+    private Object mFocusSession;
     private boolean mRequiresInput;
     private final boolean mMaskAll;
     private A11yNode.Mark mMatch;
@@ -42,6 +43,17 @@ final class A11yRead {
 
     boolean editorCurrent() {
         return mEditor.on(mDisplay) == A11yEditor.current().on(mDisplay);
+    }
+
+    /** Only a complete frame from an ordinary editor state can promote a focus request. */
+    void complete(Object session) {
+        if (!mMaskAll && mEditor.on(mDisplay) == A11yEditor.State.NONE) {
+            mFocusSession = session;
+        }
+    }
+
+    Object focusSession() {
+        return editorCurrent() ? mFocusSession : null;
     }
 
     A11yTree.Snapshot build(List<A11yNode> windows, A11yIds ids, boolean cut) {

@@ -59,7 +59,7 @@ final class A11yWatch {
     private Field mField;
     // A restart can change the editor without changing the bytes published to the Mac.
     private A11yReader.Observation mObserved;
-    // Invalidate confirmations across a lock even if Android keeps the input connection.
+    // Invalidate focus requests and confirmations across a lock even if Android keeps the connection.
     private volatile Object mEditSession = new Object();
     /** This watch saw the field lose focus before the keyboard closed its connection. */
     private volatile Object mLostFocus;
@@ -296,14 +296,37 @@ final class A11yWatch {
         return gap != null && gap.input() == input ? gap : null;
     }
 
-    private boolean acceptsCommit(Commit edit) {
-        A11yEditor.Input input = edit.input();
-        return edit.session() != null && edit.session() == mEditSession && !mReplaced
+    private boolean ownsSession(Object session) {
+        return session != null && session == mEditSession && !mReplaced
                 && mBridge == A11yBridge.current() && mBridge.ids == mIds
                 && mBridge.watches.contains(this) && mDisplays.owns(display)
-                && A11ySession.holdsGrant(mGrant)
+                && A11ySession.holdsGrant(mGrant);
+    }
+
+    private boolean acceptsCommit(Commit edit) {
+        A11yEditor.Input input = edit.input();
+        return ownsSession(edit.session())
                 && edit.gap() == gapFor(input) && (edit.gap() == null || edit.gap().resolved())
                 && mLostFocus != input && A11yEditor.current().input(display) == input;
+    }
+
+    private boolean acceptsFocus(int id, Object session) {
+        A11yActions.Target target = mBridge.nodes.getOrDefault(display, Map.of()).get(id);
+        return ownsSession(session) && target != null && target.watch() == mIdentity
+                && target.focusSession() == session;
+    }
+
+    void focused(int id, Object session) {
+        synchronized (A11yBudget.SHARED) {
+            if (!acceptsFocus(id, session)) {
+                return;
+            }
+            A11yBudget.Read room = mRoom;
+            if (schedule.focused(() -> acceptsFocus(id, session))
+                    && room != null && room.canPromote()) {
+                A11yBudget.SHARED.notifyAll();
+            }
+        }
     }
 
     void clicked(long now, Object owner) {
@@ -536,7 +559,9 @@ final class A11yWatch {
         mLastReadBytes = room.required();
         room.cached();
         A11yTree.Snapshot snapshot = encoded.snapshot();
-        if (input != null && snapshot.truncated() && !complete.truncated()) {
+        if (!snapshot.truncated()) {
+            read.complete(mEditSession);
+        } else if (input != null && !complete.truncated()) {
             mGap = new FocusGap(input, false);
         }
         A11yJson.Body body = encoded.data();

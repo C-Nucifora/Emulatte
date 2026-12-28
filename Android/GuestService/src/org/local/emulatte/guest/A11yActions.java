@@ -22,7 +22,7 @@ final class A11yActions {
 
     /** Keep no framework objects, span callbacks or children between reads. */
     record Target(A11yNode.Key key, int connection, boolean secret, boolean partial,
-            byte[] paragraph, int[] ranges, Object watch, A11yRead read) {
+            boolean editable, byte[] paragraph, int[] ranges, Object watch, A11yRead read) {
         static Target from(A11yNode node, int connection) {
             return from(node, connection, null);
         }
@@ -41,8 +41,16 @@ final class A11yActions {
                     ranges[2 * i + 1] = link.end();
                 }
             }
-            return new Target(node.key, connection, node.isSecret(), node.partial,
+            boolean editable = node.editable && node.enabled && node.visible
+                    && !node.dataSensitive && !node.missingChildren;
+            return new Target(node.key, connection, node.isSecret(), node.partial, editable,
                     fingerprint(node, node.offeredLinks), ranges, watch, read);
+        }
+
+        // Eligibility for an early read does not change the action or link identity.
+        Object focusSession() {
+            return editable && !secret && !partial && connection >= 0 && read != null
+                    ? read.focusSession() : null;
         }
 
         boolean current() {
@@ -176,15 +184,15 @@ final class A11yActions {
      * bullets there, so a Mac app that edits what it read would replace the password with them.
      */
     static boolean canWrite(String text, Target shown, CharSequence current) {
-        if (shown.partial()) {
-            return false;
-        }
-        // A queued edit may race an appending writer. Never replace a value we could not send.
-        if (current != null && (current.length() > A11yTree.MAX_STRING_BYTES
-                || A11yTree.prefix(current.toString(), A11yTree.MAX_STRING_BYTES).length() != current.length())) {
-            return false;
-        }
-        return !shown.secret() || text.indexOf('\u2022') < 0;
+        return !shown.partial() && fitsValue(current)
+                && (!shown.secret() || text.indexOf('\u2022') < 0);
+    }
+
+    /** A value that fit in the snapshot may have grown before the action. */
+    static boolean fitsValue(CharSequence current) {
+        return current == null || (current.length() <= A11yTree.MAX_STRING_BYTES
+                && A11yTree.prefix(current.toString(), A11yTree.MAX_STRING_BYTES).length()
+                        == current.length());
     }
 
     /** One twentieth of the range, which is the step Android's own SeekBar takes. */

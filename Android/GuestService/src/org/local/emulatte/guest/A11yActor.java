@@ -117,10 +117,7 @@ final class A11yActor {
         return switch (name) {
             case A11yActions.INCREMENT -> adjust(node, true);
             case A11yActions.DECREMENT -> adjust(node, false);
-            // Android returns false for a view that already has focus. Ask even so. Each window
-            // remembers its focused view, and only a request moves the keyboard to this window.
-            case "focus" -> node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-                    || node.isFocused();
+            case "focus" -> focus(node);
             case A11yActions.A11Y_FOCUS -> show(node);
             case "setText" -> {
                 if (!(request.opt("text") instanceof String text)) {
@@ -159,6 +156,36 @@ final class A11yActor {
                 throw new RequestException("unknown action");
             }
         };
+    }
+
+    private boolean focus(AccessibilityNodeInfo node) {
+        // Ask even for an already focused view. Only a request moves the keyboard
+        // to this window, but the fallback does not mean focus changed.
+        boolean alreadyFocused = node.isFocused();
+        if (!node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)) {
+            return node.isFocused();
+        }
+        Object session = mShown.focusSession();
+        if (!alreadyFocused && session != null && ordinaryField(node)) {
+            for (A11yWatch watch : mBridge.watches) {
+                if (watch.display == mDisplay) {
+                    watch.focused((int) mId, session);
+                }
+            }
+        }
+        return true;
+    }
+
+    private static boolean ordinaryField(AccessibilityNodeInfo node) {
+        try {
+            return node.isEditable() && node.isEnabled() && node.isVisibleToUser()
+                    && !node.isAccessibilityDataSensitive() && !node.isPassword()
+                    && !TextInputRules.isPassword(node.getInputType())
+                    && A11yActions.fitsValue(node.getText());
+        } catch (RuntimeException e) {
+            // Bad field data cannot undo an action Android already accepted.
+            return false;
+        }
     }
 
     /**

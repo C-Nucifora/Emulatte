@@ -101,11 +101,18 @@ public class AccessibilityNodeInfo {
         window = refreshed.window;
         id = refreshed.id;
         text = refreshed.text;
+        focused = refreshed.isFocused();
+        editable = refreshed.isEditable();
+        password = refreshed.isPassword();
         return true;
     }
 
     public boolean performAction(int action) { return performAction(action, null); }
-    public boolean performAction(int action, Bundle args) { performed++; return true; }
+    public boolean performAction(int action, Bundle args) {
+        if (sealed) return refreshed.performAction(action, args);
+        performed++;
+        return true;
+    }
     public AccessibilityWindowInfo getWindow() {
         return new AccessibilityWindowInfo(outer == -1 ? host : outer, 7, this);
     }
@@ -143,19 +150,19 @@ public class AccessibilityNodeInfo {
     public String getHintText() { return null; }
     public String getStateDescription() { return null; }
     public String getTooltipText() { return null; }
-    public boolean isVisibleToUser() { return true; }
-    public boolean isEnabled() { return true; }
+    public boolean isVisibleToUser() { return !sealed || refreshed.isVisibleToUser(); }
+    public boolean isEnabled() { return !sealed || refreshed.isEnabled(); }
     public boolean isFocusable() { return false; }
     public boolean isScreenReaderFocusable() { return false; }
     public boolean isSelected() { return false; }
     public boolean isMultiLine() { return false; }
     public boolean isShowingHintText() { return false; }
-    public boolean isAccessibilityDataSensitive() { return false; }
+    public boolean isAccessibilityDataSensitive() { return sealed && refreshed.isAccessibilityDataSensitive(); }
     public boolean isHeading() { return false; }
     public boolean isScrollable() { return false; }
     public boolean isClickable() { return false; }
     public boolean isCheckable() { return false; }
-    public int getInputType() { return 0; }
+    public int getInputType() { return sealed ? refreshed.getInputType() : 0; }
     public int getChecked() { return 0; }
     public int getExpandedState() { return 0; }
     public int getTextSelectionStart() { return -1; }

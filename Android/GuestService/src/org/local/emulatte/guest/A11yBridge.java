@@ -154,14 +154,24 @@ public final class A11yBridge extends AccessibilityService {
         }
         if (bridge != null) {
             long now = SystemClock.elapsedRealtime();
+            boolean wakeBudget = false;
             for (A11yWatch watch : bridge.watches) {
                 A11yEditor.State state = A11yEditor.current().on(watch.display);
-                if (previous.on(watch.display) != state) {
+                A11yEditor.State before = previous.on(watch.display);
+                if (before != state) {
                     watch.schedule.editorChanged(now);
+                    wakeBudget |= before == A11yEditor.State.NONE;
                 } else if (state != A11yEditor.State.NONE) {
                     // A restart can be the same password or the next one. Match it before
                     // another field takes focus, without discarding an agreeing read.
                     watch.schedule.request(now);
+                }
+            }
+            // A password editor invalidates focus even before an input connection exists.
+            // Wake readers it held back only after releasing the schedule locks.
+            if (wakeBudget) {
+                synchronized (A11yBudget.SHARED) {
+                    A11yBudget.SHARED.notifyAll();
                 }
             }
         }
