@@ -23,6 +23,7 @@ import compare
 import composer
 import images
 import keys
+import ota_certs
 import packages
 import payload
 import remix
@@ -228,12 +229,20 @@ def main(argv):
             plan, patterns, removed, index = prepare_tree(cache / stock, args, manifest, directory)
         with remix.step("Sign everything"):
             log = args.work / "sign.log"
+            with ZipFile("unsigned.zip") as archive:
+                info = compare.parse_props(archive.read("META/misc_info.txt").decode())
+                expected = ota_certs.plan(archive, info)
             sign(directory, plan, log, args.other)
+            with ZipFile("signed.zip") as archive:
+                verified = ota_certs.verify_signed(archive, expected, directory)
         with remix.step("Assemble images"):
             assemble(cache / stock)
         with remix.step("Read the images back"):
             signed = audit.verify("signed.zip", directory, manifest, patterns, removed, index, args.other,
                                   lab_log_stream="seriallogging" in args.keep)
+            compare.unpack_boot(Path("result"), Path("audit"))
+            ota_certs.verify_images(verified, Path("audit/fs"), compare.ramdisk_files(Path("audit"), strict=True))
+            print("System and vendor boot carry the expected public update certificates.")
             sums = [f"{remix.sha256(p)}  {p.name}" for p in sorted(Path("result").glob("*.img"))]
             print("\n".join(sums))
             verify_composer(manifest["composer"])

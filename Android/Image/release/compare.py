@@ -150,6 +150,8 @@ def cpio(data, *, strict=False):
             yield name, contents
         elif strict and name.endswith(".ko"):
             raise ValueError(f"expected a regular module in vendor ramdisk: {name}")
+        elif strict and Path(name).name == "otacerts.zip":
+            raise ValueError("expected a regular otacerts.zip in vendor ramdisk")
     if strict and any(data[at:]):
         raise ValueError("truncated vendor ramdisk")
 

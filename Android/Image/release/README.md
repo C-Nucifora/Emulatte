@@ -99,6 +99,11 @@ archives and confirmed that it rejects the stock CI phone.
 
 The checks cover AVB hashes, signatures and chains with our key, the engine's own rules, [verify-images.sh](../verify-images.md) against the signed archive, the signer of every APK and APEX including nested APKs, the policy, the removed files and a search for published test keys. Signing changes the composer APEX, so the tool unpacks the signed one and compares every file in it with the APEX that went in.
 
+Before signing, the tool determines which update certificates each image
+needs from the unsigned target files. It checks every name and public
+certificate in the signed copies of `otacerts.zip`. It then compares those
+ZIPs byte for byte with the system image and vendor boot ramdisk.
+
 ## Services that report to the host
 
 Before signing, the tool removes three Cuttlefish services from the init scripts and deletes the programs that only they use. [services.py](services.py) holds the list.

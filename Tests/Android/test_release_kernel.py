@@ -115,7 +115,8 @@ class KernelTests(unittest.TestCase):
         self.assertEqual(list(kernel.compare.cpio(crc, strict=True)), self.ramdisk)
         for bad in (module[:-4], module[:-1], crc.replace(b"early\x00", b"later\x00"),
                     archive + b"partial", b"bad!" + archive,
-                    module[:6] + b"invalid!" + module[14:], entry("link.ko", b"other", 0o120777)):
+                    module[:6] + b"invalid!" + module[14:], entry("link.ko", b"other", 0o120777),
+                    entry("system/etc/security/otacerts.zip", b"other", 0o120777)):
             with self.assertRaisesRegex(ValueError, "ramdisk"):
                 list(kernel.compare.cpio(bad, strict=True))
 
