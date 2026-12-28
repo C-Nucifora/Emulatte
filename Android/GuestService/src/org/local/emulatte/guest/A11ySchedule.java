@@ -37,6 +37,7 @@ final class A11ySchedule {
     private boolean mAction;
     private BooleanSupplier mCommit;
     private BooleanSupplier mLaterCommit;
+    private boolean mLaterCovered;
     private BooleanSupplier mFocus;
     private long mAfterClick = NEVER;
     private boolean mDeferredClick;
@@ -133,13 +134,21 @@ final class A11ySchedule {
     synchronized void laterCommit(BooleanSupplier current) {
         if (!commitPending()) {
             mLaterCommit = current;
+            mLaterCovered = false;
             notifyAll();
         }
     }
 
-    /** A fresh walk covers everything confirmed before it starts. */
+    /** A clear can block or lose its reservation. Keep the request until admission. */
+    synchronized void clearingCache() {
+        mLaterCovered = mLaterCommit != null;
+    }
+
+    /** Android can have cached the old value before the clear even returns. */
     synchronized void startingFresh() {
-        mLaterCommit = null;
+        if (mLaterCovered) {
+            mLaterCommit = null;
+        }
     }
 
     private boolean laterPending() {

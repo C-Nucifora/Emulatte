@@ -411,6 +411,9 @@ final class A11yBudget {
                     }
                 }
                 // Keep our place in line. Recheck after the clear in case another read grew.
+                if (schedule != null) {
+                    schedule.clearingCache();
+                }
                 cache.clear(clear);
                 mFresh = true;
             }

@@ -25,11 +25,12 @@ final class TextInputServiceTest {
         NONE, DISPLAY, MOVED, CLOSED, NO_CARET, REFUSED, PASSWORD, CONNECTION, RESTART,
         FINISH, UNBIND, DETACH, REMOVE, TWO_FIELDS, EMBEDDED, WINDOW_MOVED,
         RESTART_SAME, RESTART_WINDOW_MOVED, RESTART_TWO_FIELDS,
-        STALE_EDITOR, STOPPED_UPDATES, AFTER_SNAPSHOT, DURING_WALK, BURST;
+        STALE_EDITOR, STOPPED_UPDATES, AFTER_SNAPSHOT, DURING_CLEAR, AFTER_CLEAR, DURING_WALK, BURST;
 
         boolean quietApp() {
             return switch (this) {
-                case STALE_EDITOR, STOPPED_UPDATES, AFTER_SNAPSHOT, DURING_WALK, BURST -> true;
+                case STALE_EDITOR, STOPPED_UPDATES, AFTER_SNAPSHOT, DURING_CLEAR, AFTER_CLEAR,
+                        DURING_WALK, BURST -> true;
                 default -> false;
             };
         }
@@ -128,7 +129,18 @@ final class TextInputServiceTest {
             check(polls <= 4);
             if (polls == 2) {
                 // The app sends no events. Its cached field changes only on a fresh read.
-                bridge.onClear = () -> name.text = first.text;
+                bridge.onClear = () -> {
+                    name.text = first.text;
+                    if (bridge.clears != 1) return;
+                    if (change == Change.DURING_CLEAR) type(12, "猫", false);
+                    if (change == Change.AFTER_CLEAR) {
+                        // Access is checked after the cache clear but before the first node.
+                        GuestApplication.onCheck = () -> {
+                            GuestApplication.onCheck = () -> {};
+                            type(12, "猫", false);
+                        };
+                    }
+                };
                 type(11, "é", false);
                 if (change == Change.DURING_WALK) {
                     // City follows Name, so the walk already copied the first value.
@@ -139,7 +151,10 @@ final class TextInputServiceTest {
             } else if (polls == 3) {
                 check(walks == 2 && name.text.equals("é"));
                 if (change == Change.STOPPED_UPDATES) first.renew = false;
-                if (change != Change.DURING_WALK) type(12, "猫", change == Change.STALE_EDITOR);
+                if (change != Change.DURING_WALK && change != Change.AFTER_CLEAR
+                        && change != Change.DURING_CLEAR) {
+                    type(12, "猫", change == Change.STALE_EDITOR);
+                }
                 check(first.text.equals("é猫"));
                 if (change == Change.BURST) type(13, "!", false);
             }
@@ -281,6 +296,7 @@ final class TextInputServiceTest {
                 if (change != Change.DETACH) Looper.take().run();
             }
         } finally {
+            GuestApplication.onCheck = () -> {};
             Os.onShutdown = null;
             ime.onDestroy();
             Looper.drain();

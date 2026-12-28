@@ -127,7 +127,25 @@ final class A11yStreamTest {
             equal(true, schedule.takeAction().getAsBoolean());
             equal(Long.MAX_VALUE, schedule.next());
             schedule.laterCommit(() -> true);
+            schedule.clearingCache();
             schedule.startingFresh();
+            equal(Long.MAX_VALUE, schedule.next());
+        });
+        test("schedule: a cache clear covers only earlier confirmations", () -> {
+            A11ySchedule schedule = new A11ySchedule(0);
+            schedule.take(0);
+            schedule.laterCommit(() -> true);
+            schedule.clearingCache();
+            // A lost reservation cannot consume the pending edit.
+            equal(0L, schedule.next());
+            schedule.clearingCache();
+            schedule.laterCommit(() -> true);
+            schedule.startingFresh();
+            schedule.finished(700, 700);
+            equal(1_400L, schedule.next());
+            equal(false, schedule.actionPending());
+            equal(A11ySchedule.Work.EDIT, schedule.take(1_400));
+            equal(true, schedule.takeAction().getAsBoolean());
             equal(Long.MAX_VALUE, schedule.next());
         });
         test("schedule: a stale later commit leaves unrelated work alone", () -> {
@@ -143,6 +161,7 @@ final class A11yStreamTest {
             equal(800L, schedule.next());
             equal(A11ySchedule.Work.REREAD, schedule.take(800));
             equal(true, schedule.takeAction().getAsBoolean());
+            schedule.clearingCache();
             schedule.startingFresh();
             equal(1_400L, schedule.next());
             equal(A11ySchedule.Work.REREAD, schedule.take(1_400));

@@ -1182,11 +1182,11 @@ watch or an ordinary read already due keeps its place. If only the edit
 cut short a slow screen's rest, other work waits until that rest ends.
 The watch receives only the identity of the input connection.
 
-Some apps accept text without sending an accessibility event. If the keyboard
-confirms more edits after a fresh read starts, the watch requests another
-fresh read after its usual rest. Edits confirmed before that read starts
-share it. The watch drops the request if the editor, focus, watch or grant
-changes. Password fields never request these reads.
+Some apps accept text without sending an accessibility event. Edits confirmed
+before Android starts clearing the cache share one fresh read. If the keyboard
+confirms another edit during the clear or later, the watch requests a fresh
+read after its usual rest. It drops the request if the editor, focus, watch
+or grant changes. Password fields never request these reads.
 
 One action can pass several waiting windows. Only the one that would have
 started gets priority automatically. Another window that could have started
