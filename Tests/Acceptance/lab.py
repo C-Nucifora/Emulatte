@@ -208,6 +208,8 @@ def parse_args(argv):
                        help="mix nested and flat siblings in the mac-commit text views")
     cases.add_argument("--burst", choices=("window", "manager"),
                        help="in mac-commit, type ten letters on one connection through 5702 or 5701")
+    cases.add_argument("--frame-times", action="store_true",
+                       help="time the lab typing marker in headless engine frames during a burst")
     accessibility_option(cases)
     cases.add_argument("--allow-temporary-pin", action="store_true",
                        help="set and clear a temporary PIN on an empty disposable guest")
@@ -224,6 +226,8 @@ def parse_args(argv):
         parser.error(f"--{args.view_layout}-views requires cases mac-commit")
     if getattr(args, "burst", None) and args.case != "mac-commit":
         parser.error("--burst requires cases mac-commit")
+    if getattr(args, "frame_times", False) and not args.burst:
+        parser.error("--frame-times requires cases mac-commit --burst")
     needs_engine = not getattr(args, "dry_run", False) and getattr(args, "case", None) != "installer-appop"
     if needs_engine and not args.runtime:
         parser.error("Specify --runtime for a live session")

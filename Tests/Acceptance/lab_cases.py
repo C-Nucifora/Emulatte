@@ -145,7 +145,7 @@ def browser_page(args):
 
 
 def launch_command(display, kind, revealed=False, animated=False, signup=False, form=0, page=None,
-                   *, layout=None):
+                   *, layout=None, typing_token=None):
     command = ["shell", "am", "start", "-W", "--display", str(display),
                "-f", "0x10008000"]
     if kind in ("restart", "views"):
@@ -162,6 +162,8 @@ def launch_command(display, kind, revealed=False, animated=False, signup=False, 
                     "--ez", "revealed", str(revealed).lower(), "--ez", "animated",
                     str(animated).lower(), "--ez", "signup", str(signup).lower(),
                     "--ei", "form", str(form)]
+        if typing_token is not None:
+            command += ["--ei", "typingToken", str(typing_token)]
         if layout:
             extra = {"grouped": "grouped", "mixed": "mixedViews"}[layout]
             command += ["--ez", extra, "true"]

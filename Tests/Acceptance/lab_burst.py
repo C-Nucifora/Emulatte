@@ -6,6 +6,7 @@ import threading
 import time
 
 from device_common import OPERATIONS, check_shape
+from lab_frames import TypingFrames
 from lab_window import fixture_session
 from protocol import receive, require, send_json
 
@@ -47,6 +48,8 @@ def type_burst(screen, field, role):
                 and node.get("enabled", True) is True
                 and node.get("password", False) is False and node.get("truncated", False) is False,
                 "Lost the focused lab field during typing")
+        if token is not None:
+            require(node.get("bounds") == bounds, "The typing marker moved")
         value = node.get("value", "")
         require(isinstance(value, str) and LETTERS.startswith(value) and seen <= len(value) <= len(sent),
                 "Unexpected lab field value during typing")
@@ -87,9 +90,11 @@ def type_burst(screen, field, role):
 
     with ExitStack() as stack:
         args = screen.args
+        token = getattr(args, "typing_token", None)
         with screen.changed:
             if screen.error:
                 raise screen.error
+            bounds = screen.nodes.get(field, {}).get("bounds")
             observe()
             screen.observe_focus = observe
             stack.callback(stop_observing)
@@ -98,6 +103,8 @@ def type_burst(screen, field, role):
         except KeyError as error:
             raise ValueError("Malformed lab editor event") from error
         check_shape(editor, EVENTS["editor"], "editor")
+        if token is not None:
+            probe = stack.enter_context(TypingFrames(args, bounds, token))
         sock.settimeout(args.timeout + screen.guest.timeout)
         reader = threading.Thread(target=read_replies)
         reader.start()
@@ -118,8 +125,9 @@ def type_burst(screen, field, role):
             if not screen.changed.wait_for(lambda: screen.error or len(replies) == len(sent),
                                            screen.guest.timeout):
                 raise TimeoutError(f"Waiting for applied {len(replies) + 1}")
+        frames = probe.finish(sent) if token is not None else None
     if screen.error:
         raise screen.error
     gaps = [(b - a) / 1_000_000 for a, b in zip(sent, sent[1:])]
     applied = [(b - a) / 1_000_000 for a, b in zip(sent, replies)]
-    return gaps, applied, (final - sent[-1]) / 1_000_000
+    return gaps, applied, (final - sent[-1]) / 1_000_000, frames

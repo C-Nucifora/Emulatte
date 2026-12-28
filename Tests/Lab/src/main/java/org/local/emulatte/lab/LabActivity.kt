@@ -55,7 +55,8 @@ class LabActivity : ComponentActivity() {
             "tree" -> setContentView(treeDetails(this))
             "views" -> setContentView(manyViews(this, animated,
                 grouped = intent.getBooleanExtra("grouped", false),
-                mixed = intent.getBooleanExtra("mixedViews", false)))
+                mixed = intent.getBooleanExtra("mixedViews", false),
+                token = intent.getIntExtra("typingToken", 0)))
             "long-text" -> setContentView(longText(this))
             "web", "web-list" -> {
                 val page = if (mode == "web-list") "list" else "form"

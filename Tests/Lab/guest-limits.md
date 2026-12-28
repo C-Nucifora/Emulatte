@@ -566,6 +566,37 @@ acknowledge dropped letters. `final_snapshot_ms` runs from the last send
 to the first complete accessibility snapshot with the exact text in the
 same focused field. None of these times measure screen rendering.
 
+### Time a typing change at the engine
+
+Use a disposable headless guest with the lab APK and the default 720 by
+1280 app panels. Close all other app windows. Add `--frame-times` to
+either burst run to time a marker drawn by the lab text field.
+
+```sh
+python3 -B "$SOURCE/Tests/Acceptance/lab.py" --runtime "$RUNTIME" --adb "$SERIAL" \
+  cases mac-commit --burst window --frame-times --allow-accessibility | tee "$LAB/typing-frames.jsonl"
+```
+
+Only the typing panel draws the marker. It contains a fresh session
+number and the length of the matching prefix of the ten test letters.
+The runner samples 40 pixels per frame at known positions. It checks
+the empty marker before sending, matches each event to its frame slot
+and requires the complete marker at the end. It saves no frames or
+editor contents. The normal lab field and the shipping app never draw
+the marker.
+
+`frameTimes.prefix_ms` measures each send to the first observed engine
+event with that exact prefix. A null means that prefix was never observed.
+`final_ms` starts at the tenth send. `change_gap_ms` measures the intervals
+between observed nonempty prefixes. Check `skipped`, `sequence_gaps` and
+`overtaken` for missed prefixes, gaps in the event stream and slots no
+longer safe to read. Android can draw several edits together.
+
+These times include the lab marker and the extra reader. They end on
+the Mac at the engine connection, before the app presents the frame.
+They exclude physical keyboard input and display refresh. Compare with
+an unmarked burst to check for measurement overhead.
+
 ### Compare a flat tree with nested views
 
 The default fixture puts 2,400 text views under one parent. To measure

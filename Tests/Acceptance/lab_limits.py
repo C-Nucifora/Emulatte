@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError as WorkerTimeout
 from contextlib import contextmanager, ExitStack, suppress
 import queue
 import re
+import secrets
 import socket
 from statistics import median
 import subprocess
@@ -344,7 +345,7 @@ def exercise(args, guest, displays):
             if focus is not None:
                 focuses.append(focus)
             if args.burst:
-                gaps, replies, final = type_burst(first, field, role)
+                gaps, replies, final, frames = type_burst(first, field, role)
             elif mac:
                 elapsed, received = commit_ms(first, field, n)
                 typing.append(elapsed)
@@ -374,6 +375,8 @@ def exercise(args, guest, displays):
         timings.update(listener=5702 if first.guest.window_port is not None else 5701, port=args.port,
                        send_gap_ms=spread(gaps), first_applied_ms=replies[0],
                        subsequent_applied_ms=spread(replies[1:]), final_snapshot_ms=final)
+        if frames is not None:
+            timings["frameTimes"] = frames
     elif mac:
         timings.update(commit_ms=spread(typing), applied_ms=spread(replies))
     else:
@@ -382,14 +385,17 @@ def exercise(args, guest, displays):
 
 
 def measure(cases, displays):
-    mac = cases.args.case == "mac-commit"
-    layout = cases.args.view_layout
+    args = Namespace(**vars(cases.args))
+    mac = args.case == "mac-commit"
+    layout = args.view_layout
+    args.typing_token = 1 + secrets.randbelow(0xffffff) if args.frame_times else None
     # Launch the typing panel last so Android directs the input method to it.
     for display in reversed(displays) if mac else displays:
-        output = adb(cases.args, *launch_command(display, "views", animated=True, layout=layout))
+        token = args.typing_token if display == args.display else None
+        output = adb(args, *launch_command(display, "views", animated=True, layout=layout, typing_token=token))
         require("Status: ok" in output, f"Could not start the views on display {display}")
-    with measurement(cases.args) as counters:
-        screens, heap, timings = exercise(cases.args, cases.lab.guest, displays)
+    with measurement(args) as counters:
+        screens, heap, timings = exercise(args, cases.lab.guest, displays)
     # All readers have joined. "cut" counts truncated final screens.
     # "cuts" lists every truncated frame, even if the next one was complete.
     sizes = [len(screen.nodes) for screen in screens]

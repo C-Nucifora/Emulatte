@@ -1427,6 +1427,45 @@ class CasesTest(unittest.TestCase):
         self.assertFalse(self.sim.screens)
         self.assertNotIn("text.attach", self.sim.operations)
 
+    def test_frame_times_require_a_burst_and_mark_only_the_typing_panel(self):
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.preview("mac-commit", "--frame-times")
+        self.assertNotIn("typingToken", self.preview("mac-commit", "--burst", "window"))
+        options = ("mac-commit", "--burst", "manager", "--frame-times", "--mixed-views")
+        plan = self.preview(*options)
+        self.assertEqual(plan.count("--ei typingToken"), 2)
+        self.assertIn("verify the empty marker", plan)
+        operation = self.sim.type_operation
+
+        def commit(peer, request):
+            result = operation(peer, request)
+            self.sim.refresh_trees()
+            return result
+
+        with patch.object(self.sim, "type_operation", commit), patch.object(lab_burst, "GAP_MS", 2), \
+                patch("lab_limits.secrets.randbelow", side_effect=[0, 0xfffffe]), \
+                patch("lab_burst.TypingFrames") as reader:
+            probe = reader.return_value.__enter__.return_value
+            probe.finish.side_effect = [dict(final_ms=12), dict(final_ms=28)]
+            reports = [r for r in self.run_cases(*options) if r.get("event") == "mac-commit"]
+        self.assertEqual([r["windows"] for r in reports], [1, 15])
+        self.assertEqual([r["frameTimes"] for r in reports], [dict(final_ms=12), dict(final_ms=28)])
+        marked = [cmd for cmd in self.commands if "typingToken" in cmd]
+        self.assertEqual(len(marked), 2)
+        self.assertEqual(reader.call_count, 2)
+        self.assertEqual(probe.finish.call_count, 2)
+        self.assertEqual(reader.return_value.__exit__.call_count, 2)
+        for i, token in enumerate((1, 0xffffff)):
+            cmd = marked[i]
+            args, bounds, actual = reader.call_args_list[i].args
+            self.assertEqual((args.port, args.display, actual), (1, reports[i]["active"]["display"], token))
+            self.assertEqual(bounds, [0, 3, 200, 4])
+            self.assertEqual(cmd[cmd.index("typingToken") + 1], str(token))
+            self.assertEqual(cmd[cmd.index("--display") + 1], str(args.display))
+            sent, = probe.finish.call_args_list[i].args
+            self.assertEqual(len(sent), 10)
+            self.assertTrue(all(a < b for a, b in zip(sent, sent[1:])))
+
     def test_burst_rejects_focus_loss_before_the_action_returns(self):
         args = Namespace(timeout=1, case="mac-commit", burst="manager")
         screen = lab_limits.Screen(None, args, "test", 19)
@@ -1510,6 +1549,7 @@ class CasesTest(unittest.TestCase):
                     self.assertGreaterEqual(row["first_applied_ms"], 18)
                     self.assertEqual(row["subsequent_applied_ms"]["count"], 9)
                     self.assertGreaterEqual(row["final_snapshot_ms"], 0)
+                    self.assertNotIn("frameTimes", row)
                     self.assertNotIn("commit_ms", row)
                 self.assertNotIn("abcdefghij", json.dumps(rows))
                 self.assertEqual(self.props["log.tag.EmulatteLab"], "INFO")
@@ -1640,7 +1680,7 @@ class CasesTest(unittest.TestCase):
                         lab_burst.type_burst(screen, 3, "textField")
                 else:
                     self.assertEqual(lab_burst.type_burst(screen, 3, "textField"),
-                                     ([103] * 9, [7] * 9 + [4_000], 125))
+                                     ([103] * 9, [7] * 9 + [4_000], 125, None))
                 sock.shutdown.assert_called_once_with(socket.SHUT_RDWR)
                 self.assertIsNone(screen.observe_focus)
 

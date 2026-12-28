@@ -1,6 +1,9 @@
 package org.local.emulatte.lab
 
 import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Rect
 import android.text.InputType
 import android.view.View
@@ -21,7 +24,7 @@ private val TEXT = "語".repeat(144)
  * A button, a field and as many text views as the guest reads, all on screen. The line at the top
  * changes ten times a second for two seconds of every three, so the guest also gets quiet moments.
  */
-fun manyViews(context: Context, animated: Boolean, grouped: Boolean, mixed: Boolean) = LinearLayout(context).apply {
+fun manyViews(context: Context, animated: Boolean, grouped: Boolean, mixed: Boolean, token: Int) = LinearLayout(context).apply {
     orientation = LinearLayout.VERTICAL
     fitsSystemWindows = true
     var clicks = 0
@@ -32,7 +35,8 @@ fun manyViews(context: Context, animated: Boolean, grouped: Boolean, mixed: Bool
         isAllCaps = false
         setOnClickListener { text = "Count ${++clicks}" }
     })
-    addView(EditText(context).apply {
+    val editor = if (token in 1..0xffffff) TypingField(context, token) else EditText(context)
+    addView(editor.apply {
         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         isSingleLine = true
     })
@@ -45,6 +49,29 @@ fun manyViews(context: Context, animated: Boolean, grouped: Boolean, mixed: Bool
                 line.postDelayed(this, if (tick % 20 == 0) 1_000L else 100L)
             }
         })
+    }
+}
+
+/** Draw the session and the known lab prefix in the same display list as the letters. */
+private class TypingField(context: Context, private val token: Int) : EditText(context) {
+    private val ink = Paint().apply { isAntiAlias = false }
+
+    override fun getAccessibilityClassName(): CharSequence = EditText::class.java.name
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val value = text
+        val length = if (value != null && "abcdefghij".startsWith(value)) value.length else 15
+        // lab_frames.py reads just the centre pixel of each cell, most significant bit first.
+        val bits = (0xb6L shl 32) or (token.toLong() shl 8) or
+            ((length shl 4) or (length xor 15)).toLong()
+        val left = (scrollX + width - 168).toFloat()
+        val top = (scrollY + 8).toFloat()
+        for (i in 0 until 40) {
+            ink.color = if ((bits and (1L shl (39 - i))) == 0L) Color.BLACK else Color.WHITE
+            val x = left + 4 * i
+            canvas.drawRect(x, top, x + 4, top + 4, ink)
+        }
     }
 }
 

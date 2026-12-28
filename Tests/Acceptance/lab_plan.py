@@ -214,8 +214,18 @@ def preview(args):
                 print("# Find the link Terms in the long text, press it and wait for Opened terms.")
             for count in (1, WINDOWS):
                 print(f"# Measure {count} window(s). Create the missing panels.")
-                print("# Start this on each panel. Stream this service's counters between two markers.")
-                launch("views", animated=True, layout=args.view_layout)
+                print("# Stream this service's counters between two markers.")
+                if args.frame_times:
+                    if count > 1:
+                        print("# Start this on the other panels.")
+                        launch("views", animated=True, layout=args.view_layout)
+                    print("# Start the typing panel last with a fresh nonzero 24-bit token.")
+                    launch("views", animated=True, layout=args.view_layout, typing_token="<token>")
+                    print("# Subscribe to this port on control.sock and verify the empty marker before typing.")
+                    print("# Match frame events to the marker and report missing prefixes separately.")
+                else:
+                    print("# Start this on each panel.")
+                    launch("views", animated=True, layout=args.view_layout)
                 shell("pidof", GUEST)
                 adb(*TRACE)
                 shell("log", "-p", "i", "-t", "EmulatteMeasure", "<start>")
