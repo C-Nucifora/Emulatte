@@ -48,7 +48,7 @@ private final class Recording: ImageTransport {
 
 @Suite("Hostile HTTPS server")
 struct HostileServerTests {
-  private func startServer(in fixture: Fixture) throws -> (Process, Int, Data) {
+  private func startServer(in fixture: Fixture, input: Pipe? = nil) throws -> (Process, Int, Data) {
     try fixture.run([
       "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "tls.pem", "-out",
       "cert.pem", "-subj", "/CN=localhost", "-days", "2", "-addext",
@@ -61,6 +61,7 @@ struct HostileServerTests {
     process.executableURL = URL(filePath: "/usr/bin/env")
     process.arguments = ["python3", "-B", "-c", Self.server]
     process.currentDirectoryURL = fixture.root
+    process.standardInput = input
     process.standardOutput = output
     try process.run()
     let line = String(decoding: output.fileHandleForReading.availableData, as: UTF8.self)
@@ -74,7 +75,8 @@ struct HostileServerTests {
   @Test func interruptedInstallResumesOverHTTPS() async throws {
     let fixture = try Fixture()
     _ = try fixture.make()
-    let (process, port, certificate) = try startServer(in: fixture)
+    let received = Pipe()
+    let (process, port, certificate) = try startServer(in: fixture, input: received)
     defer { process.terminate() }
     let session = URLSession(
       configuration: ImageSession.configuration, delegate: TrustTestServer(certificate),
@@ -85,13 +87,25 @@ struct HostileServerTests {
       root: fixture.storeRoot, keys: [fixture.key.publicKey], appVersion: "1.2.0",
       transport: ImageSession(session))
     let offer = try await store.release(at: url)
-    let installed = try await store.install(from: url, expecting: offer)
+    // A server that closes immediately can beat URLSession's first delivery.
+    // Wait for the store to write the first half of the large chunk before disconnecting.
+    let (events, sink) = AsyncStream.makeStream(of: ImageProgress.self)
+    let acknowledge = Task {
+      defer { try? received.fileHandleForWriting.close() }
+      for await event in events where event.step == .downloading && event.bytesDone >= 512 << 10 {
+        try received.fileHandleForWriting.write(contentsOf: Data([1]))
+        return
+      }
+    }
+    defer { acknowledge.cancel() }
+    let installed = try await store.install(from: url, expecting: offer, progress: sink)
+    try await acknowledge.value
     #expect(installed == offer)
     try fixture.check(store, sequence: 1)
     // A successful full restart would also produce the right images. Check the wire.
     let reply = try String(contentsOf: fixture.root.appending(path: "resumed"), encoding: .utf8)
     let offset = try #require(Int(reply))
-    #expect(offset > 0 && offset <= 512 << 10)
+    #expect(offset == 512 << 10)
   }
 
   // About 8 s, and 35 s with one thread for Swift tasks. Only the stall has a short timeout, 2 s.
@@ -146,7 +160,7 @@ struct HostileServerTests {
   }
 
   private static let server = """
-    import gzip, http.server, re, ssl, time
+    import gzip, http.server, re, ssl, sys, time
     from pathlib import Path
 
     # Made before the server listens, so that no request waits for it.
@@ -173,10 +187,12 @@ struct HostileServerTests {
                     # Close the connection halfway through the large super.img chunk.
                     reply(200, ("Content-Length", str(len(data))))
                     self.wfile.write(data[:512 << 10])
+                    if sys.stdin.buffer.read(1) == bytes([1]):
+                        Path("interrupted").touch()
                     self.close_connection = True
                 else:
                     match = re.fullmatch("bytes=([0-9]+)-", self.headers["Range"])
-                    if not match or not 0 < int(match[1]) <= 512 << 10:
+                    if not Path("interrupted").exists() or not match or int(match[1]) != 512 << 10:
                         return self.send_error(416)
                     start = int(match[1])
                     Path("resumed").write_text(str(start))
