@@ -48,6 +48,7 @@ class _MarkerFrames:
         self.token = token
         self.args = args
         self.port, self.display = args.port, args.display
+        self.background = {}  # Port to sequence. None until we receive the layout.
         self.ring = None
         self.ready = threading.Event()
         self.done = threading.Event()
@@ -62,7 +63,8 @@ class _MarkerFrames:
             sock = connect(stack, self.args.runtime / "control.sock", self.args.timeout)
             stream = stack.enter_context(sock.makefile("rb"))
             # A layout can precede the reply, so the reader handles both on this stream.
-            sock.sendall(f"subscribe {self.port}\n".encode())
+            ports = " ".join(map(str, (self.port, *self.background)))
+            sock.sendall(f"subscribe {ports}\n".encode())
             sock.settimeout(None)
             reader = threading.Thread(target=self._read, args=(stream,))
 
@@ -96,13 +98,17 @@ class _MarkerFrames:
                 require(line.endswith(b"\n"), "Incomplete engine event")
                 fields = line[:-1].decode().split(" ", 7)
                 kind = fields[0]
+                port = None
                 if kind in ("frames", "frame", "frames-off"):
                     require(len(fields) >= 2 and fields[1].isascii() and fields[1].isdecimal()
                             and int(fields[1]) < 16, "Invalid frame port")
-                    if int(fields[1]) != self.port:
+                    port = int(fields[1])
+                    if port != self.port and port not in self.background:
                         continue
                     require(all(n.isascii() and n.isdecimal() for n in fields[2:7]), "Invalid frame number")
-                if kind == "frames":
+                if port in self.background:
+                    self._background_frame(port, kind, fields)
+                elif kind == "frames":
                     require(self.ring is None, f"{self.kind.capitalize()} frame layout changed")
                     layout = Layout.parse(fields)
                     require((layout.width, layout.height) == PANEL, f"Wrong {self.kind} panel size")
@@ -117,7 +123,7 @@ class _MarkerFrames:
                     subscribed = True
                 elif kind == "error":
                     raise ValueError(f"Engine rejected the {self.kind} frame subscription")
-                if subscribed and self.last == 0:
+                if subscribed and self.last == 0 and all(self.background.values()):
                     self.ready.set()
                 if self.last == 10:
                     return
@@ -197,10 +203,32 @@ class TapFrames(_MarkerFrames):
     kind = "tap"
     x, y = 282, 482
 
-    def __init__(self, args, token):
+    def __init__(self, args, token, background=()):
         super().__init__(args, token)
+        for port in background:
+            require(type(port) is int and 1 <= port <= 15 and port != self.port
+                    and port not in self.background, "Invalid background port")
+            self.background[port] = None
+        self.events = dict.fromkeys(self.background, 0)
         self.armed = self.armed_at = None
         self.sent = []
+
+    def _background_frame(self, port, kind, fields):
+        # Keep the other panels rendering. Never open their shared memory.
+        previous = self.background[port]
+        if kind == "frames":
+            require(previous is None, "Background layout changed")
+            layout = Layout.parse(fields)
+            require((layout.width, layout.height) == PANEL, "Wrong background panel size")
+            self.background[port] = 0
+        elif kind == "frames-off":
+            raise ValueError("Background panel disconnected")
+        else:
+            require(previous is not None and len(fields) == 3 and previous < int(fields[2]) < 1 << 64,
+                    "Invalid background frame or missing layout")
+            self.background[port] = int(fields[2])
+            if self.last >= 1:
+                self.events[port] += 1
 
     def _decode(self, bits, when):
         if not bits.startswith(f"{0xd2:08b}"):
@@ -240,4 +268,8 @@ class TapFrames(_MarkerFrames):
     def finish(self, sent):
         require(self.armed is None and len(self.sent) == 10 and sent == self.sent,
                 "Expected the up times of ten completed taps")
-        return super().finish(sent)
+        result = super().finish(sent)
+        if self.background:
+            require(all(self.events.values()), "Background panel stalled between first and last tap")
+            result["background_frames"] = self.events
+        return result

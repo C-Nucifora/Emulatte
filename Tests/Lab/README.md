@@ -451,6 +451,40 @@ touch mapping and engine connection. The probe supplied the key events
 and focus change directly. Physical keyboard input, switching Mac windows
 and how a particular game responds still need separate checks.
 
+## Time taps in game frames
+
+Use the same private development guest setup as for [game controls](#check-game-controls).
+Keep the stock guest service and leave all app panels closed. Install
+both APKs from the matching lab bundle on a fresh disposable guest.
+
+```sh
+python3 -B "$SOURCE/Tests/Acceptance/lab.py" cases tap-frames --dry-run
+adb -s "$SERIAL" install -t EmulatteLab.apk
+adb -s "$SERIAL" install -t EmulattePacingGame.apk
+python3 -B "$SOURCE/Tests/Acceptance/lab.py" --runtime "$RUNTIME" --adb "$SERIAL" \
+  cases tap-frames
+```
+
+The runner sends ten centre taps through one engine connection. It repeats
+the run with 14 animated lab windows alongside the game. All panels use
+720 × 1280 pixels at 60 Hz. The runner waits for the matching game frame
+after each lift and spaces presses at least 200 ms apart to span the
+background animation's one-second pause. It stops the fixtures it launched
+and removes their panels after each run.
+
+The game draws a session marker and tap count on its moving surface.
+The reader checks 40 pixels per game frame and saves no images. It needs
+no accessibility access. Each background panel must send a fresh frame
+between the first and last responses. Only the game panel's pixels are read.
+
+Each `tap-frames` row gives the press spacing in `press_gap_ms`, the time
+between sending the press and lift in `down_to_up_ms` and the time from
+sending the lift to receiving its first matching engine frame event in
+`up_to_frame_ms`. Check `sequence_gaps` and `overtaken` for missed events
+and frames already being overwritten. Either can inflate the measured
+delay. `background_frames` counts events received per background port.
+Mac input processing and on-screen presentation are outside this test.
+
 ## Measure frame pacing
 
 Use a disposable, awake development guest with its stock service, user 0

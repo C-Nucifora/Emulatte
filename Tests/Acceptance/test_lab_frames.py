@@ -70,7 +70,7 @@ class FrameTestCase(unittest.TestCase):
                 peer.shutdown(socket.SHUT_WR)
             try:
                 with self.reader() as probe:
-                    self.assertEqual(peer.recv(100), b"subscribe 3\n")
+                    self.assertEqual(peer.recv(100), getattr(self, "subscribe", b"subscribe 3\n"))
                     yield probe, peer
             finally:
                 self.assertEqual(client.fileno(), -1)
@@ -185,7 +185,52 @@ class TapFrameTests(FrameTestCase):
     centre = (282, 482)
 
     def reader(self):
-        return TapFrames(self.args, TOKEN)
+        return TapFrames(self.args, TOKEN, getattr(self, "background", ()))
+
+    def test_only_counts_background_events_between_marked_responses(self):
+        self.background = (2, 5)
+        self.subscribe = b"subscribe 3 2 5\n"
+        before = LAYOUT.replace(b"3 19", b"2 19") + b"frame 2 1\n" + START
+        before += LAYOUT.replace(b"3 19", b"5 19") + b"frame 5 10\n"
+        for stalled in (False, True):
+            sequences = [n for i in range(1, 12) for n in (i, i)]
+            times = list(range(len(before.splitlines())))
+            for n in range(1, 11):
+                times.append(100 * n - 1)
+                if n == 2:
+                    times += [201, 202] if stalled else [201, 202, 203]
+                times.append(100 * n + 4)
+            with self.subTest(stalled=stalled), self.probe({1: tap(0)}, sequences, before, times) as (probe, peer):
+                for n, sent in enumerate(SENT, 1):
+                    probe.ring.data = Centres(probe.ring.layout, {(n + 1) % 3: tap(n)}, self.centre)
+                    probe.arm(n)
+                    line = b""
+                    if n == 2:
+                        line += b"frame 2 2\nframe 2 7\n"
+                        if not stalled:
+                            line += b"frame 5 11\n"
+                    peer.sendall(line + f"frame 3 {n + 1}\n".encode())
+                    probe.wait(n, sent)
+                if stalled:
+                    with self.assertRaisesRegex(ValueError, "stalled"):
+                        probe.finish(SENT)
+                else:
+                    self.assertEqual(probe.finish(SENT)["background_frames"], {2: 2, 5: 1})
+
+    def test_background_requires_fresh_frames_on_unchanged_panels(self):
+        for ports in ((0,), (3,), (16,), (1, 1), (True,)):
+            with self.assertRaises(ValueError):
+                TapFrames(self.args, TOKEN, ports)
+        self.background = (5,)
+        layout = LAYOUT.replace(b"3 19", b"5 19")
+        for events in (b"frame 5 2\n", layout + layout, layout + b"frames-off 5\n",
+                       layout.replace(b"1280", b"1281"), layout + b"frame 5 0\n",
+                       layout + b"frame 5 1\nframe 5 1\n"):
+            with self.subTest(events=events), self.assertRaises(ValueError), \
+                    self.probe({1: tap(0)}, [1, 1], events + START, eof=True):
+                self.fail("Accepted a missing or changed background layout")
+        with self.assertRaises(ConnectionError), self.probe({1: tap(0)}, [1, 1], START + layout, eof=True):
+            self.fail("Accepted a background without a frame")
 
     def test_times_ten_changes_including_a_frame_before_wait(self):
         sequences, times = [1, 1], [0, 1, 2]

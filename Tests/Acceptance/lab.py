@@ -197,7 +197,7 @@ def parse_args(argv):
                        help="print the steps and adb commands without contacting an engine or device")
     cases.add_argument("case", choices=("all", *CASES, "swipe", "service-off", "install-locked",
                                         "install-lock-pending", "tree", "limits", "mac-commit", "browser",
-                                        "installer-appop", "controls", "panel-reopen", *WINDOW_CASES),
+                                        "installer-appop", "controls", "tap-frames", "panel-reopen", *WINDOW_CASES),
                        nargs="?", default="all")
     cases.add_argument("--probe", type=Path, help="bundled EmulatteProbe.apk for the install lock cases")
     cases.add_argument("--controls-probe", type=Path, help="GameControlsProbe executable on the Mac")
@@ -238,6 +238,14 @@ def parse_args(argv):
 
 def main(argv=None):
     args = parse_args(argv)
+    if getattr(args, "case", None) == "tap-frames":
+        import lab_taps
+        if args.dry_run:
+            return lab_taps.preview()
+        require(args.adb, "Specify --adb for tap-frames")
+        args.runtime = args.runtime.absolute()
+        with ExitStack() as stack:
+            return lab_taps.run(Lab(stack, args), args, emit)
     if getattr(args, "case", None) == "controls":
         import lab_controls
         if args.dry_run:
