@@ -20,6 +20,7 @@ import compare
 import kernel
 import remix
 import sdk_payload
+import webview_credits
 from notice_index import SDK, index
 
 ROOTS = {"system": "system/system", "system_ext": "system_ext", "product": "product", "vendor": "vendor"}
@@ -95,6 +96,8 @@ def main(argv):
     parser.add_argument("--work", type=Path, help="release.py work directory, by default the release's parent")
     parser.add_argument("--compare-sdk", action="store_true",
                         help="compare SDK notice paths with cached Android target files offline")
+    parser.add_argument("--webview-credits", type=Path, metavar="FILE",
+                        help="save the verified WebView credits to a new file offline")
     args = parser.parse_args(argv)
     folder = args.release.resolve(strict=True)
     work = (args.work or folder.parent).resolve(strict=True)
@@ -102,9 +105,14 @@ def main(argv):
         parser.error("choose a work directory outside the repository")
     build, target = remix.DEFAULT_BUILD, remix.DEFAULT_TARGET
     cache = work / "cache" / f"{build}-{target}"
-    if args.compare_sdk:
+    credits = args.webview_credits.absolute() if args.webview_credits else None
+    if credits and credits.parent.resolve().is_relative_to(folder):
+        parser.error("save WebView credits outside the release folder")
+    offline = args.compare_sdk or credits is not None
+    if offline:
         kernel.check_images(folder)
         identity = compare.identity(folder)
+    if args.compare_sdk:
         pins, _, target_file = remix.pins(argparse.Namespace(build=build, target=target, guest_only=False))
         archive = cache / target_file
         remix.fetch(archive, *pins[target_file], offline=True)
@@ -112,18 +120,23 @@ def main(argv):
         os.chdir(tmp)
         os.environ.update(HOME=tmp, TMPDIR=tmp, TZ="UTC")
         with redirect_stdout(sys.stderr):
-            compare.tools(cache, offline=args.compare_sdk)
+            compare.tools(cache, offline=offline)
         compare.verified_boot(folder, Path(tmp))
         fs = Path("fs")
         fs.mkdir()
         for name in ROOTS:
             compare.out("fsck.erofs", f"--extract={fs}/{name}", f"lp/{name}_a.img")
-        report = inventory(fs, identity if args.compare_sdk else compare.identity(folder))
+        report = inventory(fs, identity if offline else compare.identity(folder))
         if args.compare_sdk:
             report["sdkPayload"] = sdk_payload.check(fs, archive, report["partitions"])
             report["targetFilesSha256"] = pins[target_file][0]
-            if compare.identity(folder) != identity:
-                raise ValueError("release images changed during the comparison")
+        if offline and compare.identity(folder) != identity:
+            raise ValueError("release images changed during the comparison")
+        if credits:
+            name = "/product/app/webview/webview.apk"
+            apk = sdk_payload.installed_path(fs, name, "files")
+            report["webviewCredits"] = webview_credits.inspect(apk, credits)
+            report["webviewCredits"]["apk"] = name
         os.chdir(work)
     print(json.dumps(report, indent=2))
 

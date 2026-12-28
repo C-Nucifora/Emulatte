@@ -255,7 +255,9 @@ Commits are the first 12 characters of the revision in `manifest_17174557.xml`. 
 | Other code inside APEX modules | Several | `manifest_17174557.xml` | **LGPL** texts appear in the notices. Which files they cover is **not established**. | Re-signed | **Not established** |
 | Nine eBPF programs in UprobeStats | `packages/modules/UprobeStats` | `f5f7b57e52aa` | Apache-2.0 headers and `GPL` loader tags | Programs unchanged | **Not established** |
 
-The FFmpeg revision that this Chromium tag pins, `4d96f67ec9ee`, sets its Android arm64 licence to "LGPL version 2.1 or later". The AOSP project for the prebuilt APK declares only a Unicode licence. WebView has no exact path in the partition index. Inside the APK, resource 41561 in the resource pack contains 843 credits. The pack matched the original after signing. We have yet to check those credits against the dependencies of that build.
+The FFmpeg revision that this Chromium tag pins, `4d96f67ec9ee`, sets its Android arm64 licence to "LGPL version 2.1 or later". The AOSP project for the prebuilt APK declares only a Unicode licence. WebView has no exact path in the partition index.
+
+The [WebView credits](../Android/Image/release/README.md#save-webview-credits) in resource 41561 contain 843 entries under 830 distinct titles. The original APK and the signed test image yielded identical HTML, 20,685,530 bytes with SHA-256 `d60dfd89d622bc601f9d90cddce9c5c01e6206a6190c90e29a968904b8f70fa3`. The list includes FFmpeg and Blink. We still need to establish which dependencies went into this arm64 build and how to rebuild and relink them.
 
 The notice scan found the uppercase GNU Lesser or Library General Public License phrase in 21 of the 91 APEX notices. The earlier inventory counted 24 modules with LGPL texts. A literal search can miss formatted text and match a passing reference. Neither count identifies the covered files.
 

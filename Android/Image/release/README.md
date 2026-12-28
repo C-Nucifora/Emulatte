@@ -390,6 +390,32 @@ number of APK entries compared. `targetFilesSha256` identifies the input
 archive. A match tells you which files survived signing. Read the library
 declarations separately.
 
+### Save WebView credits
+
+The partition index omits WebView. For build 17174557, extract the credits
+from the signed APK on the Linux builder. Use a new file outside the image
+folder. This runs offline with the cached JDK and OTA tools. Install the
+`brotli` Python module or command first.
+
+```sh
+Android/Image/release/notices.py "$RELEASE" --work "$HOME/emulatte-release" \
+  --webview-credits "$RELEASE.webview.bin" > "$RELEASE.notices.json"
+```
+
+You can combine this with `--compare-sdk`. To check the original APK from
+the target files separately, run the following command.
+
+```sh
+Android/Image/release/webview_credits.py PRODUCT/app/webview/webview.apk
+```
+
+Compare `pakSha256` and `htmlSha256` with the values under `webviewCredits`
+in the image report. Re-signing changes `apkSha256`. The reader checks the
+resource pack before decompressing resource 41561, then verifies the
+length and hash of the original HTML. Treat the saved bytes as data. Review
+the licence texts and the actual [WebView dependencies](../../../Docs/Licences.md#android-image)
+before distributing them.
+
 ### Trace SDK library inputs
 
 Use the [SPDX inventory](https://ci.android.com/builds/submitted/17174557/aosp_cf_arm64_only_phone-userdebug/1/raw/sbom/sbom.spdx.json)

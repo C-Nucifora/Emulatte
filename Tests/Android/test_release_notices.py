@@ -2,11 +2,13 @@
 
 import gzip
 import hashlib
+import io
 import json
 import os
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 from zipfile import ZipFile
@@ -63,6 +65,41 @@ class NoticeTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
                 notices.main(args)
             command.assert_not_called()
+
+    def test_webview_credits_use_the_verified_product_and_original_output_path(self):
+        folder = self.fs / "images"
+        for name in notices.kernel.IMAGES:
+            put(folder / name, b"image")
+        name = "/product/app/webview/webview.apk"
+        output = self.fs.resolve() / "credits.bin"
+
+        def unpack(command, destination, image):
+            self.assertEqual(command, "fsck.erofs")
+            partition = Path(destination.removeprefix("--extract="))
+            self.assertEqual(image, f"lp/{partition.name}_a.img")
+            root = partition / "system" if partition.name == "system" else partition
+            put(root / "etc/NOTICE.xml.gz", gzip.compress(b"<licenses/>"))
+            if partition.name == "product":
+                put(partition / "app/webview/webview.apk", b"test WebView")
+
+        def extract(apk, path):
+            self.assertEqual(apk.read_bytes(), b"test WebView")
+            self.assertEqual(path, output)
+            return {"entries": 3, "apk": str(apk)}
+
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(self.fs)
+        stdout = io.StringIO()
+        with patch.dict(os.environ), redirect_stdout(stdout), patch.object(notices.compare, "tools") as tools, \
+                patch.object(notices.compare, "verified_boot") as verify, \
+                patch.object(notices.compare, "out", side_effect=unpack), \
+                patch.object(notices.webview_credits, "inspect", side_effect=extract):
+            notices.main([str(folder), "--webview-credits", output.name])
+        verify.assert_called_once()
+        self.assertTrue(tools.call_args.kwargs["offline"])
+        report = json.loads(stdout.getvalue())
+        self.assertEqual(report["webviewCredits"], {"entries": 3, "apk": name})
+        self.assertNotIn("sdkPayload", report)
 
     def test_exact_paths_across_all_five_program_directories(self):
         for folder in notices.PROGRAMS:
