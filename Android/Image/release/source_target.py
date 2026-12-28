@@ -20,6 +20,7 @@ if __name__ == "__main__":
 import compare
 import images
 import keys
+import ota_certs
 import remix
 import sdk_payload
 import services
@@ -34,7 +35,6 @@ VENDOR = "VENDOR/build.prop"
 MISC = "META/misc_info.txt"
 APK = "META/apkcerts.txt"
 APEX = "META/apexkeys.txt"
-OTA = "META/otakeys.txt"
 USERDATA = "IMAGES/userdata.img"
 PACKAGE_SUFFIXES = (".apk", ".apex", ".capex")
 PATCH_LEVEL = "2026-12-05"
@@ -260,10 +260,6 @@ def signing(archive, files, manifest, blockers):
             overlays[path] = cert
         if name in platform and cert != target.PLATFORM:
             blockers.append(f"{path} lacks the platform certificate registration")
-    if OTA in files:
-        for pem in archive.read(OTA).decode().split():
-            if not pem.endswith(".x509.pem") or pem.removesuffix(".x509.pem") not in certificates:
-                blockers.append(f"{OTA} has no replacement certificate for {pem!r}")
     blockers.extend(f"{path} has no replacement certificate for {cert!r}" for path, cert in unknown.items())
     blockers.extend(f"{path} has no replacement payload key for {key!r}" for path, key in payload_keys.items())
 
@@ -286,7 +282,7 @@ def inspect(path, build_number=None):
         with ZipFile(path) as archive:
             files = members(archive, blockers)
             manifest = json.loads((remix.HERE / "payload.json").read_text())
-            required = {SYSTEM, PRODUCT_PROPS, VENDOR, MISC, APK, APEX, OTA, "OTA/android-info.txt",
+            required = {SYSTEM, PRODUCT_PROPS, VENDOR, MISC, APK, APEX, "OTA/android-info.txt",
                         "BOOT/kernel", system_other.FSTAB, system_other.KEY, "SYSTEM/framework/framework-res.apk",
                         "SYSTEM_EXT/overlay/EmulatteFrameworkOverlay.apk", f"VENDOR/apex/{compare.COMPOSER}"}
             required.update(f"{app['partition'].upper()}/priv-app/{app['name']}/{app['name']}.apk"
@@ -306,7 +302,12 @@ def inspect(path, build_number=None):
                 if build_number is not None and number != build_number:
                     blockers.append(f"expected BUILD_NUMBER {build_number!r}, found {number!r}")
             if MISC in files:
-                report.update(metadata(dict(assignments(archive, MISC)), blockers))
+                info = dict(assignments(archive, MISC))
+                report.update(metadata(info, blockers))
+                try:
+                    report["otaCertificates"] = ota_certs.plan(archive, info)
+                except ValueError as error:
+                    blockers.append(str(error))
             if {APK, APEX} <= files:
                 report["signing"] = signing(archive, files, manifest, blockers)
             report["policy"] = source_policy.inspect(archive, files, blockers)

@@ -56,6 +56,13 @@ and userdata template hashes, checks the Android 17 product, patch levels,
 debug settings, partitions and rollback indexes, and looks up the installed
 APK and APEX signing entries in [the replacement key list](keys.txt).
 It reads key names from build metadata and needs no private keys.
+The `otaCertificates` section lists the expected public certificates in
+the system and vendor boot copies of `otacerts.zip`. An empty
+`META/otakeys.txt` selects the default certificate. A missing file,
+an unmapped key or a duplicate certificate blocks signing.
+The two copies can differ when the build specifies `extra_ota_keys`
+or `extra_recovery_keys`.
+
 The [pinned phone product](https://android.googlesource.com/device/google/cuttlefish/+/2258630a0f683a875b0d84c387e9c4cddd69c406/shared/device.mk#637)
 disables compressed APEX packages. The inspector, signing plan, image
 audit and update comparison reject an installed `.capex` file.

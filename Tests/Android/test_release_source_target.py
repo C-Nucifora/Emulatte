@@ -18,10 +18,13 @@ import target
 
 PRODUCT, DEVICE = target.PLAYER
 PLATFORM = target.PLATFORM
-DEFAULT = "build/make/target/product/security/testkey"
+SECURITY = "build/make/target/product/security/"
+DEFAULT = SECURITY + "testkey"
 HARDWARE = "hardware/interfaces/apexkey/com.android.hardware"
 RRO = f"framework-res__{PRODUCT}__auto_generated_rro_product.apk"
 OVERLAY = "EmulatteFrameworkOverlay.apk"
+SYSTEM_CERTS = "SYSTEM/etc/security/otacerts.zip"
+RECOVERY_CERTS = "VENDOR_BOOT/RAMDISK/system/etc/security/otacerts.zip"
 COMPOSER = "com.android.hardware.graphics.composer.ranchu.apex"
 PARTITIONS = "odm odm_dlkm product system system_dlkm system_ext vendor vendor_dlkm"
 SLOTS = {"boot": 2, "init_boot": 3, "vbmeta_system": 1, "vbmeta_system_dlkm": 5, "vbmeta_vendor_dlkm": 4}
@@ -57,6 +60,7 @@ def player():
         "VENDOR/build.prop": (f"ro.product.vendor.name={PRODUCT}\nro.product.vendor.device={DEVICE}\n"
                               "ro.vendor.build.security_patch=2026-12-05\nro.vendor.boot_security_patch=2026-12-05\n"),
         "META/misc_info.txt": misc, "META/otakeys.txt": DEFAULT + ".x509.pem", "OTA/android-info.txt": "board",
+        SYSTEM_CERTS: "replaced", RECOVERY_CERTS: "replaced",
         "META/apkcerts.txt": "".join(f'name="{Path(p).name}" certificate="{key}.x509.pem" '
                                     f'private_key="{key}.pk8" partition="{p.split("/")[0].lower()}"\n'
                                     for p, key in apks.items()),
@@ -124,6 +128,60 @@ class SourceTarget(unittest.TestCase):
         self.assertEqual(signing["nonPlatformRepackOverlays"], ["SYSTEM_EXT/overlay/" + OVERLAY])
         self.assertEqual(self.path.read_bytes(), before)
         self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    def test_empty_ota_list_selects_only_the_mapped_default(self):
+        for value in ("", "  \n", DEFAULT + ".x509.pem"):
+            with self.subTest(value):
+                self.files["META/otakeys.txt"] = value
+                self.write()
+                self.assertEqual(self.cli(0)["otaCertificates"],
+                                 {SYSTEM_CERTS: ["releasekey.x509.pem"], RECOVERY_CERTS: ["releasekey.x509.pem"]})
+        self.files["META/otakeys.txt"] = ""
+        self.files["META/misc_info.txt"] += f"default_system_dev_certificate={PLATFORM}\n"
+        self.write()
+        self.assertEqual(self.cli(0)["otaCertificates"][SYSTEM_CERTS], ["platform.x509.pem"])
+
+    def test_explicit_ota_list_and_partition_specific_extras(self):
+        self.files["META/otakeys.txt"] = f"{PLATFORM}.x509.pem\n{DEFAULT}.x509.pem\n"
+        self.files["META/misc_info.txt"] += ("default_system_dev_certificate=unused\n"
+                                             f"extra_ota_keys={SECURITY}media\n"
+                                             f"extra_recovery_keys={SECURITY}shared\n")
+        self.write()
+        common = ["platform.x509.pem", "releasekey.x509.pem"]
+        self.assertEqual(self.cli(0)["otaCertificates"],
+                         {SYSTEM_CERTS: common + ["media.x509.pem"], RECOVERY_CERTS: common + ["shared.x509.pem"]})
+
+    def test_ota_names_cannot_skip_the_replacement_table(self):
+        for field in ("default_system_dev_certificate", "extra_ota_keys", "extra_recovery_keys"):
+            for wrong in ("/private/secret", PLATFORM + ".x509.pem"):
+                with self.subTest(field=field, wrong=wrong):
+                    self.files = player()
+                    self.files["META/otakeys.txt"] = ""
+                    self.files["META/misc_info.txt"] += f"{field}={wrong}\n"
+                    errors = self.blockers()
+                    self.assertIn(field, errors)
+                    self.assertNotIn(wrong, errors)
+        for value in (PLATFORM, DEFAULT + ".x509.pem " + DEFAULT + ".x509.pem"):
+            self.files = player()
+            self.files["META/otakeys.txt"] = value
+            self.assertIn("META/otakeys.txt", self.blockers())
+        self.files = player()
+        self.files["META/misc_info.txt"] += f"extra_recovery_keys={DEFAULT}\n"
+        self.assertIn("duplicate", self.blockers())
+
+    def test_update_list_and_both_replacement_paths_are_required(self):
+        for path in ("META/otakeys.txt", SYSTEM_CERTS, RECOVERY_CERTS):
+            with self.subTest(path):
+                self.files = player()
+                del self.files[path]
+                self.assertIn(path, self.blockers())
+                link = ZipInfo(path)
+                link.external_attr = 0o120777 << 16
+                self.files[link] = "target"
+                self.assertIn(path, self.blockers())
+        self.files = player()
+        self.files["BOOT/other/otacerts.zip"] = "third copy"
+        self.assertIn("otacerts.zip", self.blockers())
 
     def test_check_build_number_inside_archive(self):
         self.write()
