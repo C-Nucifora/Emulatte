@@ -45,10 +45,12 @@ class RawSuper(Scratch):
         # liblp geometry, one nonzero fill, a hole, a second partition and a trailing hole.
         first = bytes(4096) + b"gDla".ljust(4096, b"x")
         second = b"partition".ljust(4096, b"y")
-        self.expanded = first + b"abcd" * 1024 + bytes(2 << 20) + second + bytes(2 << 20)
+        # APFS can allocate a shorter trailing gap in full.
+        tail_bytes = 16 << 20
+        self.expanded = first + b"abcd" * 1024 + bytes(2 << 20) + second + bytes(tail_bytes)
         self.sparse = struct.pack("<I4H4I", 0xed26ff3a, 1, 0, 28, 12, 4096, len(self.expanded) // 4096, 5, 0)
         for kind, blocks, data in ((0xcac1, 2, first), (0xcac2, 1, b"abcd"), (0xcac3, 512, b""),
-                                   (0xcac1, 1, second), (0xcac3, 512, b"")):
+                                   (0xcac1, 1, second), (0xcac3, tail_bytes // 4096, b"")):
             self.sparse += struct.pack("<2H2I", kind, 0, blocks, 12 + len(data)) + data
         self.image.write_bytes(self.sparse)
 
