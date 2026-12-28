@@ -12,6 +12,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.lang.management.ManagementFactory;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -711,22 +712,16 @@ final class A11yBudgetTest {
         A11ySchedule schedule = new A11ySchedule(0);
         schedule.take(0);
         schedule.committed(() -> true);
-        CountDownLatch claimed = new CountDownLatch(1);
         try (A11yBudget.Read edit = budget.new Read(true)) {
-            FutureTask<Boolean> task = new FutureTask<>(() -> edit.enter(0, cache, () -> true,
-                    () -> {
-                        claimed.countDown();
-                        return false;
-                    }, 0, schedule));
+            FutureTask<Boolean> task = new FutureTask<>(
+                    () -> edit.enter(0, cache, () -> true, CACHED, 0, schedule));
             Thread reader = new Thread(task, "edit waiting for cache");
             try {
                 synchronized (cache) {
                     reader.start();
-                    await(claimed);
-                    synchronized (budget) {
-                        check(!task.isDone() && !schedule.actionPending());
-                        schedule.laterCommit(() -> true);
-                    }
+                    awaitCache(reader, cache);
+                    check(!schedule.actionPending());
+                    schedule.laterCommit(() -> true);
                 }
                 check(task.get(5, TimeUnit.SECONDS) && edit.fresh());
                 schedule.startingFresh();
@@ -738,6 +733,23 @@ final class A11yBudgetTest {
             }
         }
         check(budget.available() == A11yBudget.READ);
+    }
+
+    // Claiming the edit alone is too early. The reader must have reached Cache.clear().
+    private static void awaitCache(Thread reader, A11yBudget.Cache cache) {
+        var threads = ManagementFactory.getThreadMXBean();
+        long start = System.nanoTime();
+        while (System.nanoTime() - start < TimeUnit.SECONDS.toNanos(5)) {
+            var info = threads.getThreadInfo(reader.getId());
+            check(info != null);
+            if (info.getThreadState() == Thread.State.BLOCKED
+                    && info.getLockOwnerId() == Thread.currentThread().getId()
+                    && info.getLockInfo().getIdentityHashCode() == System.identityHashCode(cache)) {
+                return;
+            }
+            Thread.yield();
+        }
+        throw new AssertionError("Reader did not wait for the cache");
     }
 
     /** A click fits as soon as the edit ahead of it expires, even if no memory is released. */
