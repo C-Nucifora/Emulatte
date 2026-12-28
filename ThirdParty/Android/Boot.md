@@ -65,6 +65,32 @@ before distributing this binary. The standalone exception concerns
 applications that call U-Boot through its jump table. The build compiles
 `libxbc` into U-Boot. Including both licences does not resolve that issue.
 
+The standalone rebuild matched both the deployed file and the complete
+symbol map. Its linker map places the two functions in `libxbc/libxbc.o`
+and the [GPLv2-only random number driver](https://android.googlesource.com/platform/external/u-boot/+/9d63f7b17f6915f6fccf9f7941df675449466b27/drivers/rng/smccc_trng.c#1)
+in `rng/smccc_trng.o`. The licence guide treats `GPL-2.0` without a plus
+sign as version 2 only.
+
+### Embedded program and logo
+
+We compared these files byte for byte with the ranges named in the
+[symbol map](https://android.googlesource.com/device/google/cuttlefish_prebuilts/+/20b21be88b5631b7fc8d76c64bfa4c1a068ef0e9/bootloader/crosvm_aarch64/System.map#2357).
+
+| Offset in `u-boot.bin` | Bytes | Source or build output |
+| --- | ---: | --- |
+| `0x79be0` | 8,362 | `lib/efi_loader/helloworld.efi` |
+| `0x7bc90` | 6,932 | `drivers/video/u_boot_logo.bmp` |
+
+The [EFI sample](https://android.googlesource.com/platform/external/u-boot/+/9d63f7b17f6915f6fccf9f7941df675449466b27/lib/efi_loader/helloworld.c#1)
+includes the freestanding helpers, ARM64 startup and relocation code.
+Keep their sources, the linker script and the [notices](U-Boot/NOTICE).
+
+The source tree also carries an [SVG logo](https://android.googlesource.com/platform/external/u-boot/+/9d63f7b17f6915f6fccf9f7941df675449466b27/tools/logos/u-boot_logo.svg#2)
+by Heinrich Schuchardt under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+The [embedded bitmap](https://android.googlesource.com/platform/external/u-boot/+/9d63f7b17f6915f6fccf9f7941df675449466b27/drivers/video/u_boot_logo.bmp)
+has different lettering and background. Confirm its provenance, attribution
+and any ShareAlike requirements before distribution.
+
 ### Other components
 
 The [notices](U-Boot/NOTICE) group matching attributions by source file
@@ -78,13 +104,16 @@ identified from the map, source headers and build rules.
   [MIT](U-Boot/Licenses/mit.txt) texts. U-Boot's MIT file credits EPAM
   Systems. The notices preserve the Android and Chromium credits.
 - The [hash table](https://android.googlesource.com/platform/external/u-boot/+/9d63f7b17f6915f6fccf9f7941df675449466b27/lib/hashtable.c#1)
-  specifies [LGPL 2.1](U-Boot/Licenses/lgpl-2.1.txt) or later. Review
-  the GPL conversion or relinking terms for the combination.
+  specifies [LGPL 2.1](U-Boot/Licenses/lgpl-2.1.txt) or later. The
+  [sorting routine](https://android.googlesource.com/platform/external/u-boot/+/9d63f7b17f6915f6fccf9f7941df675449466b27/lib/qsort.c#1)
+  names version 2.1. Both appear in the linker map. The dependency files
+  also list `include/search.h`, `include/bcd.h` and `include/u-boot/sha1.h`.
+  Review the header terms, GPL conversion and relinking options.
 - The [device tree library](https://android.googlesource.com/platform/external/dtc/+/6ab7e35a241f6b1513c4701c66fe479ab040eafb/libfdt/fdt.c#1)
   offers GPLv2 or later or BSD two-clause terms. U-Boot imports it from
   a separate project.
 
 Use the [bootloader build manifest](https://ci.android.com/builds/submitted/16106771/u-boot_crosvm_aarch64/1/raw/manifest_16106771.xml)
 for the external sources and the [ARM64 build rules](https://android.googlesource.com/platform/external/u-boot/+/9d63f7b17f6915f6fccf9f7941df675449466b27/BUILD.bazel#15)
-for the configuration fragments. Check the final link inputs and embedded
-programs before deciding which other notices apply.
+for the configuration fragments. Repeat the link and notice review for
+the final release.

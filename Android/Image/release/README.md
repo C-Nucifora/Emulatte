@@ -475,8 +475,9 @@ open even if both checks pass.
 On x86-64 Linux, use Bash, GNU Make, a host C development environment,
 Python 3.10 or later, Perl, Flex, Bison, bc, xxd, the device tree compiler,
 curl and GNU tar. Start in the Emulatte checkout. Set `WORK` to a new
-absolute path without spaces, outside any Git checkout. The four exports
-and the build occupied about 3 GiB on Ubuntu 22.04.
+absolute path without spaces, outside any Git checkout. The unpacked
+sources, tools and build occupied 1.9 GiB on Ubuntu 22.04. Keeping the
+compressed archives separately took another 1.1 GiB.
 
 ```bash
 set -euo pipefail
