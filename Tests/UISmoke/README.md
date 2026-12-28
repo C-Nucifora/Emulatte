@@ -184,7 +184,13 @@ sends Command-Delete.
   and fits the eleven buttons into fewer columns. It reads their positions
   through Accessibility.
   It also declines **Show Android System** with **Not Now** after a failed refresh.
-* On the hosted Mac, the driver sends two local APKS files to the running
+* On the hosted Mac, the [installer walk](installer.py) adds a dummy
+  `ffmpeg` executable to two temporary copies of the [control APK](../Fixtures/bundletool-1.18.3/).
+  For `lib/x86/ffmpeg`, the installer lists `x86`, explains that Android
+  requires `arm64-v8a` and offers no **Install…** button. For
+  `lib/arm64-v8a/ffmpeg`, it lists `arm64-v8a` and enables **Install…**.
+  The driver removes both copies without sending either to Android.
+* The driver then sends two local APKS files to the running
   manager. The installer selects the base and install-time asset pack for
   the first. The driver checks refusal while locked, cancellation in
   Android and an incompatible package. The last refusal must leave out
