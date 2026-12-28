@@ -24,7 +24,15 @@ final class TextInputServiceTest {
     private enum Change {
         NONE, DISPLAY, MOVED, CLOSED, NO_CARET, REFUSED, PASSWORD, CONNECTION, RESTART,
         FINISH, UNBIND, DETACH, REMOVE, TWO_FIELDS, EMBEDDED, WINDOW_MOVED,
-        RESTART_SAME, RESTART_WINDOW_MOVED, RESTART_TWO_FIELDS;
+        RESTART_SAME, RESTART_WINDOW_MOVED, RESTART_TWO_FIELDS,
+        STALE_EDITOR, STOPPED_UPDATES, AFTER_SNAPSHOT, DURING_WALK, BURST;
+
+        boolean quietApp() {
+            return switch (this) {
+                case STALE_EDITOR, STOPPED_UPDATES, AFTER_SNAPSHOT, DURING_WALK, BURST -> true;
+                default -> false;
+            };
+        }
 
         boolean endsInput() { return this == FINISH || this == UNBIND; }
         boolean restartFirst() {
@@ -98,9 +106,48 @@ final class TextInputServiceTest {
         Looper.drain();
     }
 
+    private void type(int seq, String text, boolean stale) {
+        try {
+            commit(seq, text);
+            if (stale) start(next, false, false);
+            confirm();
+            check(event("applied").opt("seq").equals((long) seq));
+            if (stale) {
+                Looper.take().run(); // The replacement's initial probe.
+                Looper.drain();
+            }
+        } catch (Exception e) {
+            throw new AssertionError(e);
+        }
+    }
+
     private boolean poll(Change change, AccessibilityNodeInfo form, AccessibilityNodeInfo name) throws Exception {
         if (++polls == 1) return false; // Observe one focused field first.
         A11ySchedule schedule = bridge.watches.iterator().next().schedule;
+        if (change.quietApp()) {
+            check(polls <= 4);
+            if (polls == 2) {
+                // The app sends no events. Its cached field changes only on a fresh read.
+                bridge.onClear = () -> name.text = first.text;
+                type(11, "é", false);
+                if (change == Change.DURING_WALK) {
+                    // City follows Name, so the walk already copied the first value.
+                    city.onRead = () -> {
+                        if (walks == 2) type(12, "猫", false);
+                    };
+                }
+            } else if (polls == 3) {
+                check(walks == 2 && name.text.equals("é"));
+                if (change == Change.STOPPED_UPDATES) first.renew = false;
+                if (change != Change.DURING_WALK) type(12, "猫", change == Change.STALE_EDITOR);
+                check(first.text.equals("é猫"));
+                if (change == Change.BURST) type(13, "!", false);
+            }
+            long due = schedule.next();
+            if (due == Long.MAX_VALUE) return true;
+            SystemClock.asleep += Math.max(0, due - SystemClock.elapsedRealtime());
+            return false;
+        }
         if (polls == 2) {
             // A late refusal must disconnect only the editor that refused.
             first.renew = change != Change.CLOSED && change != Change.RESTART;
@@ -215,8 +262,17 @@ final class TextInputServiceTest {
                 ByteArrayOutputStream frames = new ByteArrayOutputStream();
                 A11yWatch.stream(bridge, new Displays(bridge),
                         new JSONObject(Map.of("display", 7, "grant", "test")), null, frames);
-                check(polls == (change.rereadsFocus() ? 3 : 2));
                 String wire = frames.toString(StandardCharsets.UTF_8);
+                if (change.quietApp()) {
+                    boolean fresh = change != Change.STALE_EDITOR && change != Change.STOPPED_UPDATES;
+                    check(wire.contains("\"value\":\"é\""));
+                    check(wire.contains("\"value\":\"é猫\"") == (fresh && change != Change.BURST));
+                    check(wire.contains("\"value\":\"é猫!\"") == (change == Change.BURST));
+                    check(walks == (fresh ? 3 : 2));
+                    check(bridge.clears == (fresh ? 2 : 1));
+                } else {
+                    check(polls == (change.rereadsFocus() ? 3 : 2));
+                }
                 check(wire.contains("snapshot") && wire.contains("Name") == !password);
                 check(wire.contains("\"password\":true") == password);
             } finally {

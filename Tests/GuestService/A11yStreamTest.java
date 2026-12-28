@@ -112,6 +112,42 @@ final class A11yStreamTest {
             equal(1_400L, schedule.next());
             equal(A11ySchedule.Work.REREAD, schedule.take(1_400));
         });
+        test("schedule: later commits share a fresh read after normal rest", () -> {
+            A11ySchedule schedule = new A11ySchedule(0);
+            schedule.take(0);
+            schedule.laterCommit(() -> true);
+            schedule.finished(700, 700);
+            schedule.laterCommit(() -> true);
+            equal(false, schedule.actionPending());
+            equal(1_400L, schedule.next());
+            equal(A11ySchedule.Work.NONE, schedule.take(1_399));
+            equal(A11ySchedule.Work.EDIT, schedule.take(1_400));
+            equal(true, schedule.actionPending());
+            schedule.laterCommit(() -> true);
+            equal(true, schedule.takeAction().getAsBoolean());
+            equal(Long.MAX_VALUE, schedule.next());
+            schedule.laterCommit(() -> true);
+            schedule.startingFresh();
+            equal(Long.MAX_VALUE, schedule.next());
+        });
+        test("schedule: a stale later commit leaves unrelated work alone", () -> {
+            A11ySchedule schedule = new A11ySchedule(0);
+            schedule.take(0);
+            schedule.finished(700, 700);
+            boolean[] live = {true};
+            schedule.laterCommit(() -> live[0]);
+            live[0] = false;
+            equal(Long.MAX_VALUE, schedule.next());
+            schedule.laterCommit(() -> true);
+            schedule.clicked(750);
+            equal(800L, schedule.next());
+            equal(A11ySchedule.Work.REREAD, schedule.take(800));
+            equal(true, schedule.takeAction().getAsBoolean());
+            schedule.startingFresh();
+            equal(1_400L, schedule.next());
+            equal(A11ySchedule.Work.REREAD, schedule.take(1_400));
+            equal(false, schedule.actionPending());
+        });
         test("schedule: animation cannot postpone the post click reread", () -> {
             A11ySchedule schedule = new A11ySchedule(0);
             schedule.take(0);

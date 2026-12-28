@@ -249,7 +249,7 @@ final class A11yWatch {
     record Commit(int display, Object session, A11yEditor.Input input, FocusGap gap) {
         void confirmed() {
             A11yBridge bridge = A11yBridge.current();
-            if (bridge == null || input.requested) {
+            if (bridge == null) {
                 return;
             }
             for (A11yWatch watch : bridge.watches) {
@@ -264,7 +264,7 @@ final class A11yWatch {
     static Commit committing(A11yEditor editor, int display) {
         A11yEditor.Input input = editor == null ? null : editor.input(display);
         A11yBridge bridge = A11yBridge.current();
-        if (input != null && !input.requested && bridge != null) {
+        if (input != null && bridge != null) {
             for (A11yWatch watch : bridge.watches) {
                 if (watch.display == display) {
                     Commit edit = new Commit(display, watch.mEditSession, input, watch.gapFor(input));
@@ -279,7 +279,11 @@ final class A11yWatch {
 
     private void committed(Commit edit) {
         synchronized (A11yBudget.SHARED) {
-            if (edit.input().requested || !acceptsCommit(edit)) {
+            if (!acceptsCommit(edit)) {
+                return;
+            }
+            if (edit.input().requested) {
+                schedule.laterCommit(() -> acceptsCommit(edit));
                 return;
             }
             edit.input().requested = true;
@@ -516,6 +520,9 @@ final class A11yWatch {
             mReadTook = 0;
             schedule.request(SystemClock.elapsedRealtime());
             return null;
+        }
+        if (room.fresh()) {
+            schedule.startingFresh();
         }
         long started = SystemClock.uptimeMillis();
         mNextCheck = SystemClock.elapsedRealtime() + IDLE_MS;

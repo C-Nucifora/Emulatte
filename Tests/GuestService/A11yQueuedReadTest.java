@@ -199,7 +199,9 @@ final class A11yQueuedReadTest {
                     check(enter(first));
                     if (action != Action.CLICK) {
                         if (action == Action.EDIT) {
-                            check(A11yWatch.committing(editor, 7) == null);
+                            // A later operation can be captured but does nothing until confirmed.
+                            check(A11yWatch.committing(editor, 7) != null);
+                            check(!schedule().actionPending());
                         }
                         check(bridge.clears == 1 && schedule().next() == Long.MAX_VALUE);
                         return true;
@@ -1186,6 +1188,7 @@ final class A11yQueuedReadTest {
         JSONObject request = new JSONObject(Map.of("display", 7, "grant", "test"));
         A11ySession.stop = () -> {
             A11yWatch.Commit old = A11yWatch.committing(editor, 7);
+            A11yWatch original = bridge.watches.iterator().next();
             if (overlap == Overlap.REBIND) {
                 bridge.onServiceConnected();
             }
@@ -1195,7 +1198,23 @@ final class A11yQueuedReadTest {
                 for (A11yWatch watch : bridge.watches) {
                     check(watch.schedule.actionPending() == (other && watch.display == 7));
                 }
-                check((A11yWatch.committing(editor, 7) == null) == other);
+                A11yWatch.Commit again = A11yWatch.committing(editor, 7);
+                check(again != null);
+                // A replacement must be able to claim its own first edit. A second
+                // confirmation on the surviving watch shares the outstanding read.
+                again.confirmed();
+                int claims = 0;
+                for (A11yWatch watch : bridge.watches) {
+                    if (watch.schedule.actionPending()) {
+                        check(watch.display == 7 && (watch == original) == other);
+                        claims++;
+                        check(watch.schedule.takeAction() != null);
+                        check(!watch.schedule.actionPending());
+                        check(watch.schedule.take(SystemClock.elapsedRealtime()) == A11ySchedule.Work.READ);
+                        check(watch.schedule.next() == Long.MAX_VALUE);
+                    }
+                }
+                check(claims == 1);
                 polls++;
                 return true;
             };

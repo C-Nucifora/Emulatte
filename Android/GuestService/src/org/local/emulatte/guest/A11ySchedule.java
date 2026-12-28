@@ -36,6 +36,7 @@ final class A11ySchedule {
     private long mClick = NEVER;
     private boolean mAction;
     private BooleanSupplier mCommit;
+    private BooleanSupplier mLaterCommit;
     private BooleanSupplier mFocus;
     private long mAfterClick = NEVER;
     private boolean mDeferredClick;
@@ -122,9 +123,30 @@ final class A11ySchedule {
     /** Unlike a click, a confirmed edit needs no second read after the screen settles. */
     synchronized boolean committed(BooleanSupplier current) {
         boolean wakeQueue = !actionPending();
+        mLaterCommit = null;
         mCommit = current;
         notifyAll();
         return wakeQueue;
+    }
+
+    /** A burst needs one fresh read after the usual rest, even in a silent app. */
+    synchronized void laterCommit(BooleanSupplier current) {
+        if (!commitPending()) {
+            mLaterCommit = current;
+            notifyAll();
+        }
+    }
+
+    /** A fresh walk covers everything confirmed before it starts. */
+    synchronized void startingFresh() {
+        mLaterCommit = null;
+    }
+
+    private boolean laterPending() {
+        if (mLaterCommit != null && !mLaterCommit.getAsBoolean()) {
+            mLaterCommit = null;
+        }
+        return mLaterCommit != null;
     }
 
     /** Focus can precede the input connection. It never claims that connection's first edit. */
@@ -193,6 +215,10 @@ final class A11ySchedule {
         if (now < next()) {
             return Work.NONE;
         }
+        if (now >= mRested && laterPending()) {
+            mCommit = mLaterCommit;
+            mLaterCommit = null;
+        }
         // Losing the only edit or focus request must not create an ordinary request.
         Work work = mDue == NEVER ? Work.EDIT : Work.READ;
         mDue = NEVER;
@@ -255,6 +281,9 @@ final class A11ySchedule {
             return mEarliest;
         }
         long click = Math.max(mClick, mAction ? mEarliest : mRested);
+        if (laterPending()) {
+            return Math.min(click, mRested);
+        }
         long reread = Math.min(mAfterClick, Math.min(mSettled, mConfirm));
         return Math.min(click, Math.max(mRested, Math.min(mDue, reread)));
     }
