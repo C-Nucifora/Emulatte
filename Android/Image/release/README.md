@@ -517,6 +517,9 @@ before distributing them.
 
 The export collects the WebView credits, the guest service licence and the
 Protobuf, Guava and [libfuse notices](../../../ThirdParty/Android/libfuse/).
+It includes the [kernel and bootloader texts](../../../ThirdParty/Android/Boot.md)
+for build 17174557, including the two Microdroid kernels, U-Boot and notices
+for the five external driver modules.
 Choose a new directory outside both the checkout and the image folder.
 Use the same offline tools as above. Add
 `--compare-sdk` when the original target files are in the cache.
@@ -526,12 +529,17 @@ Android/Image/release/notices.py "$RELEASE" --work "$HOME/emulatte-release" \
   --compare-sdk --supplemental-notices "$RELEASE.review" > "$RELEASE.notices.json"
 ```
 
-The command checks the seven licence and notice files against their pinned
-hashes. It saves them under their repository paths and writes the WebView
+The command checks the 18 repository files against their pinned hashes.
+It saves them under their repository paths and writes the WebView
 credits to `webview-credits.bin`. Use either this option or
 `--webview-credits` in one run. The new directory's `manifest.json` records
 the identity of the nine images and each file's size and SHA-256. The
 command refuses an existing directory.
+
+Only the WebView credits come from the supplied image. The repository
+files describe the full CI build. Run the [kernel comparison](#check-the-kernel-and-modules)
+separately and compare the image identities. Recheck the files for any
+other build, including the reduced virtualisation experiment.
 
 Keep the original partition, app and APEX notices. Before distributing
 the image, confirm permission and meet the

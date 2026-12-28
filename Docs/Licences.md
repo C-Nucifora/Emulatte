@@ -195,6 +195,8 @@ A distributor has to provide the complete source for this exact build.
 | `platform/external/virtio-media` | `c8d880c2ac0aa5bbf309cf64d61d3852f99e2b25` | `virtio-media.ko` |
 | `kernel/build` | `e87de61feda6df60866f0921fc19917c6ae3a498` | Build scripts |
 
+The [kernel and bootloader notices](../ThirdParty/Android/Boot.md) preserve the Linux system call exception and GPLv2 texts for all three kernels, plus the U-Boot terms and five external drivers' notices. The seven `virtio-media` source files offer BSD-3-Clause or GPL-2.0+. Its project licence assigns GPLv2 to the driver directory. Keep the driver source available and review both records.
+
 Use the kernel build's [manifest](https://ci.android.com/builds/submitted/16041044/kernel_aarch64/1/raw/manifest_16041044.xml) for all 58 projects. The Android platform manifest selects a different revision of `virtio-media`. Preserve the [kernel](https://ci.android.com/builds/submitted/16041044/kernel_aarch64/1/raw/BUILD_INFO) and [virtual-device](https://ci.android.com/builds/submitted/16041044/kernel_virt_aarch64/1/raw/BUILD_INFO) build commands, module lists and toolchain pins.
 
 The [generated kernel configuration](https://ci.android.com/builds/submitted/16041044/kernel_aarch64/1/raw/kernel_aarch64_dot_config) has SHA-256 `8ecb5ed3a03159b694332948739c6f8333a7abcd649da770394b9946979d1831`. It matched `META/kernel_configs.txt`, the configuration embedded in `BOOT/kernel` and the one in the finished `boot.img`. We have yet to verify the expanded virtual-device configuration or rebuild the kernel and modules from source.
@@ -364,7 +366,7 @@ Four apps in the signed image define classes under `androidx.datastore.preferenc
 
 [DataStore relocates](https://android.googlesource.com/platform/frameworks/support/+/8329e1710673387e10337b78081156f49378de9b/datastore/datastore-preferences-external-protobuf/build.gradle#33) Protobuf Java Lite 4.33.5. All 539 class files in its library matched after relocation. The [full licence](../ThirdParty/Android/Protobuf/LICENSE) matches both the [AndroidX prebuilt](https://android.googlesource.com/platform/prebuilts/androidx/external/+/2af7753093ea53bd5add598cb275c32c1b489d3a/com/google/protobuf/LICENSE) and [Protobuf v33.5](https://github.com/protocolbuffers/protobuf/blob/b6f9284da830b69be787732ffdaa35049d20a088/LICENSE). Preserve it with the [notices](../ThirdParty/Android/Protobuf/NOTICE) and [Apache licence](../ThirdParty/Android/Protobuf/LICENSE-APACHE) for Guava code in [Utf8](https://github.com/protocolbuffers/protobuf/blob/b6f9284da830b69be787732ffdaa35049d20a088/java/core/src/main/java/com/google/protobuf/Utf8.java#L199) and [ByteString](https://github.com/protocolbuffers/protobuf/blob/b6f9284da830b69be787732ffdaa35049d20a088/java/core/src/main/java/com/google/protobuf/ByteString.java#L235). Include these files with the image documentation. The Mac packager does not add them.
 
-The [supplemental notice export](../Android/Image/release/README.md#collect-supplemental-notices) collects these files, the libfuse notices, the guest service licence and the signed image's WebView credits for review. Its manifest ties all eight files to the image. Keep the original notices and check the source and relinking requirements separately.
+The [supplemental notice export](../Android/Image/release/README.md#collect-supplemental-notices) collects these files, the libfuse, kernel and bootloader notices, the guest service licence and the signed image's WebView credits for review. Its manifest records the image identity and digests for all 19 files. Only the WebView credits come from the supplied image. Check the other files against the final build and keep the original notices. Source and relinking requirements still apply.
 
 All 51 installed apps whose build paths reached `androidx.concurrent:concurrent-futures:1.4.0-alpha01` retained its exact JetBrains notice for `kotlinx.coroutines`. The one other app on those paths was absent. Preserve the embedded notices.
 
@@ -427,6 +429,7 @@ The developer script [fetch.py](../Tests/Compatibility/fetch.py) also downloads 
 - Whether the stock notice of the composer module covers every tree in the composer table.
 - The applicable libfuse texts, notices and replacement procedure in MediaProvider, and which other files in APEX modules hold LGPL code.
 - Which terms permit distribution of the nine UprobeStats objects, and how to meet the terms for the statically linked elfutils code in each binary.
+- Which additional file-level notices apply to the kernel, its modules and U-Boot.
 - WebView's full third-party list.
 - Licences of the rest of the userspace in the Microdroid image.
 - Whether the Android SDK agreement or Google's CI build terms limit redistribution.

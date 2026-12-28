@@ -133,15 +133,27 @@ class NoticeTests(unittest.TestCase):
             "Android/GuestService/LICENSE", "ThirdParty/Android/Protobuf/LICENSE",
             "ThirdParty/Android/Protobuf/LICENSE-APACHE", "ThirdParty/Android/Protobuf/NOTICE",
             "ThirdParty/Android/libfuse/LICENSE", "ThirdParty/Android/libfuse/LGPL2.txt",
-            "ThirdParty/Android/libfuse/NOTICE")}
+            "ThirdParty/Android/libfuse/NOTICE", "ThirdParty/Android/Boot.md",
+            "ThirdParty/Android/Kernel/COPYING", "ThirdParty/Android/Kernel/NOTICE",
+            "ThirdParty/Android/Kernel/LICENSES/preferred/GPL-2.0",
+            "ThirdParty/Android/Kernel/LICENSES/exceptions/Linux-syscall-note",
+            "ThirdParty/Android/Kernel/Microdroid/GPL-2.0", "ThirdParty/Android/Kernel/virtio-media/LICENSE",
+            "ThirdParty/Android/U-Boot/LICENSE", "ThirdParty/Android/U-Boot/Licenses/README",
+            "ThirdParty/Android/U-Boot/Licenses/Exceptions", "ThirdParty/Android/U-Boot/Licenses/gpl-2.0.txt")}
         expected["webview-credits.bin"] = CREDITS
         self.assertEqual({p.relative_to(output).as_posix() for p in output.rglob("*") if p.is_file()},
                          expected.keys() | {"manifest.json"})
+        self.assertIn("17174557", manifest["scope"])
         self.assertEqual(manifest["files"], {name: {"sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
                                              for name, data in expected.items()})
         for name, data in expected.items():
             self.assertEqual((output / name).read_bytes(), data)
         self.assertEqual((output / "ThirdParty/Android/libfuse/LGPL2.txt").read_bytes().count(b"\f"), 9)
+        android = output / "ThirdParty/Android"
+        for name in ("Kernel/LICENSES/preferred/GPL-2.0", "Kernel/Microdroid/GPL-2.0"):
+            self.assertEqual((android / name).read_bytes().count(b"\f"), 5)
+        for name in ("Kernel/LICENSES/exceptions/Linux-syscall-note", "U-Boot/Licenses/Exceptions"):
+            self.assertTrue((android / name).read_bytes().endswith(b"\n\n"))
 
     def test_supplemental_notices_require_a_new_directory_outside_the_image_and_checkout(self):
         images = self.fs / "images"
@@ -160,12 +172,26 @@ class NoticeTests(unittest.TestCase):
         self.assertEqual(list(existing.iterdir()), [])
 
     def test_changed_licence_leaves_no_partial_review_or_staging_directory(self):
-        for name in ("ThirdParty/Android/Protobuf/NOTICE", "ThirdParty/Android/libfuse/NOTICE"):
+        for name in ("ThirdParty/Android/Protobuf/NOTICE", "ThirdParty/Android/libfuse/NOTICE",
+                     "ThirdParty/Android/Kernel/NOTICE", "ThirdParty/Android/U-Boot/Licenses/gpl-2.0.txt"):
             with self.subTest(name=name), patch.dict(notices.SUPPLEMENTS, {name: "0" * 64}):
                 with self.assertRaisesRegex(ValueError, name):
                     self.webview_report("--supplemental-notices", "review")
                 self.assertFalse((self.fs / "review").exists())
                 self.assertEqual(list(self.fs.glob(".notices-*")), [])
+
+    def test_missing_kernel_exception_stops_the_export(self):
+        checkout = self.fs.resolve() / "checkout"
+        missing = "ThirdParty/Android/Kernel/LICENSES/exceptions/Linux-syscall-note"
+        (checkout / missing).parent.mkdir(parents=True)
+        for name in notices.SUPPLEMENTS:
+            if name != missing:
+                put(checkout / name, (ROOT / name).read_bytes())
+        with patch.object(notices, "CHECKOUT", checkout), \
+                self.assertRaisesRegex(FileNotFoundError, "Linux-syscall-note"):
+            self.webview_report("--supplemental-notices", "review")
+        self.assertFalse((self.fs / "review").exists())
+        self.assertEqual(list(self.fs.glob(".notices-*")), [])
 
     def test_linked_licence_directory_is_rejected_even_if_the_bytes_match(self):
         checkout = self.fs / "checkout"

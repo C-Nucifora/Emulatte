@@ -37,6 +37,19 @@ SUPPLEMENTS = {
     "ThirdParty/Android/libfuse/LICENSE": "b8832d9caaa075bbbd2aef24efa09f8b7ab66a832812d88c602da0c7b4397fad",
     "ThirdParty/Android/libfuse/LGPL2.txt": "dc626520dcd53a22f727af3ee42c770e56c97a64fe3adb063799d8ab032fe551",
     "ThirdParty/Android/libfuse/NOTICE": "73b9a97e60aa9fe1daaae22ee303ea6669a6dff47389a5fbcce6596d235e70db",
+    "ThirdParty/Android/Boot.md": "78d7a1d949d01f7136dd9e3040b8c49c95d5869c0e095638e5eed07a134212c9",
+    "ThirdParty/Android/Kernel/COPYING": "fb5a425bd3b3cd6071a3a9aff9909a859e7c1158d54d32e07658398cd67eb6a0",
+    "ThirdParty/Android/Kernel/LICENSES/exceptions/Linux-syscall-note":
+        "8e378ab93586eb55135d3bc119cce787f7324f48394777d00c34fa3d0be3303f",
+    "ThirdParty/Android/Kernel/LICENSES/preferred/GPL-2.0":
+        "8780e78a1a737e127f25a65f6d95269bffd36158dc261114de7859b490bfc5aa",
+    "ThirdParty/Android/Kernel/Microdroid/GPL-2.0": "f6b78c087c3ebdf0f3c13415070dd480a3f35d8fc76f3d02180a407c1c812f79",
+    "ThirdParty/Android/Kernel/NOTICE": "5c715514e39ddcfe7ea31e1dbe5264c4c17fa906a6f8d7290731ad5e4555a80a",
+    "ThirdParty/Android/Kernel/virtio-media/LICENSE": "3b8f1d358534badfd256d93143899d4d6ed5923ffe5b2a38fb8d464049cda6d1",
+    "ThirdParty/Android/U-Boot/LICENSE": "7e354ab349b7c11f1fe93639c3096bfe2bb4591659caaa712e2ee101299cf1d4",
+    "ThirdParty/Android/U-Boot/Licenses/Exceptions": "ef1e9499f4a4f2a7a3bf35f18f5f9b0174eba9d6ec5489c4b73dc3889b304477",
+    "ThirdParty/Android/U-Boot/Licenses/README": "79feed9f3865276aa9acb7fdc5ea2aba63d2f2502eda0327c10af03c8f639db2",
+    "ThirdParty/Android/U-Boot/Licenses/gpl-2.0.txt": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643",
 }
 
 
@@ -130,7 +143,8 @@ def export_supplements(fs, directory, identity):
             files[name] = {"sha256": expected, "bytes": len(data)}
         manifest = {
             "kind": "emulatte-image-supplemental-notices", "format": 1, "identity": identity,
-            "scope": "For review only. These files do not establish permission to distribute the image.",
+            "scope": ("For review only. The repository notices refer to Android CI build 17174557. "
+                      "Check them against the finished image. They do not establish permission to distribute it."),
             "webviewCredits": credits, "files": files,
         }
         (stage / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
