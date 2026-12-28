@@ -34,6 +34,9 @@ SUPPLEMENTS = {
     "ThirdParty/Android/Protobuf/LICENSE": "6e5e117324afd944dcf67f36cf329843bc1a92229a8cd9bb573d7a83130fea7d",
     "ThirdParty/Android/Protobuf/LICENSE-APACHE": APACHE_SHA256,
     "ThirdParty/Android/Protobuf/NOTICE": "507c830f3e63286338675eff5d4c3e28e66cc6052e9d3a2a06ed1daa70ab9395",
+    "ThirdParty/Android/libfuse/LICENSE": "b8832d9caaa075bbbd2aef24efa09f8b7ab66a832812d88c602da0c7b4397fad",
+    "ThirdParty/Android/libfuse/LGPL2.txt": "dc626520dcd53a22f727af3ee42c770e56c97a64fe3adb063799d8ab032fe551",
+    "ThirdParty/Android/libfuse/NOTICE": "73b9a97e60aa9fe1daaae22ee303ea6669a6dff47389a5fbcce6596d235e70db",
 }
 
 

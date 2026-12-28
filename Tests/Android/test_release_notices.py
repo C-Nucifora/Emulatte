@@ -131,7 +131,9 @@ class NoticeTests(unittest.TestCase):
         self.assertIn("review only", manifest["scope"])
         expected = {name: (ROOT / name).read_bytes() for name in (
             "Android/GuestService/LICENSE", "ThirdParty/Android/Protobuf/LICENSE",
-            "ThirdParty/Android/Protobuf/LICENSE-APACHE", "ThirdParty/Android/Protobuf/NOTICE")}
+            "ThirdParty/Android/Protobuf/LICENSE-APACHE", "ThirdParty/Android/Protobuf/NOTICE",
+            "ThirdParty/Android/libfuse/LICENSE", "ThirdParty/Android/libfuse/LGPL2.txt",
+            "ThirdParty/Android/libfuse/NOTICE")}
         expected["webview-credits.bin"] = CREDITS
         self.assertEqual({p.relative_to(output).as_posix() for p in output.rglob("*") if p.is_file()},
                          expected.keys() | {"manifest.json"})
@@ -139,6 +141,7 @@ class NoticeTests(unittest.TestCase):
                                              for name, data in expected.items()})
         for name, data in expected.items():
             self.assertEqual((output / name).read_bytes(), data)
+        self.assertEqual((output / "ThirdParty/Android/libfuse/LGPL2.txt").read_bytes().count(b"\f"), 9)
 
     def test_supplemental_notices_require_a_new_directory_outside_the_image_and_checkout(self):
         images = self.fs / "images"
@@ -157,11 +160,12 @@ class NoticeTests(unittest.TestCase):
         self.assertEqual(list(existing.iterdir()), [])
 
     def test_changed_licence_leaves_no_partial_review_or_staging_directory(self):
-        name = "ThirdParty/Android/Protobuf/NOTICE"
-        with patch.dict(notices.SUPPLEMENTS, {name: "0" * 64}), self.assertRaisesRegex(ValueError, name):
-            self.webview_report("--supplemental-notices", "review")
-        self.assertFalse((self.fs / "review").exists())
-        self.assertEqual(list(self.fs.glob(".notices-*")), [])
+        for name in ("ThirdParty/Android/Protobuf/NOTICE", "ThirdParty/Android/libfuse/NOTICE"):
+            with self.subTest(name=name), patch.dict(notices.SUPPLEMENTS, {name: "0" * 64}):
+                with self.assertRaisesRegex(ValueError, name):
+                    self.webview_report("--supplemental-notices", "review")
+                self.assertFalse((self.fs / "review").exists())
+                self.assertEqual(list(self.fs.glob(".notices-*")), [])
 
     def test_linked_licence_directory_is_rejected_even_if_the_bytes_match(self):
         checkout = self.fs / "checkout"

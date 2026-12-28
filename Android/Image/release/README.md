@@ -480,9 +480,10 @@ before distributing them.
 
 ### Collect supplemental notices
 
-To review the WebView credits alongside the guest service licence and the
-Protobuf and Guava notices, choose a new directory outside both the checkout
-and the image folder. Use the same offline tools as above. Add
+The export collects the WebView credits, the guest service licence and the
+Protobuf, Guava and [libfuse notices](../../../ThirdParty/Android/libfuse/).
+Choose a new directory outside both the checkout and the image folder.
+Use the same offline tools as above. Add
 `--compare-sdk` when the original target files are in the cache.
 
 ```sh
@@ -490,7 +491,7 @@ Android/Image/release/notices.py "$RELEASE" --work "$HOME/emulatte-release" \
   --compare-sdk --supplemental-notices "$RELEASE.review" > "$RELEASE.notices.json"
 ```
 
-The command checks the four licence and notice files against their pinned
+The command checks the seven licence and notice files against their pinned
 hashes. It saves them under their repository paths and writes the WebView
 credits to `webview-credits.bin`. Use either this option or
 `--webview-credits` in one run. The new directory's `manifest.json` records

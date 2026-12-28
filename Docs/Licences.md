@@ -275,6 +275,8 @@ The [project licence](https://android.googlesource.com/platform/external/libfuse
 
 The APEX notice assigns only the Apache text to the APK. We found no libfuse or Szeredi credit in the module notice, the ten licence and notice entries inside the APK or the four partition indexes. The extra text attached to the module in the system index directs readers to Google's source request page. The LGPL 2.1 text in the partition indexes is attached to libnl and Armenian hyphenation data.
 
+The [supplemental files](../ThirdParty/Android/libfuse/) preserve the project licence, the LGPL 2.1 text and the notices from 14 C files and 11 headers. The [upstream clarification](https://github.com/libfuse/libfuse/commit/e8bcd8461ce7dfdc7366f44bad8d855696e73c3b) explains why the headers refer to `COPYING.LIB`. Before distribution, supply the corresponding source and test a compatible replacement through the signed APK, APEX and verified boot chain.
+
 ### eBPF programs outside the system directory
 
 The 20 programs below matched the original bytes after signing. Their 15 distinct C sources have Apache-2.0 headers. Each program's notice entry points to the Android Apache text.
@@ -329,7 +331,7 @@ Four apps in the signed image define classes under `androidx.datastore.preferenc
 
 [DataStore relocates](https://android.googlesource.com/platform/frameworks/support/+/8329e1710673387e10337b78081156f49378de9b/datastore/datastore-preferences-external-protobuf/build.gradle#33) Protobuf Java Lite 4.33.5. All 539 class files in its library matched after relocation. The [full licence](../ThirdParty/Android/Protobuf/LICENSE) matches both the [AndroidX prebuilt](https://android.googlesource.com/platform/prebuilts/androidx/external/+/2af7753093ea53bd5add598cb275c32c1b489d3a/com/google/protobuf/LICENSE) and [Protobuf v33.5](https://github.com/protocolbuffers/protobuf/blob/b6f9284da830b69be787732ffdaa35049d20a088/LICENSE). Preserve it with the [notices](../ThirdParty/Android/Protobuf/NOTICE) and [Apache licence](../ThirdParty/Android/Protobuf/LICENSE-APACHE) for Guava code in [Utf8](https://github.com/protocolbuffers/protobuf/blob/b6f9284da830b69be787732ffdaa35049d20a088/java/core/src/main/java/com/google/protobuf/Utf8.java#L199) and [ByteString](https://github.com/protocolbuffers/protobuf/blob/b6f9284da830b69be787732ffdaa35049d20a088/java/core/src/main/java/com/google/protobuf/ByteString.java#L235). Include these files with the image documentation. The Mac packager does not add them.
 
-The [supplemental notice export](../Android/Image/release/README.md#collect-supplemental-notices) collects these files, the guest service licence and the signed image's WebView credits for review. Its manifest ties the five files to the image. Keep the original notices and check the source and relinking requirements separately.
+The [supplemental notice export](../Android/Image/release/README.md#collect-supplemental-notices) collects these files, the libfuse notices, the guest service licence and the signed image's WebView credits for review. Its manifest ties all eight files to the image. Keep the original notices and check the source and relinking requirements separately.
 
 All 51 installed apps whose build paths reached `androidx.concurrent:concurrent-futures:1.4.0-alpha01` retained its exact JetBrains notice for `kotlinx.coroutines`. The one other app on those paths was absent. Preserve the embedded notices.
 
