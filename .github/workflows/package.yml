@@ -129,7 +129,8 @@ jobs:
           find build/release/*.dmg build/release/Emulatte.dSYM -type f -exec stat -f '%z %N' {} +
           mount="$RUNNER_TEMP/image"
           hdiutil attach -readonly -nobrowse -mountpoint "$mount" build/release/*.dmg
-          trap 'hdiutil detach "$mount"' EXIT
+          # The last app launch can leave the volume busy briefly after exit.
+          trap 'diskutil eject "$mount"' EXIT
           digest=$(python3 Tools/Release/avb-key.py "$RUNNER_TEMP/test.avbpubkey")
           Tools/Release/verify.sh --avb-digest "$digest" --min-image-sequence 12 --min-rollback-index 1796428801 \
             --newest-release "$RUNNER_TEMP/download/manifest.json" --expected-manifest-url https://images.example.invalid/manifest.json \

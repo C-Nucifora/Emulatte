@@ -58,7 +58,7 @@ Tools/Release/notarize.sh --keychain-profile emulatte-notary "build/release/Emul
   mount="$work/image"
   trap 'rmdir "$work"' EXIT
   hdiutil attach -readonly -nobrowse -mountpoint "$mount" "build/release/Emulatte-$VERSION.dmg"
-  trap 'hdiutil detach "$mount" && rmdir "$work"' EXIT
+  trap 'diskutil eject "$mount" && rmdir "$work"' EXIT
   Tools/Release/verify.sh --notarized --avb-digest "$avb_digest" "${oldest[@]}" "${record[@]}" "$mount/Emulatte.app"
 )
 ```
