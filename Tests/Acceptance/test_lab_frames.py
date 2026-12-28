@@ -3,11 +3,12 @@ from contextlib import contextmanager
 import json
 from pathlib import Path
 import socket
+import threading
 import unittest
 from unittest.mock import Mock, patch, PropertyMock
 
 from frames import Layout, PAGE
-from lab_frames import TypingFrames
+from lab_frames import TapFrames, TypingFrames, cells, prefix
 
 TOKEN = 0x81005d
 BOUNDS = [20, 50, 680, 100]
@@ -16,19 +17,24 @@ START = b"ok\n" + LAYOUT + b"frame 3 1\n"
 SENT = [n * 100_000_000 for n in range(1, 11)]
 
 
-def marker(length, token=TOKEN):
-    word = b"\xb6" + token.to_bytes(3, "big") + bytes([length * 16 + 15 - length])
+def marker(length, token=TOKEN, tag=0xb6):
+    word = bytes([tag]) + token.to_bytes(3, "big") + bytes([length * 16 + 15 - length])
     return [b"\xff" * 4 if byte & (1 << bit) else b"\0\0\0\xff"
             for byte in word for bit in reversed(range(8))]
+
+
+def tap(n, token=TOKEN):
+    return marker(n, token, 0xd2)
 
 
 class Centres:
     """Make any read outside the marker fail, including a whole-frame copy."""
 
-    def __init__(self, layout, slots):
+    def __init__(self, layout, slots, centre):
+        x, y = centre
         self.pixels = {}
         for slot, colours in slots.items():
-            start = PAGE + slot * layout.slot_size + (60 * 720 + 514) * 4
+            start = PAGE + slot * layout.slot_size + (y * 720 + x) * 4
             for i, colour in enumerate(colours):
                 self.pixels[start + i * 16] = colour
 
@@ -38,7 +44,7 @@ class Centres:
         return self.pixels[key.start]
 
 
-class TypingFrameTests(unittest.TestCase):
+class FrameTestCase(unittest.TestCase):
     def setUp(self):
         self.args = Namespace(runtime=Path("test"), port=3, display=24, timeout=2)
 
@@ -46,7 +52,7 @@ class TypingFrameTests(unittest.TestCase):
     def probe(self, slots, sequences, before=START, times=None, eof=False):
         client, peer = socket.socketpair()
         layout = Layout.parse(LAYOUT.decode().rstrip().split(" ", 7))
-        ring = Mock(layout=layout, data=Centres(layout, slots))
+        ring = Mock(layout=layout, data=Centres(layout, slots, self.centre))
         type(ring).sequence = PropertyMock(side_effect=sequences)
         clock = Mock(return_value=0)
         if times is not None:
@@ -63,7 +69,7 @@ class TypingFrameTests(unittest.TestCase):
             if eof:
                 peer.shutdown(socket.SHUT_WR)
             try:
-                with TypingFrames(self.args, BOUNDS, TOKEN) as probe:
+                with self.reader() as probe:
                     self.assertEqual(peer.recv(100), b"subscribe 3\n")
                     yield probe, peer
             finally:
@@ -71,6 +77,18 @@ class TypingFrameTests(unittest.TestCase):
                 if opened.called:
                     opened.assert_called_once_with(layout)
                     ring.close.assert_called_once_with()
+
+
+class TypingFrameTests(FrameTestCase):
+    centre = (514, 60)
+
+    def reader(self):
+        return TypingFrames(self.args, BOUNDS, TOKEN)
+
+    def test_prefix_only_decodes_the_typing_tag(self):
+        payload = f"{TOKEN:024b}00111100"
+        self.assertEqual(prefix("10110110" + payload, TOKEN), 3)
+        self.assertIsNone(prefix("11010010" + payload, TOKEN))
 
     def test_times_first_exact_event_even_if_a_newer_slot_is_available(self):
         before = b"frames 9 7 100 100 400 0 shm:/other\n" + LAYOUT + b"frame 3 20\nok\n"
@@ -161,3 +179,146 @@ class TypingFrameTests(unittest.TestCase):
         for bounds in ([0, 0, 167, 20], [0, 0, 200, 11], [0, 0, 721, 50], [0, 1270, 720, 1290], [True] * 4):
             with self.assertRaises(ValueError):
                 TypingFrames(self.args, bounds, TOKEN)
+
+
+class TapFrameTests(FrameTestCase):
+    centre = (282, 482)
+
+    def reader(self):
+        return TapFrames(self.args, TOKEN)
+
+    def test_times_ten_changes_including_a_frame_before_wait(self):
+        sequences, times = [1, 1], [0, 1, 2]
+        sent = [t + 500_000 for t in SENT]
+        for n in range(1, 11):
+            sequences.extend([3 * n] * 4)
+            times.extend([100 * n - 1, 100 * n, 101 * n])  # Arm, old count, new count.
+        before = LAYOUT + b"frame 3 1\nok\n"
+        with self.probe({1: tap(0)}, sequences, before, times) as (probe, peer):
+            for n, up in enumerate(sent, 1):
+                slots = {2: tap(n - 1), 0: tap(n)}
+                probe.ring.data = Centres(probe.ring.layout, slots, self.centre)
+                probe.arm(n)
+                peer.sendall(f"frame 3 {3 * n - 1}\nframe 3 {3 * n}\n".encode())
+                if n == 1:
+                    with probe.changed:
+                        self.assertTrue(probe.changed.wait_for(lambda: probe.last == 1, self.args.timeout))
+                    with self.assertRaises(ValueError):
+                        probe.arm(2)  # Still owe wait(1), even after seeing the frame.
+                delay = probe.wait(n, up)
+                self.assertIsInstance(delay, float)
+                self.assertEqual(delay, n - 0.5)
+            with self.assertRaises(ValueError):
+                probe.arm(11)
+            with self.assertRaises(ValueError):
+                probe.finish(SENT)  # Different send times.
+            row = json.loads(json.dumps(probe.finish(sent), allow_nan=False))
+        self.assertEqual(row, dict(port=3, display=24, generation=19, final_ms=9.5,
+                                   prefix_ms=[n - 0.5 for n in range(1, 11)], change_gap_ms=[101] * 9,
+                                   sequence_gaps=9, overtaken=0, repeated=10, skipped=[]))
+
+    def test_checks_session_and_requires_an_acknowledged_empty_tap_marker(self):
+        for port, display, token in ((True, 24, TOKEN), (3, 0, TOKEN), (3, 24, True), (3, 24, 1 << 24)):
+            with self.assertRaises(ValueError):
+                TapFrames(Namespace(port=port, display=display), token)
+        for before, pixels, error in ((START, marker(0), ConnectionError), (START, tap(1), ValueError),
+                                      (START, tap(0, TOKEN + 1), ValueError),
+                                      (LAYOUT + b"frame 3 1\n", tap(0), ConnectionError)):
+            with self.subTest(before=before, error=error), self.assertRaises(error), \
+                    self.probe({1: pixels}, [1, 1], before, eof=True):
+                self.fail("Accepted a missing or invalid tap baseline")
+
+    def test_requires_one_arm_and_one_wait_in_order(self):
+        with self.assertRaises(ValueError):
+            self.reader().arm(1)
+        with self.probe({1: tap(0)}, [1, 1], times=[0, 0, 1, 90]) as (probe, peer):
+            for n in (0, True, 2):
+                with self.assertRaises(ValueError):
+                    probe.arm(n)
+            with self.assertRaises(ValueError):
+                probe.wait(1, SENT[0])
+            probe.arm(1)
+            for n in (1, 2):
+                with self.assertRaises(ValueError):
+                    probe.arm(n)
+            for n, sent in ((2, SENT[0]), (True, SENT[0]), (1, True), (1, 89_000_000)):
+                with self.assertRaises(ValueError):
+                    probe.wait(n, sent)
+            with self.assertRaises(ValueError):
+                probe.finish(SENT)
+            self.args.timeout = 0
+            with self.assertRaisesRegex(TimeoutError, "tap marker 1"):
+                probe.wait(1, SENT[0])
+
+    def test_frame_read_before_arm_cannot_count_even_if_sampled_afterwards(self):
+        reading, resume = threading.Event(), threading.Event()
+
+        def delayed(*args):
+            reading.set()
+            self.assertTrue(resume.wait(self.args.timeout))
+            return cells(*args)
+
+        with self.probe({1: tap(0), 2: tap(1)}, [1, 1, 2, 2], times=[0, 0, 1, 80, 90]) as (probe, peer), \
+                patch("lab_frames.cells", delayed):
+            peer.sendall(b"frame 3 2\n")
+            try:
+                self.assertTrue(reading.wait(self.args.timeout))
+                probe.arm(1)
+            finally:
+                resume.set()
+            with self.assertRaisesRegex(ValueError, "before arming"):
+                probe.wait(1, SENT[0])
+
+    def test_first_matching_frame_must_follow_the_up_even_if_the_count_repeats(self):
+        for when in (99, 100):
+            slots = {1: tap(0), 2: tap(1), 0: tap(1)}
+            with self.subTest(when=when), self.probe(slots, [1, 1, 2, 2, 3, 3],
+                                                     times=[0, 0, 1, 90, when, 120]) as (probe, peer):
+                probe.arm(1)
+                peer.sendall(b"frame 3 2\nframe 3 3\n")
+                with self.assertRaisesRegex(ValueError, "before the up"):
+                    probe.wait(1, SENT[0])
+
+    def test_rejects_regression_and_progress_between_taps(self):
+        for count in (0, 2):
+            slots = {1: tap(0), 2: tap(1), 0: tap(count)}
+            with self.subTest(count=count), self.probe(slots, [1, 1, 2, 2, 3, 3],
+                                                       times=[0, 0, 1, 90, 105, 120]) as (probe, peer):
+                probe.arm(1)
+                peer.sendall(b"frame 3 2\n")
+                self.assertEqual(probe.wait(1, SENT[0]), 5)
+                peer.sendall(b"frame 3 3\n")
+                self.assertTrue(probe.done.wait(self.args.timeout))
+                with self.assertRaises(ValueError):
+                    probe.arm(2)
+
+    def test_bad_marker_fails_the_wait_even_if_followed_by_the_expected_count(self):
+        corrupt = tap(1)
+        corrupt[-1] = corrupt[-2]
+        for bad in (tap(1, TOKEN + 1), tap(2), tap(11), tap(15), corrupt,
+                    tap(1)[:-1] + [b"\x80" * 4], marker(1)):
+            slots = {1: tap(0), 2: bad, 0: tap(1)}
+            with self.subTest(bad=bad), self.probe(slots, [1, 1, 2, 2, 3, 3],
+                                                   times=[0, 0, 1, 90, 105, 120]) as (probe, peer):
+                probe.arm(1)
+                peer.sendall(b"frame 3 2\nframe 3 3\n")
+                with self.assertRaises(ValueError):
+                    probe.wait(1, SENT[0])
+
+    def test_overtaken_slots_cannot_supply_a_tap_time_or_a_jump(self):
+        slots = {1: tap(0), 0: tap(2), 2: tap(1)}
+        with self.probe(slots, [1, 1, 4, 4, 5, 6, 6], times=[0, 0, 1, 90, 101, 102, 110]) as (probe, peer):
+            probe.arm(1)
+            peer.sendall(b"frame 3 2\nframe 3 3\nframe 3 5\n")
+            self.assertEqual(probe.wait(1, SENT[0]), 10)
+            self.assertEqual(probe.overtaken, 2)
+
+    def test_stream_failures_wake_the_wait_and_release_the_ring(self):
+        times = [0, 0, 1, 90, 105]
+        for line in (LAYOUT, b"frames-off 3\n", b"frame 3 1\n", b"frame 3 9\n", b""):
+            with self.subTest(line=line), self.probe({1: tap(0)}, [1, 1, 8], times=times) as (probe, peer):
+                probe.arm(1)
+                peer.sendall(line)
+                peer.shutdown(socket.SHUT_WR)
+                with self.assertRaises(ValueError if line else ConnectionError):
+                    probe.wait(1, SENT[0])
