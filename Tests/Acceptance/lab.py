@@ -224,6 +224,7 @@ def main(argv=None):
         if args.dry_run:
             return lab_controls.preview()
         require(args.adb and args.controls_probe, "Specify --adb and --controls-probe")
+        args.runtime = args.runtime.absolute()
         with ExitStack() as stack:
             return lab_controls.run(Lab(stack, args), args, emit)
     if getattr(args, "case", None) == "installer-appop":

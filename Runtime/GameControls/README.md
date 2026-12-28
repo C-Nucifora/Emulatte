@@ -74,7 +74,7 @@ The guest names an editor only when it takes text. An editor of input type `TYPE
 
 `ControlsEvents` reads the window's events through a local monitor, ahead of `InputView`. The monitor runs only while the profile has controls. With an empty profile every event reaches `InputView` as it would without this library.
 
-`WindowControls` is the session's `ControlsSink`. It passes the contacts to `InputView.setGameContacts`, and the view sends them together with its own pointer finger. The engine tracks ten contacts per display. Before the pointer's finger goes down, `InputView` asks `reservePointerContact`, so the pointer never displaces a finger of the controls. The controls use contact IDs 2 to 11 and the pointer uses 1.
+`WindowControls` gives each session a `GameTouches` sink. It passes the contacts to `InputView.setGameContacts`, and the view sends them together with its own pointer finger. The engine tracks ten contacts per display. Before the pointer's finger goes down, `InputView` asks `reservePointerContact`, so the pointer never displaces a finger of the controls. The controls use contact IDs 2 to 11 and the pointer uses 1.
 
 A controller reaches the session through `InputView.onGamepadReport`. While the profile binds the controller and the mapping is on, Android sees a controller at rest. Otherwise the controller reaches Android as it does without controls.
 

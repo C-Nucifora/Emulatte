@@ -32,6 +32,46 @@ def gestures():
 
 
 class GameControlsTests(unittest.TestCase):
+    def test_mac_keeps_the_joystick_down_until_lift_or_focus_loss(self):
+        centre = "contacts 2 0.22 0.859375"
+        forward = "contacts 2 0.22 0.791875"
+        both = forward + " 3 0.73 0.859375"
+        steps = [centre, forward, both, forward, "contacts", centre, forward, both, "contacts"]
+        stick = None
+        for step, frame in zip(lab_controls.STEPS, steps):
+            stick = lab_controls.host_contacts(frame, step, stick)
+            self.assertEqual(stick, None if frame == "contacts" else 2)
+        for step, frame in [
+            ("release", "contacts"), ("release", both), ("press", forward), ("lift", forward),
+            ("focus-lost", forward), ("press", both.replace("3 ", "2 ")),
+            ("press", both.replace("0.73", "0.3")), ("move", forward.replace(" 2 ", " 3 ")),
+            ("down", forward), ("down", centre.replace(" 2 ", " 1 ")),
+        ]:
+            with self.subTest(step=step, frame=frame), self.assertRaises(ValueError):
+                lab_controls.host_contacts(frame, step, 2)
+
+    def test_neither_down_can_move_before_the_mac_command(self):
+        rows = gestures()
+        for count, expected in [(3, 1), (10, 6)]:
+            with self.assertRaisesRegex(ValueError, "moved before"):
+                observed(rows[:count], 42, expected)
+            self.assertEqual(observed(rows[:count], 42, expected + 1), expected)
+
+    def test_time_limit_covers_the_whole_reply(self):
+        probe = SimpleNamespace(stdout=io.BytesIO(b"down\n"))
+        with patch("lab_controls.select.select", return_value=([probe.stdout], [], [])), \
+                patch("lab_controls.time.monotonic", side_effect=[1, 1.05, 1.11]):
+            with self.assertRaisesRegex(ValueError, "Incomplete reply"):
+                lab_controls.receive(probe, 0.1)
+        self.assertEqual(probe.stdout.read(), b"own\n")
+
+    def test_relative_runtime_reaches_the_probe_as_an_absolute_path(self):
+        with patch("lab.Lab") as session, patch("lab_controls.run") as run:
+            lab.main(["--runtime", "run", "--adb", "private", "cases", "controls",
+                      "--controls-probe", "probe"])
+        self.assertEqual(session.call_args.args[1].runtime, Path.cwd() / "run")
+        self.assertEqual(run.call_args.args[1].runtime, Path.cwd() / "run")
+
     def test_waits_for_the_last_finger(self):
         rows = gestures()
         self.assertEqual([observed(rows[:n], 42) for n in range(len(rows) + 1)],

@@ -34,7 +34,28 @@ def near(actual, expected):
     return all(abs(a - b) <= 2 for a, b in zip(actual, expected))
 
 
-def observed(rows, display):
+def host_contacts(line, step, stick):
+    """Check what the Mac sent even when Android delivers two releases separately."""
+    fields = line.split()
+    expected = {"down": (START,), "move": (FORWARD,), "press": (FORWARD, SKILL),
+                "release": (FORWARD,), "lift": (), "focus-lost": ()}[step]
+    require(len(fields) == 1 + 3 * len(expected) and fields[0] == "contacts",
+            f"Unexpected contact count at {step}")
+    if not expected:
+        return None
+    ids = list(map(int, fields[1::3]))
+    require(ids == sorted(set(ids)) and all(2 <= i <= 11 for i in ids), "Invalid game contact IDs")
+    points = {i: (float(x) * 720, float(y) * 1280) for i, x, y in zip(ids, fields[2::3], fields[3::3])}
+    if step == "down":
+        stick = ids[0]
+    require(stick in points and near(points[stick], expected[0]), f"Joystick changed at {step}")
+    if step == "press":
+        skill = next(i for i in ids if i != stick)
+        require(near(points[skill], SKILL), "Wrong skill position")
+    return stick
+
+
+def observed(rows, display, expected=None):
     """Replay this session's events. Android assigns its own pointer IDs."""
     if not rows:
         return -1
@@ -69,6 +90,8 @@ def observed(rows, display):
         require(stick in points, "Joystick lifted or replaced early")
         if action == MOVE and phase == 1:
             x, y = points[stick]
+            if stage == expected:
+                require(near(points[stick], START), "Joystick moved before the move command")
             require(count == 1 and abs(x - START[0]) <= 2 and FORWARD[1] - 2 <= y <= START[1] + 2,
                     "Joystick left its path")
             if near((x, y), FORWARD):
@@ -95,10 +118,17 @@ def observed(rows, display):
 
 
 def receive(process, timeout):
-    require(select.select([process.stdout], [], [], timeout)[0], "No reply from GameControlsProbe")
-    line = process.stdout.readline()
-    require(line, "GameControlsProbe closed early")
-    return line.decode().strip()
+    deadline = time.monotonic() + timeout
+    line = bytearray()
+    while True:
+        left = deadline - time.monotonic()
+        require(left > 0 and select.select([process.stdout], [], [], left)[0],
+                "Incomplete reply from GameControlsProbe")
+        byte = process.stdout.read(1)
+        require(byte, "GameControlsProbe closed early")
+        if byte == b"\n":
+            return line.decode()
+        line.extend(byte)
 
 
 def run(lab, args, emit):
@@ -123,7 +153,7 @@ def run(lab, args, emit):
             while True:
                 log = adb(args, "logcat", "-b", "main", "-d", "-v", "raw", "-s", "EmulatteControls:I")
                 rows = [line[len(session) + 1:] for line in log.splitlines() if line.startswith(session + " ")]
-                stage = observed(rows, display)
+                stage = observed(rows, display, expected)
                 require(stage <= expected, "Touch arrived before the Mac sent it")
                 if stage == expected:
                     require(lab.screens().get(port) == panel, "Test panel changed")
@@ -136,11 +166,12 @@ def run(lab, args, emit):
         with subprocess.Popen([probe, args.runtime / "control.sock", str(port)],
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0) as child:
             try:
+                stick = None
                 for index, step in enumerate(STEPS, 1):
                     child.stdin.write((step + "\n").encode())
                     contacts = receive(child, args.timeout)
-                    require(contacts.partition(" ")[0] == "contacts" and receive(child, args.timeout) == step,
-                            "Unexpected gesture from GameControlsProbe")
+                    stick = host_contacts(contacts, step, stick)
+                    require(receive(child, args.timeout) == step, "Unexpected gesture from GameControlsProbe")
                     # The final command must produce both the pointer-up and the final up.
                     rows = confirm(index + 1 if step == "focus-lost" else index)
                     emit(event="controls", step=step, host=contacts, android=rows[-1])
