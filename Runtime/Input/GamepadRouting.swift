@@ -53,7 +53,8 @@ final class GamepadRouting {
 
   private func pulled(_ value: Float) -> Bool {
     if let mappedTriggerRelease { return Double(value) >= mappedTriggerRelease }
-    return value > 0
+    // A trigger at rest can report a small value that rounds to zero on Android.
+    return GamepadReport.encodedTrigger(value) != 0
   }
 
   private func sendToGuest(_ report: GamepadReport) {

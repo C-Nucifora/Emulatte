@@ -161,6 +161,13 @@ struct GamepadEncodingTests {
     #expect(report.encoded == "gamepad 0 0 0 0 0 0 0 0 0")
   }
 
+  @Test func triggerRoundsAtHalfOfOneStep() {
+    var report = GamepadReport()
+    report.leftTrigger = 0.5 / 1023
+    report.rightTrigger = report.leftTrigger.nextDown
+    #expect(report.encoded == "gamepad 0 0 0 0 0 1 0 0 0")
+  }
+
   @Test(arguments: [Float.nan, -Float.infinity])
   func invalidTriggersStayReleased(value: Float) {
     var report = GamepadReport()

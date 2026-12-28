@@ -42,6 +42,40 @@ struct GamepadRoutingTests {
     #expect(guest.last == GamepadReport())
   }
 
+  @Test func rawTriggersRearmWhenTheGuestWouldSeeARelease() {
+    var guest: [GamepadReport] = []
+    let routing = GamepadRouting(
+      mappedTriggerRelease: nil, redirect: { _ in false }, post: { guest.append($0) })
+    var pressed = GamepadReport()
+    pressed.leftTrigger = 1
+    pressed.rightTrigger = 1
+
+    func releaseAndPressAgain() {
+      var pad = pressed
+      pad.leftTrigger = 0.5 / 1023
+      pad.rightTrigger = 1 / 4096
+      routing.send(pad)
+      routing.send(pressed)
+      #expect(guest.last?.leftTrigger == 0)
+      #expect(guest.last?.rightTrigger == 1)
+
+      pad.leftTrigger = pad.leftTrigger.nextDown
+      pad.rightTrigger = 1
+      routing.send(pad)
+      routing.send(pressed)
+      #expect(guest.last == pressed)
+    }
+
+    routing.select(pressed)
+    releaseAndPressAgain()
+    routing.reset(holding: pressed, mappedTriggerRelease: 0.3)
+    routing.reset(holding: pressed, mappedTriggerRelease: nil)
+    releaseAndPressAgain()
+    routing.send(GamepadReport())
+    routing.select(pressed)
+    releaseAndPressAgain()
+  }
+
   @Test func aPressDuringEditingMustEndBeforeTheMappingCanUseIt() {
     var reports: [GamepadReport] = []
     let routing = GamepadRouting(

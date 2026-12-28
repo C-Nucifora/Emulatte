@@ -37,7 +37,8 @@ public struct GamepadReport: Equatable, Sendable {
     let x = min(max(hatX, -1), 1)
     let y = min(max(hatY, -1), 1)
     return "gamepad \(buttons.rawValue) \(stick(leftX)) \(stick(leftY))"
-      + " \(stick(rightX)) \(stick(rightY)) \(trigger(leftTrigger)) \(trigger(rightTrigger)) \(x) \(y)"
+      + " \(stick(rightX)) \(stick(rightY))"
+      + " \(Self.encodedTrigger(leftTrigger)) \(Self.encodedTrigger(rightTrigger)) \(x) \(y)"
   }
 
   private func stick(_ value: Float) -> Int {
@@ -46,7 +47,7 @@ public struct GamepadReport: Equatable, Sendable {
     return Int((min(max(value, -1), 1) * scale).rounded())
   }
 
-  private func trigger(_ value: Float) -> Int {
+  package static func encodedTrigger(_ value: Float) -> Int {
     value > 0 ? Int((min(value, 1) * 1023).rounded()) : 0
   }
 }
