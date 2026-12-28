@@ -30,6 +30,8 @@ COMPOSER = "com.android.hardware.graphics.composer.ranchu.apex"
 SHIM = "SYSTEM/apex/com.android.apex.cts.shim.apex"
 MANIFESTS = ("SYSTEM/etc/security/fsverity/BuildManifest.apk",
              "SYSTEM_EXT/etc/security/fsverity/BuildManifestSystemExt.apk")
+FRAMEWORK = "SYSTEM/framework/framework-res.apk"
+EXT_JAR = "SYSTEM_EXT/framework/service.jar"
 PARTITIONS = "odm odm_dlkm product system system_dlkm system_ext vendor vendor_dlkm"
 SLOTS = {"boot": 2, "init_boot": 3, "vbmeta_system": 1, "vbmeta_system_dlkm": 5, "vbmeta_vendor_dlkm": 4}
 
@@ -55,8 +57,8 @@ def player():
     misc += "".join(f"building_{part}_image=true\n" for part in [*PARTITIONS.split(), "system_other"])
     misc += "".join(f"avb_{part}_rollback_index_location={slot}\n" for part, slot in SLOTS.items())
     misc += "".join(f"{key}=--padding_size 4096 --rollback_index 1796428800\n" for key in sorted(target.ROLLBACK))
-    apks = {"SYSTEM/framework/framework-res.apk": PLATFORM, "PRODUCT/overlay/" + RRO: DEFAULT,
-            "SYSTEM_EXT/overlay/" + OVERLAY: DEFAULT}
+    apks = {FRAMEWORK: PLATFORM, "PRODUCT/overlay/" + RRO: DEFAULT,
+            "SYSTEM_EXT/overlay/" + OVERLAY: DEFAULT, **dict.fromkeys(MANIFESTS, DEFAULT)}
     for app in ("EmulatteGuestService", "EmulatteLogReader"):
         apks[f"SYSTEM_EXT/priv-app/{app}/{app}.apk"] = PLATFORM
     entries = {
@@ -87,6 +89,9 @@ def player():
     }
     entries.update(source_policy_fixture.player())
     entries.update(dict.fromkeys(apks, "apk"))
+    entries.update({name + ".idsig": "signature" for name in MANIFESTS})
+    entries[EXT_JAR] = "classes"
+    entries.update({name + ".fsv_meta": "metadata" for name in (FRAMEWORK, EXT_JAR)})
     for part in [*PARTITIONS.split(), "system_other"]:
         entries[f"{part.upper()}/file"] = part
         entries[f"IMAGES/{part}.img"] = part
@@ -95,18 +100,19 @@ def player():
     return entries
 
 
-def with_manifests():
+def with_shim():
     entries = player()
     entries[SHIM] = "presigned test package"
     entries["META/apexkeys.txt"] += (
         'name="com.android.apex.cts.shim.apex" public_key="PRESIGNED" private_key="PRESIGNED" '
         'container_certificate="PRESIGNED" container_private_key="PRESIGNED" partition="system"\n')
-    for path in MANIFESTS:
-        entries[path] = "manifest"
-        entries[path + ".idsig"] = "signature"
-        entries["META/apkcerts.txt"] += (f'name="{Path(path).name}" certificate="{DEFAULT}.x509.pem" '
-                                         f'private_key="{DEFAULT}.pk8" partition="{path.split("/")[0].lower()}"\n')
     return entries
+
+
+def symlink(name):
+    link = ZipInfo(name)
+    link.external_attr = 0o120777 << 16
+    return link
 
 
 class SourceTarget(unittest.TestCase):
@@ -396,8 +402,67 @@ class SourceTarget(unittest.TestCase):
         self.files["VENDOR/apex/second.apex"] = "uncompressed"
         self.assertIn("second.apex has no replacement", self.blockers())
 
+    def test_framework_coverage_follows_the_partition_and_directory_depth(self):
+        covered = ["SYSTEM/etc/boot-image.prof", "SYSTEM/etc/dirty-image-objects",
+                   "SYSTEM/etc/preloaded-classes", "SYSTEM/etc/classpaths/test.pb",
+                   "SYSTEM/framework/arm64/boot.art", "SYSTEM_EXT/framework/oat/arm64/app.odex"]
+        for name in covered:
+            self.files[name] = "input"
+        for name in ("SYSTEM_EXT/etc/preloaded-classes", "SYSTEM/etc/classpaths/raw.txt",
+                     "SYSTEM/framework/extra/arm64/file", "VENDOR/framework/service.jar"):
+            self.files[name] = "outside the pinned rules"
+        errors = self.blockers()
+        for name in covered:
+            self.assertIn(name + ".fsv_meta", errors)
+            self.files[name + ".fsv_meta"] = "metadata"
+        self.assertEqual(self.blockers(), "")
+        self.files["VENDOR/framework/service.jar.fsv_meta"] = "extra"
+        self.assertIn("VENDOR/framework/service.jar.fsv_meta", self.blockers())
+
+    def test_source_requires_framework_pairs_and_both_build_manifests(self):
+        for name in (FRAMEWORK, EXT_JAR, FRAMEWORK + ".fsv_meta", EXT_JAR + ".fsv_meta"):
+            with self.subTest(name):
+                self.files = player()
+                self.files[name] = ""
+                self.assertIn(name, self.blockers())
+                del self.files[name]
+                self.assertIn(name, self.blockers())
+        for path in MANIFESTS:
+            self.files = player()
+            del self.files[path], self.files[path + ".idsig"]
+            self.assertIn(path, self.blockers())
+        self.files = player()
+        del self.files[EXT_JAR], self.files[EXT_JAR + ".fsv_meta"]
+        self.assertIn("SYSTEM_EXT", self.blockers())
+
+    def test_framework_links_must_match_and_end_at_a_regular_pair_in_the_same_partition(self):
+        name = "SYSTEM/framework/arm64/boot.vdex"
+        dest = "../boot.vdex"
+        meta = ".fsv_meta"
+        self.files["SYSTEM/framework/boot.vdex"] = "boot"
+        self.files["SYSTEM/framework/boot.vdex" + meta] = "metadata"
+        source, companion = symlink(name), symlink(name + meta)
+        self.files[source], self.files[companion] = dest, dest + meta
+        self.write()
+        before = self.path.read_bytes()
+        self.assertEqual(self.cli(0)["fsVerity"],
+                         {"system": {"regularPairs": 2, "linkPairs": 1},
+                          "system_ext": {"regularPairs": 1, "linkPairs": 0}})
+        self.assertEqual(self.path.read_bytes(), before)
+        for bad in ("boot.vdex", "../absent", "/SYSTEM/framework/boot.vdex",
+                    "../../../" + EXT_JAR, "../../../SYSTEM/framework/boot.vdex"):
+            with self.subTest(target=bad):
+                self.files[source], self.files[companion] = bad, bad + meta
+                self.assertIn(name, self.blockers())
+        self.files[source], self.files[companion] = dest, "../framework-res.apk" + meta
+        self.assertIn(name, self.blockers())
+        self.files[companion] = dest + meta
+        del self.files[source]
+        self.files[name] = "regular"
+        self.assertIn(name, self.blockers())
+
     def test_only_the_installed_test_shim_and_manifest_pairs_are_set_aside(self):
-        self.files = with_manifests()
+        self.files = with_shim()
         self.write()
         before = self.path.read_bytes()
         signing = self.cli(0)["signing"]
@@ -419,22 +484,24 @@ class SourceTarget(unittest.TestCase):
         for name in delete:
             del self.files[name]
         self.write()
-        self.assertEqual(self.cli(0)["signing"]["removeBeforeSigning"], [])
+        stripped = self.cli(1)
+        self.assertEqual(stripped["signing"]["removeBeforeSigning"], [])
+        self.assertTrue(all(any(name in b for b in stripped["blockers"]) for name in MANIFESTS))
 
     def test_cts_shim_exception_requires_the_exact_registration_and_location(self):
         for field in ("public_key", "private_key", "container_certificate", "container_private_key"):
             with self.subTest(field=field):
-                self.files = with_manifests()
+                self.files = with_shim()
                 name = "META/apexkeys.txt"
                 self.files[name] = self.files[name].replace(f' {field}="PRESIGNED"', f' {field}="other"')
                 self.assertIn(SHIM, self.blockers())
-        self.files = with_manifests()
+        self.files = with_shim()
         self.files["META/apexkeys.txt"] = self.files["META/apexkeys.txt"].replace(' partition="system"', '')
         self.assertIn(SHIM, self.blockers())
-        self.files = with_manifests()
+        self.files = with_shim()
         self.files["SYSTEM/other/" + Path(SHIM).name] = self.files.pop(SHIM)
         self.assertIn("SYSTEM/other/", self.blockers())
-        self.files = with_manifests()
+        self.files = with_shim()
         self.files["SYSTEM/apex/Unexpected.apex"] = "presigned"
         self.files["META/apexkeys.txt"] += self.files["META/apexkeys.txt"].splitlines()[-1].replace(
             Path(SHIM).name, "Unexpected.apex")
@@ -444,12 +511,12 @@ class SourceTarget(unittest.TestCase):
         for path in MANIFESTS:
             for name in (path, path + ".idsig"):
                 with self.subTest(name=name):
-                    self.files = with_manifests()
+                    self.files = with_shim()
                     del self.files[name]
                     self.assertIn(path, self.blockers())
                     self.files[name] = ""
                     self.assertIn(name, self.blockers())
-            self.files = with_manifests()
+            self.files = with_shim()
             row = self.files["META/apkcerts.txt"].splitlines(keepends=True)
             for change in (lambda line: line.replace(DEFAULT, PLATFORM),
                            lambda line: line.split(' partition=')[0] + "\n"):
@@ -466,7 +533,7 @@ class SourceTarget(unittest.TestCase):
     def test_known_package_names_cannot_move_even_with_mapped_keys(self):
         for path in (SHIM, *MANIFESTS):
             with self.subTest(path=path):
-                self.files = with_manifests()
+                self.files = with_shim()
                 moved = path.split("/")[0] + "/other/" + Path(path).name
                 self.files[moved] = self.files.pop(path)
                 if path == SHIM:

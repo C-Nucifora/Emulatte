@@ -46,6 +46,67 @@ def sign_copy(apk, output, platform):
                    check=True, stdin=subprocess.DEVNULL)
 
 
+def covered(name):
+    """Inputs selected by the pinned Soong fsgen/filesystem_creator.go."""
+    part, _, path = name.partition("/")
+    if part not in PARTITIONS:
+        return False
+    match path.split("/"):
+        case ["framework", _] | ["framework", _, _] | ["framework", "oat", _, _]:
+            return True
+        case ["etc", "boot-image.prof" | "dirty-image-objects" | "preloaded-classes"]:
+            return part == "SYSTEM"
+        case ["etc", "classpaths", file]:
+            return part == "SYSTEM" and file.endswith(".pb")
+    return False
+
+
+def regular_target(path, dest, pairs):
+    """Resolve a relative link within one partition without reading through it."""
+    target = Path(os.path.normpath(path.parent / dest))
+    return (target.parts[:1] == path.parts[:1] and target in pairs and pairs[target] is None
+            and os.path.relpath(target, path.parent) == dest)
+
+
+def inspect_source(archive, files, blockers):
+    """Compare both halves of every pair in the original m dist ZIP."""
+    entries = {e.filename: e for e in archive.infolist() if not e.is_dir()}
+    expected = {name + SUFFIX for name in entries if not name.endswith(SUFFIX) and covered(name)}
+    actual = {name for name in entries if name.endswith(SUFFIX)}
+    for name in sorted(expected - actual):
+        blockers.append(f"missing fs-verity metadata: {name}")
+    for name in sorted(actual - expected):
+        blockers.append(f"unexpected fs-verity metadata: {name}")
+
+    pairs = {}
+    for name in sorted(expected & actual):
+        source = name.removesuffix(SUFFIX)
+        if name in files and source in files:
+            pairs[Path(name)] = None
+        elif all(stat.S_ISLNK(entries[p].external_attr >> 16) for p in (source, name)):
+            dest = archive.read(source).decode()
+            if dest and archive.read(name).decode() == dest + SUFFIX:
+                pairs[Path(name)] = dest + SUFFIX
+            else:
+                blockers.append(f"unexpected fs-verity link target: {name}")
+        else:
+            blockers.append(f"expected nonempty regular files or matching fs-verity links: {name}")
+
+    counts = {part.lower(): dict(regularPairs=0, linkPairs=0) for part in PARTITIONS}
+    for path, dest in pairs.items():
+        part = counts[path.parts[0].lower()]
+        if dest is None:
+            part["regularPairs"] += 1
+        elif regular_target(path, dest, pairs):
+            part["linkPairs"] += 1
+        else:
+            blockers.append(f"fs-verity link lacks a regular pair: {path}")
+    for part, count in counts.items():
+        if not count["regularPairs"]:
+            blockers.append(f"no regular fs-verity pairs in {part.upper()}")
+    return counts
+
+
 def inventory(root, *, installed=False):
     """Record regular pairs and the exact relative links to them, without following links."""
     result = {}
@@ -69,10 +130,8 @@ def inventory(root, *, installed=False):
         else:
             result[path] = None
     for path, dest in result.items():
-        if dest is not None:
-            target = Path(os.path.normpath(path.parent / dest))
-            if target.parts[:1] != path.parts[:1] or target not in result or result[target] is not None:
-                raise ValueError(f"fs-verity link lacks a regular pair: {path}")
+        if dest is not None and not regular_target(path, dest, result):
+            raise ValueError(f"fs-verity link lacks a regular pair: {path}")
     return result
 
 

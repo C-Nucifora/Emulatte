@@ -125,12 +125,13 @@ properties against the full build. Investigate any unexpected file in
 the reduced module, including new libraries.
 
 Check that both builds resolve `PRODUCT_FSVERITY_GENERATE_METADATA` to
-`true`. Before signing, check the system and system_ext build manifest
-APKs, their `.idsig` files and each covered file's `.fsv_meta`. Compare
-paths and link targets. Two of the 232 entries on the reference phone
-cover CompOS code, so totals can differ. The [CI signing tool](release/README.md#what-it-does)
-regenerates metadata from the installed files and checks each pair.
-The source signing path still needs the same check.
+`true`. Review `fsVerity` in both `player-target.json` reports.
+The [source inspector](release/README.md#check-a-source-build-before-signing)
+requires both build manifests and their detached signatures. It checks
+the paths and link targets of the metadata pairs. Two of the reference phone's 232
+entries cover CompOS code, so totals can differ. The [CI signing tool](release/README.md#what-it-does)
+regenerates metadata from installed files and checks each pair. The
+source signing path still needs that check.
 
 To repeat just the module check on a signed image, pass the extracted
 `com.android.virt.apex` in place of the ZIP. The report then has

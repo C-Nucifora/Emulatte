@@ -18,6 +18,7 @@ if __name__ == "__main__":
     sys.dont_write_bytecode = True
 
 import compare
+import fsverity
 import images
 import keys
 import ota_certs
@@ -325,7 +326,7 @@ def inspect(path, build_number=None):
             files = members(archive, blockers)
             manifest = json.loads((remix.HERE / "payload.json").read_text())
             required = {SYSTEM, PRODUCT_PROPS, VENDOR, MISC, APK, APEX, "OTA/android-info.txt",
-                        "BOOT/kernel", system_other.FSTAB, system_other.KEY, "SYSTEM/framework/framework-res.apk",
+                        "BOOT/kernel", system_other.FSTAB, system_other.KEY, fsverity.FRAMEWORK, *MANIFESTS,
                         "SYSTEM_EXT/overlay/EmulatteFrameworkOverlay.apk", f"VENDOR/apex/{compare.COMPOSER}"}
             required.update(f"{app['partition'].upper()}/priv-app/{app['name']}/{app['name']}.apk"
                             for app in manifest["apps"])
@@ -352,6 +353,7 @@ def inspect(path, build_number=None):
                     blockers.append(str(error))
             if {APK, APEX} <= files:
                 report["signing"] = signing(archive, files, manifest, blockers)
+            report["fsVerity"] = fsverity.inspect_source(archive, files, blockers)
             report["policy"] = source_policy.inspect(archive, files, blockers)
             report["services"] = services.inspect_source(archive, files, blockers)
             if USERDATA in files:

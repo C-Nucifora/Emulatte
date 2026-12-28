@@ -74,10 +74,19 @@ audit and update comparison reject an installed `.capex` file.
 [CTS test shim](https://android.googlesource.com/platform/system/apex/+/2e7861eee6cf9b6621b9ed7b87604e234e98aa9e/shim/Android.bp#19)
 and the [CompOS build manifests](https://android.googlesource.com/platform/build/soong/+/dd2b84ae971545ef09410d658e19cc83722e4c9a/filesystem/fsverity_metadata.go#183)
 to remove under the current player configuration. The engine does not run
-nested VMs. Each manifest needs its matching `.idsig` file. The inspector
-checks paths, partitions and signing records before listing these files.
+nested VMs. The original ZIP must contain both build manifests and their
+`.idsig` files. The inspector checks paths, partitions and signing records.
 It leaves the input ZIP untouched. Other presigned packages still need a
 replacement key.
+
+The `fsVerity` section counts regular file pairs and link pairs by
+partition. The inspector applies the [phone's Soong rules](https://android.googlesource.com/platform/build/soong/+/dd2b84ae971545ef09410d658e19cc83722e4c9a/fsgen/filesystem_creator.go#977)
+to framework files on system and system_ext and to boot inputs on system.
+Each needs a matching `.fsv_meta` file. Paired links must point to a
+regular pair on the same partition. The inspector reads the link targets
+without following them. Missing or extra metadata blocks the build.
+This checks coverage. The signer must still regenerate metadata from
+the final file contents and compare it with the installed bytes.
 
 The `services` section previews the removal of the [three Cuttlefish
 services](#services-that-report-to-the-host) that forward logs, debug
