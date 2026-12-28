@@ -1,1 +1,4 @@
 *.apks binary
+https-setup/chunks/*.xz binary
+https-setup/manifest.json text eol=lf
+https-setup/manifest.json.sig binary

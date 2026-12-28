@@ -185,6 +185,30 @@ def write_download(folder, signing_key, key):
                         facts, replaces_from=1, avb_key=key)
 
 
+def prepare_download(folder, *, https=False):
+    """Give the hosted Mac either a fresh local fixture or the one at the tested commit."""
+    key = folder / "test.avbpubkey"
+    public = folder / "download.pub"
+    if https:
+        fixture = Path("Tests/Fixtures/https-setup")
+        key.write_bytes(image_fixture.android_key(seed=b"https-setup", bits=4096))
+        shutil.copytree(ROOT / fixture, folder / "download")
+        shutil.copyfile(ROOT / fixture / "download.pub", public)
+        image_package.verify(folder / "download", public, avb_key=key,
+                             minimum_sequence=SEQUENCE, minimum_rollback_index=INDEX)
+        repo, sha = os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_SHA"]
+        return f"https://raw.githubusercontent.com/{repo}/{sha}/{fixture}/manifest.json"
+
+    key.write_bytes(image_fixture.android_key(seed=os.urandom(32), bits=4096))
+    private = folder / "download.pem"
+    image_package.keygen(private, public)
+    try:
+        write_download(folder, private, key)
+    finally:
+        private.unlink()
+    return "https://images.example.invalid/manifest.json"
+
+
 def renderer_text(name):
     # Use the real texts we keep locally. Stand in for the other archives.
     if name.startswith("avo/"):
@@ -839,11 +863,11 @@ class PackageTests(ScriptCase):
             "--output", self.output, *arguments)
 
     def test_mounted_app_fixture_has_compressed_and_zero_chunks(self):
-        private, public = self.folder / "download.pem", self.folder / "download.pub"
-        image_package.keygen(private, public)
-        write_download(self.folder, private, self.key)
+        self.assertEqual(prepare_download(self.folder), "https://images.example.invalid/manifest.json")
+        self.assertFalse((self.folder / "download.pem").exists())
+        public = self.folder / "download.pub"
         package, unpacked = self.folder / "download", self.folder / "unpacked"
-        release = image_package.verify(package, public, extract=unpacked, avb_key=self.key,
+        release = image_package.verify(package, public, extract=unpacked, avb_key=self.folder / "test.avbpubkey",
                                        minimum_sequence=SEQUENCE, minimum_rollback_index=INDEX)
         chunks = [chunk for entry in release["files"] for chunk in entry["chunks"]]
         self.assertTrue(any("compressedSha256" in chunk for chunk in chunks))
@@ -854,6 +878,22 @@ class PackageTests(ScriptCase):
         manifest.write_bytes(manifest.read_bytes() + b" ")
         with self.assertRaisesRegex(image_package.PackageError, "signature"):
             image_package.verify(package, public)
+
+    def test_https_fixture_uses_this_commit_and_only_synthetic_files(self):
+        sha = "a1" * 20
+        with patch.dict(os.environ, GITHUB_REPOSITORY="owner/project", GITHUB_SHA=sha):
+            url = prepare_download(self.folder, https=True)
+        self.assertEqual(url, f"https://raw.githubusercontent.com/owner/project/{sha}/"
+                              "Tests/Fixtures/https-setup/manifest.json")
+        unpacked = self.folder / "unpacked"
+        key = (self.folder / "test.avbpubkey").read_bytes()
+        image_package.verify(self.folder / "download", self.folder / "download.pub", extract=unpacked)
+        for name in image_package.IMAGE_NAMES:
+            if name in image_fixture.VBMETA:
+                expected = image_fixture.vbmeta(key, INDEX)
+            else:
+                expected = bytes(1024) if name == "userdata.img" else name.encode()
+            self.assertEqual((unpacked / name).read_bytes(), expected)
 
     def test_package_refuses_a_renderer_without_patch_metadata(self):
         write(self.renderer / "source.properties", "Pkg.Desc=Emulatte local Metal renderer\n")

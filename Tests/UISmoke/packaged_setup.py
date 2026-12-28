@@ -105,12 +105,13 @@ def interrupt_download(support, source):
     boot.unlink()
 
 
-def check_install(support, package):
+def check_install(support, package, *, testing):
     """Compare both saved records and all nine unpacked files with the original signed package."""
     check_stopped(support)
-    images = support / "TestImageStore/Images"
+    store, other = ("TestImageStore", "ImageStore") if testing else ("ImageStore", "TestImageStore")
+    images = support / store / "Images"
     check(not os.path.lexists(images.parent / "Chunks"), "The install left cached chunks behind")
-    check(not os.path.lexists(support / "ImageStore/Images"), "Test images in the regular store")
+    check(not os.path.lexists(support / other / "Images"), f"Unexpected images in {other}")
     saved = json.loads((images / "installed.json").read_bytes())
     manifest = (package / "manifest.json").read_bytes()
     check(base64.b64decode(saved["manifest"], validate=True) == manifest, "Wrong installed manifest")
@@ -205,13 +206,13 @@ def walk(child, driver, probe, launch, support, package, source, installed):
 
     wait("Accessibility can read the status item", lambda: tool("status", pid))
     wait("One Applications window with the Android welcome screen", library)
-    if launch == "first":
+    if launch in ("first", "https"):
         with obs.pressed(tool, "click", pid, SETUP):
             wait("Set Up Android opened Android Runtime",
                  lambda: tool("row-state", pid, RUNTIME) == "selected")
     else:
         obs.select_page(wait, tool, pid, RUNTIME)
-    if not installed:
+    if launch in ("first", "relaunch", "install"):
         message = BAD_SIGNATURE if launch == "install" else CHECK_FAILED
         wait(f"Setup offers a folder and disables download. {message}", lambda: setup(message))
     if launch == "first":
@@ -224,19 +225,22 @@ def walk(child, driver, probe, launch, support, package, source, installed):
         choose_storage(wait, tool, pid, read_storage)
     elif launch == "relaunch":
         find_storage(128)
-    elif launch == "install":
+    elif launch in ("install", "https"):
         check_empty(support)
-        source.write_bytes((package / "manifest.json").read_bytes())
-        with obs.pressed(tool, "click", pid, "Check Again"):
-            wait("Check Again offered the signed test release", offered)
-        with interrupt_download(support, source), obs.pressed(tool, "click", pid, "Download Android"):
-            wait("A missing chunk left setup ready to retry", lambda: setup(DOWNLOAD_FAILED))
-        with obs.pressed(tool, "click", pid, "Check Again"):
-            wait("Check Again offered the signed release after the failed download", offered)
+        if launch == "https":
+            wait("The bundled HTTPS address offered the signed test package", offered)
+        else:
+            source.write_bytes((package / "manifest.json").read_bytes())
+            with obs.pressed(tool, "click", pid, "Check Again"):
+                wait("Check Again offered the signed test release", offered)
+            with interrupt_download(support, source), obs.pressed(tool, "click", pid, "Download Android"):
+                wait("A missing chunk left setup ready to retry", lambda: setup(DOWNLOAD_FAILED))
+            with obs.pressed(tool, "click", pid, "Check Again"):
+                wait("Check Again offered the signed release after the failed download", offered)
         with obs.pressed(tool, "click", pid, "Download Android"):
-            wait("Retry created the instance using the cached chunk",
+            wait("HTTPS download created the instance" if launch == "https" else "Retry reused the cached chunk",
                  lambda: any(support.glob("Instances/*/Instance.json")))
-            installed = check_install(support, package)
+            installed = check_install(support, package, testing=launch == "install")
             wait("The new instance is selected and ready to start", ready)
     else:
         wait("The same instance is selected after relaunch", ready)
@@ -257,9 +261,14 @@ def main():
     check(app.name == "Emulatte.app" and app.parent.is_mount() and os.statvfs(app).f_flag & os.ST_RDONLY,
           "Expected Emulatte.app on a read-only mounted image")
     info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+    https = os.environ.get("HTTPS_SETUP") == "true"
+    address = "https://images.example.invalid/manifest.json"
+    if https:
+        repo, sha = os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_SHA"]
+        address = f"https://raw.githubusercontent.com/{repo}/{sha}/Tests/Fixtures/https-setup/manifest.json"
     check(info["CFBundleIdentifier"] == DOMAIN and info["CFBundleExecutable"] == "Emulatte"
-          and info["EmulatteImageManifestURL"] == "https://images.example.invalid/manifest.json",
-          "Expected the CI package with the stub image manifest")
+          and info["EmulatteImageManifestURL"] == address,
+          "Expected the CI package with the selected test manifest")
     program = app / "Contents/MacOS/Emulatte"
     check(program.resolve(strict=True) == program, "Expected the mounted executable")
     for path in (program, driver, probe):
@@ -269,14 +278,15 @@ def main():
     support = Path.home() / "Library/Application Support/Emulatte"
     source = output / "download/manifest.json"
     installed = None
-    for launch in ("first", "relaunch", "install", "installed"):
+    launches = ("https", "installed") if https else ("first", "relaunch", "install", "installed")
+    for launch in launches:
         env = os.environ.copy()
         if launch == "install":
             # Leave the original package alone. One space keeps the JSON valid
             # while changing the exact bytes covered by the signature.
             shutil.copytree(package, source.parent)
             source.write_bytes(source.read_bytes() + b" ")
-        if launch in ("install", "installed"):
+        if not https and launch in ("install", "installed"):
             env.update(EMULATTE_IMAGE_MANIFEST_URL=source.as_uri(),
                        EMULATTE_IMAGE_PUBLIC_KEY=info["EmulatteImagePublicKeys"][0])
         check(subprocess.run(["/usr/bin/pgrep", "-x", "Emulatte"]).returncode == 1,
@@ -290,11 +300,16 @@ def main():
                     if child.poll() is None:
                         child.kill()
         if installed:
-            check(check_install(support, package) == installed, "The installed instance changed")
+            check(check_install(support, package, testing=not https) == installed, "The installed instance changed")
         else:
             check_empty(support)
     preferences = plistlib.loads(subprocess.check_output(["/usr/bin/defaults", "export", DOMAIN, "-"]))
     regular = json.loads(preferences["runtimeConfiguration"])
+    if https:
+        check(regular["selection"] == {"id": installed} and "testRuntimeConfiguration" not in preferences,
+              "The HTTPS download did not stay in ordinary settings")
+        print("Packaged setup installed nine files over HTTPS and kept the instance after relaunch")
+        return
     testing = json.loads(preferences["testRuntimeConfiguration"])
     check(regular["requestedStorageGB"] == 128 and "selection" not in regular and "images" not in regular,
           "Test setup changed the ordinary launch settings")

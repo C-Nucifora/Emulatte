@@ -39,8 +39,16 @@ instance before and after relaunch. **Start Android** must be available
 without creating disks or a session. Ordinary launches must keep the
 128 GB choice with no test images or instance selected.
 
-These images cannot boot. The test leaves Finder activation, Gatekeeper,
-HTTPS delivery and a real Android start to the [first-run checks](../../Docs/FirstRun.md).
+On a public repository, run **Package** manually with `https_setup` selected
+to test a successful download. This run embeds the address and public key
+of a [signed fixture](../Fixtures/https-setup) at the exact commit under test.
+It opens the mounted app twice without changing its download settings.
+On the first launch, the app downloads and installs the fixture over HTTPS.
+On the second, it must select the same instance. Both checks require all
+nine files in the ordinary store. This run skips the artifact upload.
+
+These images cannot boot. The test leaves Finder activation, Gatekeeper
+and a real Android start to the [first-run checks](../../Docs/FirstRun.md).
 
 ## What runs
 

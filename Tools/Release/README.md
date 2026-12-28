@@ -14,6 +14,8 @@ The next two launches use a local copy of a signed test package. The test change
 
 The `emulatte-adhoc-<commit>` artifact holds the disk image and the app's dSYM for 14 days. The job uses no Developer ID certificate or notary credentials.
 
+For a [live HTTPS check](../../Tests/UISmoke/README.md#first-launch-from-the-disk-image), run **Package** manually on a public commit and select `https_setup`. This run downloads synthetic data from the same commit on GitHub, checks the ordinary image store after relaunch and skips the artifact upload. It needs no release keys or Android binaries.
+
 ## What you need
 
 Start with the [release key checklist](keys.md) before making any signing keys.

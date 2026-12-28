@@ -1,0 +1,131 @@
+{
+ "android": {
+  "avbKeySha256": "ee9f64333281cfde91612e7cdce7460bb96a075edd899a2920970cc1b5fce9c2",
+  "fingerprint": "emulatte/aosp_player_cf_arm64/player_arm64:17/TEST/1796428801:user/release-keys",
+  "rollbackIndex": 1796428801,
+  "securityPatch": {
+   "boot": "2026-11-05",
+   "system": "2026-12-05",
+   "vendor": "2026-12-05"
+  }
+ },
+ "architecture": "arm64",
+ "chunkSize": 67108864,
+ "compression": "xz",
+ "files": [
+  {
+   "chunks": [
+    {
+     "compressedSha256": "c4b6d7cc79802d79c0eade987066eea18efca02ea4d6f8488903f49c93263901",
+     "compressedSize": 64,
+     "size": 8
+    }
+   ],
+   "name": "boot.img",
+   "sha256": "f64286d1572e19f022baa534da35212d8c6ea50cd42bec8c3caf1a73f308a1b0",
+   "size": 8
+  },
+  {
+   "chunks": [
+    {
+     "compressedSha256": "47b52ed092a0668e56616e6bcc07a7d2ac711bce276604bd10f577dd8c2c8157",
+     "compressedSize": 72,
+     "size": 13
+    }
+   ],
+   "name": "init_boot.img",
+   "sha256": "89fc1a48ec1e9c2caf7417994d81c31afdbd2f7c41079e393d8c254d8019a86f",
+   "size": 13
+  },
+  {
+   "chunks": [
+    {
+     "compressedSha256": "2d6a44ede09859c833b019a211aa513dc265af574ccaf4ba25dfa7dac73625c7",
+     "compressedSize": 68,
+     "size": 9
+    }
+   ],
+   "name": "super.img",
+   "sha256": "e1ea1733306a332353907d4520ef66b463397ef4474db20565ec54990e0e80f1",
+   "size": 9
+  },
+  {
+   "chunks": [
+    {
+     "size": 1024,
+     "zero": true
+    }
+   ],
+   "name": "userdata.img",
+   "sha256": "5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef",
+   "size": 1024
+  },
+  {
+   "chunks": [
+    {
+     "compressedSha256": "4efc3093ed95f793c6fac5ff742930c2c766d324ab0226aa7f1badbdb6a8a56d",
+     "compressedSize": 1152,
+     "size": 1460
+    }
+   ],
+   "name": "vbmeta.img",
+   "sha256": "f6228f4de554a696eb08ecefc3bfa24eac3c416e0280d1d2f159774f161989f8",
+   "size": 1460
+  },
+  {
+   "chunks": [
+    {
+     "compressedSha256": "4efc3093ed95f793c6fac5ff742930c2c766d324ab0226aa7f1badbdb6a8a56d",
+     "compressedSize": 1152,
+     "size": 1460
+    }
+   ],
+   "name": "vbmeta_system.img",
+   "sha256": "f6228f4de554a696eb08ecefc3bfa24eac3c416e0280d1d2f159774f161989f8",
+   "size": 1460
+  },
+  {
+   "chunks": [
+    {
+     "compressedSha256": "4efc3093ed95f793c6fac5ff742930c2c766d324ab0226aa7f1badbdb6a8a56d",
+     "compressedSize": 1152,
+     "size": 1460
+    }
+   ],
+   "name": "vbmeta_system_dlkm.img",
+   "sha256": "f6228f4de554a696eb08ecefc3bfa24eac3c416e0280d1d2f159774f161989f8",
+   "size": 1460
+  },
+  {
+   "chunks": [
+    {
+     "compressedSha256": "4efc3093ed95f793c6fac5ff742930c2c766d324ab0226aa7f1badbdb6a8a56d",
+     "compressedSize": 1152,
+     "size": 1460
+    }
+   ],
+   "name": "vbmeta_vendor_dlkm.img",
+   "sha256": "f6228f4de554a696eb08ecefc3bfa24eac3c416e0280d1d2f159774f161989f8",
+   "size": 1460
+  },
+  {
+   "chunks": [
+    {
+     "compressedSha256": "91f1b39a57692f7c6e2f36e48b0c59e9a5205e1538ed553b8c15043fc85f8c10",
+     "compressedSize": 72,
+     "size": 15
+    }
+   ],
+   "name": "vendor_boot.img",
+   "sha256": "542b128701ce5c0e6616968f9b8c69e585f7099d7d91f0cfab261ec42be874ec",
+   "size": 15
+  }
+ ],
+ "format": 1,
+ "identity": "16a85bd3215824302f47494d8b0a5b3788444d00a1fa44ff5b82367cf8f09c98",
+ "kind": "emulatte-android-image",
+ "minimumAppVersion": "0.1.0",
+ "minimumReplaceableSequence": 1,
+ "sequence": 12,
+ "version": "test"
+}
