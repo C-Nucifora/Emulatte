@@ -1,6 +1,6 @@
 """Post system events on the hosted Mac and check what reached the two sockets."""
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import json
 from pathlib import Path
 import select
@@ -30,7 +30,11 @@ def install_profile(folder, package):
                 steps=[dict(type="tap", at=dict(x=0.25, y=0.25), duration=0.05),
                        dict(type="wait", duration=6),
                        dict(type="tap", at=dict(x=0.75, y=0.75), duration=0.05)])
-    file.write_text(json.dumps(dict(version=1, name="Smoke", controls=[tap, macro, trio, loop, pace])))
+    # Both taps stay down for the window switch without a playback timer.
+    skill = dict(id="skill", label="Skill", type="tap", at=dict(x=0.75, y=0.125),
+                 bindings=[dict(key=40)])
+    controls = [tap, macro, trio, loop, pace, skill]
+    file.write_text(json.dumps(dict(version=1, name="Smoke", controls=controls)))
     return file
 
 
@@ -262,8 +266,9 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     click(point(0.27, 0.31))
     wait("Plum kept focus after the click",
          lambda: display_focus("Plum") and prompt not in texts("Plum"))
+    tap_down = f"{lift} 2:8192:24575"
     tap(0)
-    expect("A tapped the profile target", f"{lift} 2:8192:24575", lift)
+    expect("A tapped the profile target", tap_down, lift)
     tap(1)
     post("press", 56)  # Left Shift
     try:
@@ -385,18 +390,19 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
          lambda: obs.command_state(tool, plum, "Game", "Enable Game Controls") == "enabled on")
     click(point(0.27, 0.31))
     tap(0)
-    expect("Mapping resumed after placement", f"{lift} 2:8192:24575", lift)
-    post("press", 1)
-    try:
-        post("press", 2)
-        expect("Two keys held", "key 31 1", "key 32 1")
+    expect("Mapping resumed after placement", tap_down, lift)
+    with ExitStack() as cleanup:
+        # S and D follow both mapped contacts on the same socket.
+        for code in (0, 40, 1, 2):  # A, K, S, D
+            cleanup.callback(acknowledged, "release-ack", code)
+            post("press", code)
+        expect("Plum holds two mapped touches and two raw keys", tap_down, f"{tap_down} 3:24575:4096",
+               "key 31 1", "key 32 1")
         focus("Lime")
-        released = take("Plum released both before physical key up", 2)
-        if sorted(released) != ["key 31 0", "key 32 0"]:
+        # One empty touch command lifts both fingers on Plum's display.
+        released = take("Plum released both touches and both keys before physical key up", 3)
+        if sorted(released, key=str) != ["key 31 0", "key 32 0", lift]:
             raise RuntimeError(f"Wrong releases on focus loss {released}")
-    finally:
-        acknowledged("release-ack", 2)
-        acknowledged("release-ack", 1)
 
     focus("Plum")
     wait("Prompt cleared on focus loss", lambda: prompt not in texts("Plum"))
@@ -710,7 +716,7 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
 
     def canvas():
         names = set(buttons())
-        if "Save" in names and macro_handles <= names:
+        if {"Save", "Skill"} <= names and macro_handles <= names:
             return "Tap" in names
         return None
 
@@ -823,7 +829,7 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     def pad_on_canvas():
         names = set(buttons())
         return ({"Up", "Down", "Left", "Right", "Button 1", "Button 2"} <= names
-                and names.isdisjoint({"Replace Controls", "Tap"} | macro_handles))
+                and names.isdisjoint({"Replace Controls", "Tap", "Skill"} | macro_handles))
 
     with obs.pressed(tool, "click", pid, "Replace Controls"):
         wait("The pad replaced the old controls", pad_on_canvas)
@@ -856,7 +862,7 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     if profile.read_bytes() != before_layout:
         raise RuntimeError("Matching a row changed the saved profile")
     obs.delivered_tap(driver, pid, 6, "command")
-    check_history("One undo restored Tap and all four macros", True)
+    check_history("One undo restored both taps and all four macros", True)
     obs.delivered_tap(driver, pid, 13, "command")
     wait("Closed the editor", lambda: json.loads(tool("state", pid))["titles"] == ["Plum"])
 
