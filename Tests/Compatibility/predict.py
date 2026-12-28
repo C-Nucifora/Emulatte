@@ -203,6 +203,22 @@ def _check_sdk(app: Dict[str, Any], report: Dict[str, Any], errors: Dict[str, Di
                     f"probe report is missing build.sdk{detail}",
                 )
             )
+    if type(sdk) is int and sdk == 37:
+        # Only the inspector can distinguish a missing declaration from incomplete records.
+        target = app.get("target_sdk")
+        if target is None:
+            target = app.get("effective_target_sdk")
+        if type(target) is not int or target < 0:
+            out.append(_finding(STATUS_UNKNOWN, "target_sdk", "build.sdk", "unknown Android target API"))
+        elif target < 24:
+            out.append(
+                _finding(
+                    STATUS_FAIL,
+                    f"target_sdk:{target}",
+                    "build.sdk",
+                    f"target_sdk {target} is below the guest's minimum target of 24",
+                )
+            )
     if isinstance(max_sdk, int):
         if isinstance(sdk, int) and not isinstance(sdk, bool):
             if sdk > max_sdk:

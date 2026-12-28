@@ -53,7 +53,7 @@ It exits 0 on valid input.
 
 | JSON status | Meaning for a sideloaded APK |
 | --- | --- |
-| `expected_to_fail` | The guest lacks a matching ABI or a required shared or native library, or the app needs a newer SDK. |
+| `expected_to_fail` | The guest lacks a matching ABI or a required shared or native library, the app needs a newer SDK, or its target API is too old for this image. |
 | `may_not_work` | The guest misses a declared feature, OpenGL ES version, texture format, screen size or maximum SDK constraint. These declarations are store filters. Android allows sideloading despite a mismatch. |
 | `unknown` | The report lacks evidence needed to decide. |
 | `expected_to_run` | The checks found no unmet requirement. Run the app to confirm. |
@@ -67,6 +67,25 @@ A guest reporting OpenGL ES 3.1 without that pack gets a "may not work"
 warning. Only a device run can establish which graphics path the app uses.
 The predictor applies the same rules to every app, including entries marked
 `expected_failure` in [apps.json](apps.json).
+
+## Install checks on 28 December 2026
+
+We checked ten signed APKs without executable code on the Android 17
+development image (API 37, build `CP4A.261205.010`). Android accepted
+targets 24, 25 and 26. It refused target 23 on a fresh install and on
+an update, leaving the installed version in place. The Mac inspector
+and the SDK check in the predictor agreed with all ten results.
+
+The [package manager in this build](https://android.googlesource.com/platform/frameworks/base/+/008444ab4b0b846a884dcbe6de97d8d5cd4e7451/services/core/java/com/android/server/pm/InstallPackageHelper.java#1877)
+checks the target separately from the minimum Android version. If the
+base APK omits its target, Android uses the minimum from that APK.
+We saw a target of 1 for an empty `<uses-sdk>` and 0 when the element
+was absent. Android refused both.
+
+`inspect_apk.py` preserves the declared `target_sdk` and reports
+`effective_target_sdk` separately. A missing target in a saved record
+alone tells us too little to apply the default. The predictor reports
+that check as unknown. Other images can apply a different policy.
 
 ## Launch checks on 27 December 2026
 

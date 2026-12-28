@@ -354,6 +354,27 @@ class TestInspectApk(unittest.TestCase):
         self.assertEqual(result["abis"], [])
         self.assertEqual(result["native_code"], "none")
 
+    def test_effective_target_uses_only_the_last_sdk_declaration(self):
+        for attrs, declared, minimum, effective in (
+            (None, None, None, 0),
+            ([], None, None, 1),
+            ([(ANDROID_NS, "minSdkVersion", 23)], None, 23, 23),
+            ([(ANDROID_NS, "minSdkVersion", 24)], None, 24, 24),
+            ([(ANDROID_NS, "targetSdkVersion", 25)], 25, None, 25),
+            ([(ANDROID_NS, "targetSdkVersion", "Preview")], None, None, None),
+            ([(ANDROID_NS, "minSdkVersion", "Preview")], None, None, None),
+        ):
+            with self.subTest(attrs=attrs):
+                tree = make_manifest_tree()
+                if attrs is None:
+                    del tree[2][0]
+                else:
+                    tree[2].append(("uses-sdk", attrs, []))
+                result = inspect_apk._parse_manifest_metadata(inspect_apk.parse_axml(build_axml(tree)))
+                self.assertEqual(result["target_sdk"], declared)
+                self.assertEqual(result["min_sdk"], minimum)
+                self.assertEqual(result["effective_target_sdk"], effective)
+
     def test_flags_non_arm64_and_reads_apks_split_bundle(self):
         axml = build_axml(make_manifest_tree(package="org.example.arm32", orientation=None))
         arm32_path = self.root / "arm32.apk"

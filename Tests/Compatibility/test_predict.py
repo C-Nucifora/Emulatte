@@ -351,6 +351,7 @@ class TestPredictRules(unittest.TestCase):
             "name": "Sample",
             "package_name": "org.example.sample",
             "min_sdk": 24,
+            "target_sdk": 35,
             "abis": ["arm64-v8a"],
             "required_features": [],
             "required_feature_versions": {},
@@ -410,6 +411,33 @@ class TestPredictRules(unittest.TestCase):
         # Pure Java/Kotlin app runs on any ABI.
         res_pure = predict.predict_app(self._base_app(min_sdk=24, abis=[]), report)
         self.assertEqual(res_pure["status"], predict.STATUS_RUN)
+
+    def test_android_17_checks_the_target_independently_of_the_minimum(self):
+        report = make_full_report()
+        for target in (23, 24, 25, 26):
+            with self.subTest(target=target):
+                result = predict.predict_app(self._base_app(min_sdk=21, target_sdk=target), report)
+                self.assertEqual(result["status"], predict.STATUS_FAIL if target < 24 else predict.STATUS_RUN)
+                if target < 24:
+                    self.assertIn("target_sdk 23", result["reason"])
+                    self.assertIn("24", result["reason"])
+        report["build"]["sdk"] = 33
+        self.assertEqual(predict.predict_app(self._base_app(target_sdk=23), report)["status"], predict.STATUS_RUN)
+
+    def test_unrecorded_target_does_not_inherit_an_arbitrary_minimum(self):
+        report = make_full_report()
+        app = self._base_app(min_sdk=21)
+        del app["target_sdk"]
+        self.assertEqual(predict.predict_app(app, report)["status"], predict.STATUS_UNKNOWN)
+        for target in (None, False, -1, "23"):
+            with self.subTest(target=target):
+                app["target_sdk"] = target
+                self.assertEqual(predict.predict_app(app, report)["status"], predict.STATUS_UNKNOWN)
+        for effective in (0, 1, 23, 24):
+            with self.subTest(effective=effective):
+                app = self._base_app(target_sdk=None, effective_target_sdk=effective)
+                result = predict.predict_app(app, report)
+                self.assertEqual(result["status"], predict.STATUS_FAIL if effective < 24 else predict.STATUS_RUN)
 
     def test_max_sdk_is_a_store_filter(self):
         result = predict.predict_app(self._base_app(max_sdk=36), make_full_report())

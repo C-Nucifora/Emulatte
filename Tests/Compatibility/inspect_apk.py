@@ -1228,6 +1228,7 @@ def _parse_manifest_metadata(root: Dict[str, Any], preferred_activity: Optional[
 
     min_sdk: Optional[int] = None
     target_sdk: Optional[int] = None
+    effective_target_sdk: Optional[int] = 0  # No uses-sdk element.
     max_sdk: Optional[int] = None
     required_features: set[str] = set()
     required_feature_versions: Dict[str, int] = {}
@@ -1246,15 +1247,14 @@ def _parse_manifest_metadata(root: Dict[str, Any], preferred_activity: Optional[
         tag = child["tag"]
         c_attrs = child["attrs"]
         if tag == "uses-sdk":
-            val = _parse_int(c_attrs.get("minSdkVersion"))
-            if val is not None:
-                min_sdk = val
-            val = _parse_int(c_attrs.get("targetSdkVersion"))
-            if val is not None:
-                target_sdk = val
-            val = _parse_int(c_attrs.get("maxSdkVersion"))
-            if val is not None:
-                max_sdk = val
+            # Android uses the last declaration. Only an omitted attribute gets a default.
+            min_sdk = _parse_int(c_attrs.get("minSdkVersion"))
+            target_sdk = _parse_int(c_attrs.get("targetSdkVersion"))
+            max_sdk = _parse_int(c_attrs.get("maxSdkVersion"))
+            if "targetSdkVersion" in c_attrs:
+                effective_target_sdk = target_sdk
+            else:
+                effective_target_sdk = min_sdk if "minSdkVersion" in c_attrs else 1
         elif tag == "uses-feature":
             is_required = bool(_parse_bool(c_attrs.get("required"), default=True))
             fname = c_attrs.get("name")
@@ -1384,6 +1384,7 @@ def _parse_manifest_metadata(root: Dict[str, Any], preferred_activity: Optional[
         "version_code": vcode,
         "min_sdk": min_sdk,
         "target_sdk": target_sdk,
+        "effective_target_sdk": effective_target_sdk,
         "max_sdk": max_sdk,
         "launcher_activity": chosen["activity"] if chosen else None,
         "orientation": chosen["orientation"] if chosen else "unspecified",
