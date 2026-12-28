@@ -28,6 +28,8 @@ These are the limits we measured.
 
 The guest is 64-bit only, so apps that ship only 32-bit native code do not run.
 
+In [125 launch checks](Tests/Compatibility/README.md#launch-checks-on-27-december-2026), 124 apps showed content for at least 150 ms. A permission prompt can count. Dolphin Emulator crashed on startup. These checks leave gameplay and sound untested.
+
 The release engine also booted two Android 17 images signed with test keys. On the same M3 Pro, five starts with software rendering covered an [update, a manual rollback, confirmation and a restart](Tools/Engine/README.md#test-status). An ad hoc Mac bundle supplied the engine and GPU renderer for two more starts. Android Settings drew on its own display, resized and reopened on a new display. All seven command-line starts reported verified boot.
 
 The [Mac library tests](Docs/FirstRun.md#verified-starts-on-28-december-2026) covered installation, rollback, an update and a restart. The release engine listed 11 apps on each boot. Six more boots checked what happens to device identifiers when opening or repairing a copy. A test program supplied the settings and answers.

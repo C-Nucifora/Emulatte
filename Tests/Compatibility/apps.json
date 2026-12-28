@@ -3392,6 +3392,7 @@
       "id": "dolphin",
       "name": "Dolphin Emulator",
       "package_name": "org.dolphinemu.dolphinemu",
+      "expected_failure": "Dolphin 2603a crashed on startup in two Android 17 runs. It assumes UsbManager is available even on a guest without USB support.",
       "version": "2603a",
       "version_code": 42460,
       "url": "https://f-droid.org/repo/org.dolphinemu.dolphinemu_42460.apk",

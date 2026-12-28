@@ -68,6 +68,28 @@ warning. Only a device run can establish which graphics path the app uses.
 The predictor applies the same rules to every app, including entries marked
 `expected_failure` in [apps.json](apps.json).
 
+## Launch checks on 27 December 2026
+
+We ran all 125 pinned packages on a disposable Android 17 development
+guest with six virtual CPUs and 4 GiB of memory on an M3 Pro Mac. The lab
+used Android's package installer through adb. All packages installed,
+accepted a launch request and were removed. The runner watched each launch
+for 20 seconds and left permission prompts unanswered.
+
+In 124 launches the runner saw content for at least 150 ms. The median
+time to that first picture was 286 ms. A splash screen or permission
+prompt can count. The test did not try the controls or check sound.
+
+- **Dolphin Emulator 2603a** crashed on both attempts before drawing.
+  [Startup assumes a USB manager exists](https://github.com/dolphin-emu/dolphin/blob/2603a/Source/Android/app/src/main/java/org/dolphinemu/dolphinemu/DolphinApplication.kt#L23-L25).
+  The guest [has no USB host](../../Android/Image/permissions/emulatte-absent-hardware.xml).
+  The APK declares no USB requirement, so the manifest check cannot predict
+  this crash. Keep the crash record alongside the blank screen result.
+- **Krita** drew an early picture but was blank at 20 seconds. In two
+  60-second runs at different sizes, the final stretch of visible content
+  started after 43 and 52 seconds. Check `visible_since_ms` before treating
+  the first picture as a measure of readiness.
+
 ## Run against Android
 
 Use a disposable guest. Installation can replace an existing app. Uninstalling
