@@ -23,8 +23,9 @@ The rules behind those words are as follows.
 - **Apache-2.0**, section 4, asks for Text, Mark on changed files and the relevant parts of any upstream `NOTICE` file.
 - **BSD and MIT** licences ask for Notice and Text in the documentation or other material shipped with the binary.
 - **0BSD** asks for nothing.
-- **GPL-2.0**, section 3, asks for the source with the binary, or a written offer to any third party that stays valid for at least three years. Offering the source from the same place as the binary also counts. Source includes the scripts that control compilation and installation. Passing on someone else's offer is allowed only for noncommercial distribution.
+- **GPL-2.0**, section 3, asks for the source with the binary, or a written offer to any third party that stays valid for at least three years. Offering equivalent access to source from the same place as the binary also counts. Source includes the scripts that control compilation and installation. Section 3(c) permits passing on offer information only for noncommercial distribution when the distributor received the binary with such an offer.
 - **LGPL-2.1**, section 4, asks for the library's source. Section 6 covers a program that links the library. It asks for a prominent notice, the licence text and Relink, for example through a shared library.
+- **LGPL-3.0**, [section 4](https://android.googlesource.com/platform/external/elfutils/+/908287ff6897e618f7a484126d06c61ab49e2126/COPYING-LGPLV3#79), covers combined works. Include both the GPL and LGPL texts. Tell recipients which library the program uses. Preserve their ability to modify the library and debug those changes. Check the relinking options and any installation information required under [GPL-3.0 section 6](https://android.googlesource.com/platform/external/elfutils/+/908287ff6897e618f7a484126d06c61ab49e2126/COPYING#245).
 
 ## What ships where
 
@@ -253,7 +254,9 @@ Commits are the first 12 characters of the revision in `manifest_17174557.xml`. 
 | `mkfs.exfat`, `fsck.exfat` | `external/exfatprogs` | `4dcfc0a35805` | **GPL-2.0** | None | Source, Text, Notice |
 | `sgdisk` | `external/gptfdisk` | `2be101052c17` | **GPL-2.0** | None | Source, Text, Notice |
 | `v4l2-ctl`, `v4l2-compliance` | `external/v4l-utils` | `acd456fbf1c3` | **GPL-2.0** tools, **LGPL-2.1** libraries | None | Source, Text, Notice |
-| `bpftool` | `external/bpftool` | `dba45f2b25dd` | BSD-2-Clause for its own source, **GPL-2.0** for the kernel headers. AOSP marks it GPL. | None | Source, Text, Notice |
+| `bpftool` | `external/bpftool` | `dba45f2b25dd` | AOSP lists BSD-2-Clause and **GPL-2.0-only**. See the static libraries below. | None | Source, Text, Notice |
+| `libbpf` in the system, Tethering, UprobeStats and `bpftool` | `external/libbpf` | `99f44d5550bd` | The 20 C files in `src` offer BSD-2-Clause or **LGPL-2.1**. Android supplies the BSD terms. | None | Text, Notice under the BSD option. Check linked code separately. |
+| `libelf` and its `libeu` dependency | `external/elfutils` | `908287ff6897`, 0.193 | The selected C files offer **LGPL-3.0-or-later** or **GPL-2.0-or-later**. | None | Source, Text, Notice. Review Relink under the LGPL option. |
 | `ethtool`, in the tethering module | `external/ethtool` | `20cd76af5d2d` | **GPL-2.0**, with **LGPL-2.1** `libmnl` | None | Source, Text, Notice |
 | eBPF programs such as `timeInState.bpf` in `/system/etc/bpf` | `system/bpfprogs` | `7b3627550312` | **GPL-2.0** | None | Source, Text, Notice |
 | `libsepol`, linked into `secilc` | `external/selinux` | `f43d51bda8d1` | **LGPL-2.1** | None | Source, Text, Notice, Relink |
@@ -274,7 +277,7 @@ The notice scan found the uppercase GNU Lesser or Library General Public License
 
 The eight VNDK copies of `libexif` and `libnl` matched Git objects in the pinned prebuilt repositories. Trace their sources separately from the platform revisions above. Three Android Packet Filter tools also load `libnl`.
 
-Some LGPL code is linked into a program instead of shipping as a shared library, as `libsepol` is in `secilc`. Providing the whole program's source meets Relink.
+For a static library such as `libsepol` in `secilc`, check that the supplied source or object files, build scripts and terms let a recipient relink the program. Test the result on the signed system.
 
 `zstd`, `libcap` and FreeType offer GPL as one of two choices. We take the other licence.
 
@@ -298,14 +301,33 @@ The 20 programs below matched the original bytes after signing. Their 15 distinc
 | `/vendor/etc/bpf/filterPowerSupplyEvents.o` | [Health service](https://android.googlesource.com/platform/hardware/interfaces/+/ad6c3f901a7d9bcd7129c59c6b2bd59348c8e356/health/utils/libhealthloop/filterPowerSupplyEvents.c) | 1 | `Apache 2.0` |
 | `com.android.uprobestats/etc/bpf/uprobestats/` | [UprobeStats](https://android.googlesource.com/platform/packages/modules/UprobeStats/+/f5f7b57e52aa4f3515bc8d33a7c40a15e3ba294f/bpf/progs/) | 9 | `GPL` |
 
-The kernel reads the ELF field when it loads a program. The `GPL` field gives no version. Review the UprobeStats sources and included helpers before choosing which terms and source to ship.
+The [Android 17 release flag](https://android.googlesource.com/platform/build/release/+/1dd4bb079b8d31788dded6bb16758b868944e225/flag_values/cp4a/RELEASE_UPROBESTATS_LIBBPF.textproto) selects the [nine UprobeStats programs](https://android.googlesource.com/platform/packages/modules/UprobeStats/+/f5f7b57e52aa4f3515bc8d33a7c40a15e3ba294f/apex/Android.bp#67). All nine C files explicitly set the `license` section to `GPL`. We read that value back from every installed object. Three sources call `bpf_probe_read_user` directly. The [shared Java helpers](https://android.googlesource.com/platform/packages/modules/UprobeStats/+/f5f7b57e52aa4f3515bc8d33a7c40a15e3ba294f/bpf/headers/include/uprobestats_java_helpers.h#60) also call it.
+
+The [kernel](https://android.googlesource.com/kernel/common/+/7db742ad9d16a7d148b90d8d776f0dcf046bd2c0/kernel/trace/bpf_trace.c#189) marks this helper GPL-only. The [loader checks licence compatibility](https://android.googlesource.com/kernel/common/+/7db742ad9d16a7d148b90d8d776f0dcf046bd2c0/Documentation/bpf/bpf_licensing.rst#61). The tag gives no GPL version and leaves the distribution terms for the objects unresolved. Retain the sources, included headers and build rules for review alongside the Apache notices.
+
+### Static libraries in Android's BPF tools
+
+Android links `libelf` into [bpftool](https://android.googlesource.com/platform/external/bpftool/+/dba45f2b25ddb746b6823b2f874b51babd554fea/Android.bp#53), [libbpf](https://android.googlesource.com/platform/external/libbpf/+/99f44d5550bd814e0cebc3b7de0f5172e43e0215/Android.bp#117) and [the UprobeStats library](https://android.googlesource.com/platform/external/libbpf/+/99f44d5550bd814e0cebc3b7de0f5172e43e0215/Android.bp#165). The [libelf rule](https://android.googlesource.com/platform/external/elfutils/+/908287ff6897e618f7a484126d06c61ab49e2126/Android.bp#94) includes [libeu](https://android.googlesource.com/platform/external/elfutils/+/908287ff6897e618f7a484126d06c61ab49e2126/lib/Android.bp#5). We checked the licence headers of the 116 libelf and eight libeu C files those rules select. The [libbpf BSD terms](https://android.googlesource.com/platform/external/libbpf/+/99f44d5550bd814e0cebc3b7de0f5172e43e0215/LICENSE.BSD-2-Clause) cover a separate dependency.
+
+Four files in the signed test image contain all 51 consecutive messages from [elf_error.c](https://android.googlesource.com/platform/external/elfutils/+/908287ff6897e618f7a484126d06c61ab49e2126/libelf/elf_error.c#55). Each file matched the original target files byte for byte.
+
+| File | Where we found the notices |
+| --- | --- |
+| `/system/bin/bpftool` | The system index lists the tool's BSD and GPLv2 texts. |
+| `/system/lib64/libbpf.so` | Its system entry has the full Libbpf Authors BSD text only. |
+| `com.android.tethering/lib64/libbpf.so` | The module notice contains the libbpf BSD text and all four elfutils licence files. |
+| `com.android.uprobestats/lib64/libbpf_trimmed_uprobestats.so` | The module notice contains the same five texts. |
+
+We decoded the character references inside the system XML's CDATA sections and compared the texts after folding whitespace. Media and MediaProvider have those five texts too. A notice alone cannot identify which code survived linking. The message search also cannot rule out other copies. Check the final build's link records to see which files contributed code.
+
+Review the licence choice for each combined binary. Under the LGPLv3 static linking option, provide the library source and application code needed to relink with a modified library. Check whether installation information is required and test the rebuilt files through package signing and verified boot. Under the GPL option, check compatibility and corresponding source for the whole covered work.
 
 ### What a binary distribution of the image has to provide
 
 1. The source of all three kernels and the modules, with build scripts and configuration.
 2. The U-Boot source for the commit above.
 3. The source of each GPL and LGPL project in the userspace table at the pinned commit, with its build files. For WebView that means the Chromium source for the tag and its dependencies.
-4. The source from the same download place as the image, or a written offer that lasts at least three years.
+4. Equivalent access to the corresponding source alongside the image download. Check each licence before relying on a written offer instead.
 5. The licence texts and notices, including the ones the image leaves out.
 
 Keep our own copy of the manifests and sources. A link to Google's servers can stop working. The APEX notices point readers to Google's [source request page](https://source.android.com/opensourcerequest). That is Google's offer and does not replace ours.
@@ -404,7 +426,7 @@ The developer script [fetch.py](../Tests/Compatibility/fetch.py) also downloads 
 - Whether patched gfxstream, MoltenVK and goldfish files need a change notice inside each file. New files have copyright lines. Changed upstream files have no notice of the change.
 - Whether the stock notice of the composer module covers every tree in the composer table.
 - The applicable libfuse texts, notices and replacement procedure in MediaProvider, and which other files in APEX modules hold LGPL code.
-- How the UprobeStats programs' GPL loader tags relate to their Apache-2.0 source headers.
+- Which terms permit distribution of the nine UprobeStats objects, and how to meet the terms for the statically linked elfutils code in each binary.
 - WebView's full third-party list.
 - Licences of the rest of the userspace in the Microdroid image.
 - Whether the Android SDK agreement or Google's CI build terms limit redistribution.
