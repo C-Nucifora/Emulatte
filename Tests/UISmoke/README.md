@@ -356,11 +356,28 @@ sends Command-Delete.
   release 5 on the first instance. Its waiting note and local package record are
   missing. A failed start refreshes the state, and the signed manifest restores
   the note. The simulator initially refuses to save confirmation, leaving both
-  disk sets in place. On retry it deletes the old disks and closes the
-  connection before replying. The library replaces its retry message with
-  a confirmation after checking the saved state.
-  Go Back disappears from the library and the menu while Android is running.
-  The manager can still send the resume command that precedes shutdown.
+  disk sets in place. On retry it publishes the manifest, fails to sync
+  the folder and closes the connection before replying. The manager checks
+  the saved state, reports success and removes Go Back from the library
+  and menu. It can still send the resume command before shutdown. A refused
+  update leaves the old disks and unfinished files alone. Installing
+  release 6 clears them.
+* **A delayed confirmation.** Release 6 stays pending when Android never
+  reports reaching its data disk. After shutdown, another engine holds the
+  instance lock. Go Back disappears until the engine releases the lock.
+  On the next start the driver replaces the previous release's disk folder
+  during confirmation. Emulatte stops Android. Starting again asks whether
+  this is a copy or the original. Cancel leaves the manifest and device
+  identity unchanged. Open as Original keeps the identity and starts
+  release 6. Confirmation succeeds on the third attempt, once the engine
+  reports both startup and access to the data disk.
+* **An interrupted disk copy.** The driver interrupts an update before the
+  simulator writes its ticket and puts a different ticket in the hidden
+  folder. While another engine holds the instance, the library disables
+  renaming and removal, including removal from the instance list. After
+  the engine releases the lock, the library names the hidden folder and
+  leaves its ticket alone. The driver moves the folder aside and checks
+  that Check Again clears the warning.
 * **Withdrawing permission while Android is stopped.** After the update checks,
   the driver gives a temporary copy of the development app a unique bundle
   ID and signs the copy ad hoc. It uses macOS `defaults` to save the runtime

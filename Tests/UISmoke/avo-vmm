@@ -167,6 +167,7 @@ class WindowSimulator(Simulator):
         self.hold_first_frame = None
         self.pending_mode = None
         self.milestones = []
+        self.confirm_attempts = 0
         self.asked = False
         self.text_connection = 0
 
@@ -316,6 +317,12 @@ class WindowSimulator(Simulator):
             # before that too, and takes a confirm only once the start is counted on the
             # disk and Android's processors run.
             begun = getattr(self, "running", True) and not Path(self.trace.name + ".early").exists()
+            data = "data" in self.milestones
+            # The first retry sees the start, the second also sees the data milestone.
+            if Path(self.trace.name + ".delayed-confirm").exists():
+                self.confirm_attempts += 1
+                begun = begun and self.confirm_attempts > 1
+                data = data and self.confirm_attempts > 2
             # And this one for a disk that renames the manifest and then cannot sync.
             instances.SYNC_FAILS = Path(self.trace.name + ".unsynced").exists()
             # The engine's own folder, open since the start. A path may lead to another
@@ -325,7 +332,7 @@ class WindowSimulator(Simulator):
                 # Android says itself that it reached its data. Until then a confirm waits,
                 # and with an image that sends no milestones it waits for good.
                 instances.confirm(self.instance, int(line.split()[1]), held, begun, unsaved=unsaved,
-                                  reached_data="data" in self.milestones)
+                                  reached_data=data)
             except (instances.Refusal, OSError) as error:
                 raise ValueError(f"not saved: {error}") from error
             finally:
@@ -737,7 +744,10 @@ def run(args, held, manifest, migrated, release):
                 engine.log(running=True)
             engine.reach("start")
             if release["behaviour"] != "hang":
-                engine.reach("data", "boot")
+                if Path(trace.name + ".no-data").exists():
+                    engine.reach("boot")
+                else:
+                    engine.reach("data", "boot")
             if release["behaviour"] in ("hang", "locked"):
                 engine.lock_screen()
             else:

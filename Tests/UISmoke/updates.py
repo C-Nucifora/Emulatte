@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import time
+from unittest.mock import patch
 from uuid import UUID, uuid4
 
 import instances
@@ -72,6 +73,25 @@ class Releases:
         link = self.folder / "next"
         link.symlink_to(package.name)
         os.replace(link, self.current)
+
+
+def interrupted_update(instance, releases):
+    """Stop after the simulator records the new folder, before it writes its ticket."""
+    with patch.object(instances, "issue", side_effect=KeyboardInterrupt):
+        try:
+            instances.update(instance, releases.folder / "images-2", releases.android, "interrupted")
+        except KeyboardInterrupt:
+            hidden, = instance.glob(".disks-*.new")
+            return hidden
+    raise AssertionError("The update never reached the interruption")
+
+
+def replace_disk(folder):
+    """Keep every file, including the sparse data disk, but change the folder's inode."""
+    original = folder.rename(folder.with_name("." + folder.name + ".original"))
+    folder.mkdir(mode=0o700)
+    for file in original.iterdir():
+        file.rename(folder / file.name)
 
 
 def sharing_instances(home, releases):
@@ -316,6 +336,9 @@ def walk(driver, program, output, home, stack, *, hosted=False):
         return ("Stop" in (names := buttons()) and GO_BACK not in names
                 and (commands := menu()).get("Stop Android") and GO_BACK not in commands)
 
+    def confirmations(cursor):
+        return [e["command"] for e in events()[cursor:] if e.get("command", "").startswith("update-confirm ")]
+
     def storage_row(expected, capacity=None, *, downloaded=False, choice=64):
         """A grouped form can create rows only as they scroll into view."""
         arguments = ["storage", "choice", choice] if capacity is None else ["storage", capacity]
@@ -436,7 +459,7 @@ def walk(driver, program, output, home, stack, *, hosted=False):
           "Starting the pending update could reinstall Android")
     check(state()["data-size"] == str(56 << 30), "The update changed the data disk size")
     check((instance / "engine.log").read_text().count(estimate) == 1, "The update planned another disk")
-    confirms = [e["command"] for e in events() if str(e.get("command", "")).startswith("update-confirm")]
+    confirms = confirmations(0)
     check(len(confirms) == 1, confirms)
     wait("Session after the update", session.exists)
     check(len(list(instance.glob("disks-*"))) == 1, "The old release stayed after the confirm")
@@ -689,21 +712,114 @@ def walk(driver, program, output, home, stack, *, hosted=False):
     wait("The manager explains why it will retry",
          lambda: any("Emulatte keeps trying" in text for text in texts(presence=True)))
     check(disk.parent.exists() and state(instance)["state"] == "pending", "Lost the rollback copy")
+    # The rename publishes the new manifest, but cleanup must wait for the folder to sync.
+    unsynced = Path(f"{trace}.unsynced")
+    unsynced.touch()
     unsaved.unlink()
     wait("The restored note allows guest confirmation",
          lambda: any("droppedConfirm" in event for event in events()))
-    check(not disk.parent.exists(), "The previous disks survived confirmation")
+    check(disk.exists() and (disk.parent / instances.TICKET).stat().st_size,
+          "The engine removed the old disks or their ticket before the manifest was safe")
     wait("The manager recognised the update despite the lost reply",
          lambda: session.exists() and runs(5, instance))
     wait("Update confirmed in the library and menu",
          lambda: "Android is up to date." in (shown := " ".join(texts()))
          and "Emulatte keeps trying" not in shown and rollback_cleared())
     check(record(second)["id"] == second.name and "waiting" not in record(second), record(second))
+    unsynced.unlink()
     before_stop = len(events())
     stop()
     check(any(e.get("command") == "resume" for e in events()[before_stop:]),
           "Losing the confirmation reply disconnected the manager")
 
+    partials = [instance / f"{name}.partial{suffix}" for name in (instances.MANIFEST, instances.TICKET)
+                for suffix in ("", ".1")]
+    for path in partials:
+        path.write_bytes(b"unfinished")
+    try:
+        instances.update(instance, releases.folder / "images-2", releases.android, "older")
+    except instances.Refusal as refusal:
+        check(refusal.code == 78 and refusal.word == "rollback", refusal)
+    else:
+        raise AssertionError("The simulator accepted an older release")
+    check(disk.exists() and all(path.read_bytes() == b"unfinished" for path in partials),
+          "A refused update cleaned up after an earlier command")
+
+    # The guest answers with the right fingerprint but never reports reaching its data.
+    missing = Path(f"{trace}.no-data")
+    missing.touch()
+    cursor = len(events())
+    with install_update(6):
+        wait("Missing data milestone keeps Go Back in the library and menu",
+             lambda: session.exists() and rollback_available(6)
+             and any("didn’t report reaching its data disk" in text and "Restart Android to try again" in text
+                     for text in texts(presence=True)))
+    check(state(instance)["state"] == "pending", state(instance))
+    check(not disk.parent.exists() and not any(path.exists() for path in partials),
+          "Installing release 6 did not finish cleanup")
+    stop()
+    missing.unlink()
+    confirms = confirmations(cursor)
+    check(len(confirms) == 2 and confirms[0] == confirms[1], confirms)
+    wait("Picker ready after stopping", lambda: selected(instance.name))
+    tool("instance", manager, second.name[:8])
+    wait("The other instance has no waiting update",
+         lambda: selected(second.name) and GO_BACK not in buttons() and GO_BACK not in menu())
+    with instances.lock(instance):
+        tool("instance", manager, instance.name[:8])
+        wait("Another engine holds the pending update",
+             lambda: selected(instance.name) and any("is using this Android instance" in text for text in texts())
+             and GO_BACK not in buttons() and GO_BACK not in menu())
+    wait("Go Back returns when the engine lets go", lambda: rollback_available(6))
+
+    # Replace the previous disk folder after the engine has opened both releases.
+    early = Path(f"{trace}.early")
+    early.touch()
+    cursor = len(events())
+    tool("menu", manager, "Start Android")
+    wait("The running engine received a confirmation", lambda: confirmations(cursor))
+    previous = instances.disks(instance, int(state(instance)["previous"]))
+    replace_disk(previous)
+    wait("Changing the previous disk folder stops Android",
+         lambda: not session.exists() and enabled("Check Again") and menu().get("Start Android")
+         and any("Emulatte stopped Android." in text for text in texts(presence=True)))
+    early.unlink()
+    check(state(instance).get("reason") == "replaced-disks", state(instance))
+    seed = (instance / instances.IDENTITY).read_bytes()
+    manifest = (instance / instances.MANIFEST).read_bytes()
+    name = record(instance)["name"]
+    if name == record(second)["name"]:
+        name += f" · {instance.name[:8]}"
+    question = f"Is {name} a copy or the original?"
+
+    def ask_origin():
+        tool("menu", manager, "Start Android")
+        wait("The question distinguishes a restored Android from a copy",
+             lambda: all(tool("alert-ready", manager, action, question)
+                         for action in ("Cancel", "Open as Original", "Open as Copy"))
+             and any("new device identifiers" in text for text in texts(presence=True)))
+
+    ask_origin()
+    with observations.pressed(tool, "press", manager, "Cancel", question):
+        wait("Cancel leaves both folders unapproved",
+             lambda: question not in texts() and menu().get("Start Android") and enabled("Check Again"))
+    check(not session.exists() and state(instance).get("reason") == "replaced-disks"
+          and (instance / instances.MANIFEST).read_bytes() == manifest
+          and (instance / instances.IDENTITY).read_bytes() == seed, "Cancel changed the restored Android")
+
+    # On the next boot, the guest answers before the engine can confirm the start or data.
+    delayed = Path(f"{trace}.delayed-confirm")
+    delayed.touch()
+    cursor = len(events())
+    ask_origin()
+    with observations.pressed(tool, "press", manager, "Open as Original", question):
+        wait("The engine catches up to the guest", lambda: session.exists() and runs(6, instance))
+    confirms = confirmations(cursor)
+    check(len(confirms) == 3 and len(set(confirms)) == 1, confirms)
+    check((instance / instances.IDENTITY).read_bytes() == seed, "Opening the original changed its identity")
+    check(not previous.exists(), "The previous disks survived confirmation")
+    delayed.unlink()
+    stop()
     quit_manager()
     starts = [event for event in events() if "pid" in event]
     for event in starts:
@@ -717,11 +833,11 @@ def walk(driver, program, output, home, stack, *, hosted=False):
     # Release 1, release 2 as an update, release 2 again after the refused one,
     # release 4 (twice on the hosted Mac) and release 2 after the way back. The refused
     # release never got as far as running. Then come the second instance (twice on the hosted Mac),
-    # the original one again, and the update recovered from the manifest.
+    # the original one again, the update recovered from the manifest and three starts of release 6.
     locked_starts = [True, True] if hosted else [True]
     second_starts = [False, False] if hosted else [False]
     check([event["pending"] for event in starts] ==
-          [False, True, False, *locked_starts, False, *second_starts, False, True], starts)
+          [False, True, False, *locked_starts, False, *second_starts, False, True, True, True, True], starts)
 
     # Keep the selection and permission in the same persistent domain.
     # Launch arguments take precedence over changes made in the library.
@@ -743,10 +859,39 @@ def walk(driver, program, output, home, stack, *, hosted=False):
         "testRuntimeConfiguration": configuration, permission: revision, revoked: "revoked",
         attached: attached_revision,
     })
-    process = launch(executable)
-    manager = process.pid
-    print(f"Started the manager for stopped Android instances, pid {manager}")
-    wait("Status item", lambda: tool("status", manager))
+    sharing_session = offline / "Library/Application Support/Emulatte/Session.json"
+    folder = sharing_session.parent / "Instances" / first
+    before = record(folder)
+    hidden = interrupted_update(folder, releases)
+    ticket = hidden / instances.TICKET
+    ticket.write_bytes(b"different")
+    check(state(folder).get("leftover") == hidden.name, state(folder))
+    with instances.lock(folder):
+        process = launch(executable)
+        manager = process.pid
+        print(f"Started the manager for stopped Android instances, pid {manager}")
+        wait("Status item", lambda: tool("status", manager))
+        open_runtime()
+        actions = ("Rename Instance…", "Remove Instance…")
+        wait("The engine lock disables changes to the selected instance",
+             lambda: selected(first) and any("is using this Android instance" in text for text in texts())
+             and all(tool("button-state", manager, action) == "disabled" for action in actions))
+        held_row = f"Move \u2068{before['name']}\u2069 · {first[:8]} to Trash…"
+        with click("Manage Instances"):
+            wait("The held instance also has a disabled removal button in the list",
+                 lambda: tool("button-state", manager, held_row) == "disabled")
+        with click("Hide Instance List"):
+            wait("The held row closed", lambda: "Manage Instances" in (names := buttons()) and held_row not in names)
+    wait("After the engine lets go, the warning names the hidden folder",
+         lambda: all(enabled(action) for action in actions) and enabled("Show in Finder")
+         and enabled("Check Again") and any(hidden.name in text for text in texts(presence=True)))
+    check(ticket.read_bytes() == b"different" and record(folder) == before,
+          "Inspecting the hidden folder changed its ticket or the instance record")
+    hidden.rename(offline / "checked")
+    with click("Check Again"):
+        wait("Moving the inspected folder clears the warning",
+             lambda: "Check Again" not in buttons() and not any(hidden.name in text for text in texts())
+             and state(folder)["state"] == "confirmed")
     wait("Saved test configuration loaded", lambda: menu().get("Start Android"))
 
     def selection(choices):
@@ -771,7 +916,6 @@ def walk(driver, program, output, home, stack, *, hosted=False):
         return (choices.get(permission) == "denied" and choices.get(revoked) == "revoked"
                 and choices.get(attached) == attached_choice)
 
-    open_runtime()
     wait("The first instance offers withdrawal", lambda: sharing(first, revision))
     select(other, "revoked")
     select(first, revision)
@@ -785,7 +929,6 @@ def walk(driver, program, output, home, stack, *, hosted=False):
     choices = saved()
     check(choices.get(permission) == "denied" and choices.get(revoked) == "revoked",
           "Withdrawal did not preserve the two instances' separate decisions")
-    sharing_session = offline / "Library/Application Support/Emulatte/Session.json"
     check(not trace.exists() and not sharing_session.exists(),
           "The manager started Android during offline withdrawal")
 
@@ -863,7 +1006,6 @@ def walk(driver, program, output, home, stack, *, hosted=False):
     dated, sibling = set_aside_instances(legacy.parent, first, releases)
     dated_record = record(dated)
     sibling_record = record(sibling)
-    folder = sharing_session.parent / "Instances" / first
     if hosted:
         capacity = state(folder)["data-size"]
         # Fail the saved selection's first read before the manager can cache its size.
