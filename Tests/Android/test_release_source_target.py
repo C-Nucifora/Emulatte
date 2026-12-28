@@ -1,0 +1,301 @@
+"""Exercise the pre-signing report with small, local target-files ZIPs."""
+
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
+
+TOOL = Path(__file__).resolve().parents[2] / "Android/Image/release"
+sys.path.insert(0, str(TOOL))
+import source_target
+import system_other
+import target
+
+PRODUCT, DEVICE = target.PLAYER
+PLATFORM = target.PLATFORM
+DEFAULT = "build/make/target/product/security/testkey"
+HARDWARE = "hardware/interfaces/apexkey/com.android.hardware"
+RRO = f"framework-res__{PRODUCT}__auto_generated_rro_product.apk"
+OVERLAY = "EmulatteFrameworkOverlay.apk"
+COMPOSER = "com.android.hardware.graphics.composer.ranchu.apex"
+PARTITIONS = "odm odm_dlkm product system system_dlkm system_ext vendor vendor_dlkm"
+SLOTS = {"boot": 2, "init_boot": 3, "vbmeta_system": 1, "vbmeta_system_dlkm": 5, "vbmeta_vendor_dlkm": 4}
+
+
+def player():
+    system = ("ro.product.system.name=generic_system\nro.product.system.device=generic\n"
+              "ro.build.type=user\nro.build.id=CP4A.261205.010\nro.build.version.incremental=12345\n"
+              "ro.build.version.release_or_codename=17\nro.build.tags=test-keys\n"
+              "ro.build.version.release=17\nro.build.version.sdk=37\nro.build.version.security_patch=2026-12-05\n"
+              "ro.secure=1\nro.debuggable=0\nro.adb.secure=1\n")
+    product = (f"ro.product.product.name={PRODUCT}\nro.product.product.device={DEVICE}\n"
+               f"ro.product.product.brand=generic\nro.product.build.fingerprint=generic/{PRODUCT}/{DEVICE}"
+               ":17/CP4A.261205.010/12345:user/test-keys\n")
+    misc = ("build_type=user\navb_enable=true\navb_building_vbmeta_image=true\ninit_boot=true\nvendor_boot=true\n"
+            "avb_vbmeta_system=system product system_ext\navb_vbmeta_system_dlkm=system_dlkm\n"
+            "avb_vbmeta_vendor_dlkm=vendor_dlkm\navb_custom_vbmeta_images_partition_list=system_dlkm vendor_dlkm\n"
+            "use_dynamic_partitions=true\nbuild_super_partition=true\nsuper_image_in_update_package=true\n"
+            f"virtual_ab=true\nab_update=true\ndynamic_partition_list={PARTITIONS}\n"
+            "super_partition_groups=system_group vendor_group\n"
+            "super_system_group_partition_list=product system system_ext system_dlkm\n"
+            "super_vendor_group_partition_list=odm vendor vendor_dlkm odm_dlkm\n")
+    misc += "".join(f"avb_{part}_key_path=test.pem\n" for part in ("vbmeta", *SLOTS))
+    misc += "".join(f"building_{part}_image=true\n" for part in [*PARTITIONS.split(), "system_other"])
+    misc += "".join(f"avb_{part}_rollback_index_location={slot}\n" for part, slot in SLOTS.items())
+    misc += "".join(f"{key}=--padding_size 4096 --rollback_index 1796428800\n" for key in sorted(target.ROLLBACK))
+    apks = {"SYSTEM/framework/framework-res.apk": PLATFORM, "PRODUCT/overlay/" + RRO: DEFAULT,
+            "SYSTEM_EXT/overlay/" + OVERLAY: DEFAULT}
+    for app in ("EmulatteGuestService", "EmulatteLogReader"):
+        apks[f"SYSTEM_EXT/priv-app/{app}/{app}.apk"] = PLATFORM
+    entries = {
+        "SYSTEM/build.prop": system, "PRODUCT/etc/build.prop": product,
+        "VENDOR/build.prop": (f"ro.product.vendor.name={PRODUCT}\nro.product.vendor.device={DEVICE}\n"
+                              "ro.vendor.build.security_patch=2026-12-05\nro.vendor.boot_security_patch=2026-12-05\n"),
+        "META/misc_info.txt": misc, "META/otakeys.txt": DEFAULT + ".x509.pem", "OTA/android-info.txt": "board",
+        "META/apkcerts.txt": "".join(f'name="{Path(p).name}" certificate="{key}.x509.pem" '
+                                    f'private_key="{key}.pk8" partition="{p.split("/")[0].lower()}"\n'
+                                    for p, key in apks.items()),
+        "META/apexkeys.txt": f'name="{COMPOSER}" public_key="key.avbpubkey" private_key="{HARDWARE}.pem" '
+                             f'container_certificate="{HARDWARE}.x509.pem" '
+                             f'container_private_key="{HARDWARE}.pk8" partition="vendor"\n',
+        "VENDOR/apex/" + COMPOSER: "composer", "BOOT/kernel": "kernel", "INIT_BOOT/RAMDISK/init": "init",
+        "VENDOR_BOOT/RAMDISK/lib/modules/early.ko": "module",
+        "VENDOR_BOOT/RAMDISK/prop.default": system + product + "ro.build.type=user\n",
+        "SYSTEM/etc/fstab.postinstall": system_other.STOCK,
+        "PRODUCT/etc/security/avb/system_other.avbpubkey": "public",
+    }
+    entries.update(dict.fromkeys(apks, "apk"))
+    for part in [*PARTITIONS.split(), "system_other"]:
+        entries[f"{part.upper()}/file"] = part
+        entries[f"IMAGES/{part}.img"] = part
+    for part in [*SLOTS, "vendor_boot", "vbmeta", "userdata"]:
+        entries[f"IMAGES/{part}.img"] = part
+    return entries
+
+
+class SourceTarget(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "player target_files.zip"
+        self.files = player()
+
+    def write(self):
+        with ZipFile(self.path, "w", ZIP_DEFLATED) as archive:
+            for name, data in self.files.items():
+                archive.writestr(name, data)
+
+    def cli(self, code, *args):
+        result = subprocess.run([sys.executable, "-B", TOOL / "source_target.py", self.path, *args],
+                                capture_output=True, text=True, cwd=self.path.parent)
+        self.assertEqual(result.returncode, code, result.stderr + result.stdout)
+        self.assertEqual(result.stderr, "")
+        return json.loads(result.stdout)
+
+    def blockers(self):
+        self.write()
+        return "\n".join(source_target.inspect(self.path)["blockers"])
+
+    def test_source_uses_product_identity_and_reports_actual_overlay_signers(self):
+        self.write()
+        before = self.path.read_bytes()
+        report = self.cli(0)
+        self.assertEqual(report["blockers"], [])
+        self.assertEqual(report["expectedTarget"], "aosp_player_cf_arm64-cp4a-user")
+        self.assertEqual(report["build"]["product"], PRODUCT)
+        self.assertEqual(report["build"]["device"], DEVICE)
+        self.assertEqual(report["build"]["buildNumber"], "12345")
+        self.assertEqual(report["build"]["patchLevels"], dict.fromkeys(("system", "vendor", "boot"), "2026-12-05"))
+        self.assertEqual(report["targetFilesSha256"], hashlib.sha256(before).hexdigest())
+        self.assertEqual(report["userdataSha256"], hashlib.sha256(b"userdata").hexdigest())
+        self.assertEqual(report["rollbackIndexes"], dict.fromkeys(target.ROLLBACK, 1796428800))
+        signing = report["signing"]
+        self.assertEqual(signing["overlays"], {"PRODUCT/overlay/" + RRO: DEFAULT,
+                                               "SYSTEM_EXT/overlay/" + OVERLAY: DEFAULT})
+        self.assertIn("SYSTEM_EXT/overlay/EmulatteDisplays.apk", signing["absentRepackOverlays"])
+        self.assertEqual(signing["nonPlatformRepackOverlays"], ["SYSTEM_EXT/overlay/" + OVERLAY])
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    def test_check_build_number_inside_archive(self):
+        self.write()
+        self.assertEqual(self.cli(0, "--build-number", "12345")["blockers"], [])
+        report = self.cli(1, "--build-number", "12346")
+        self.assertIn("expected BUILD_NUMBER '12346', found '12345'", report["blockers"])
+
+    def test_ci_phone_renamed_as_player_and_made_non_debuggable(self):
+        for name, data in self.files.items():
+            if name.endswith((".prop", ".default", "misc_info.txt")):
+                phone = data.replace(PRODUCT, target.STOCK[0]).replace(DEVICE, target.STOCK[1])
+                self.files[name] = phone.replace("user", "userdebug")
+        self.write()
+        report = self.cli(1)
+        self.assertEqual(report["build"]["product"], target.STOCK[0])
+        self.assertEqual(report["build"]["variant"], "userdebug")
+        for field in ("ro.product.product.name", "ro.product.product.device", "ro.build.type", "build_type"):
+            self.assertIn(field, "\n".join(report["blockers"]))
+
+    def test_player_properties_do_not_hide_a_repacked_phone_or_debug_policy(self):
+        self.files["SYSTEM_EXT/etc/build.prop"] = "ro.emulatte.stock_variant=userdebug\n"
+        self.files["SYSTEM_EXT/etc/selinux/userdebug_plat_sepolicy.cil"] = "policy"
+        self.files["BOOT/RAMDISK/force_debuggable"] = ""
+        errors = self.blockers()
+        for problem in ("stock_variant", "userdebug_plat_sepolicy", "force_debuggable"):
+            self.assertIn(problem, errors)
+
+    def test_missing_or_empty_inputs(self):
+        for path in ("META/misc_info.txt", "META/apkcerts.txt", "META/apexkeys.txt", "BOOT/kernel",
+                     "PRODUCT/etc/build.prop", "SYSTEM_EXT/overlay/" + OVERLAY, "VENDOR/apex/" + COMPOSER,
+                     "IMAGES/userdata.img", "IMAGES/vendor_boot.img", "IMAGES/vbmeta_system_dlkm.img",
+                     "IMAGES/odm_dlkm.img", "IMAGES/system_other.img"):
+            with self.subTest(path):
+                self.files = player()
+                self.files[path] = ""
+                self.assertIn(path, self.blockers())
+        self.files = player()
+        del self.files["SYSTEM_DLKM/file"], self.files["INIT_BOOT/RAMDISK/init"]
+        errors = self.blockers()
+        self.assertIn("SYSTEM_DLKM/", errors)
+        self.assertIn("INIT_BOOT/RAMDISK/", errors)
+
+    def test_ambiguous_and_damaged_archives(self):
+        for path in ("IMAGES/userdata.img", "META/misc_info.txt", "PRODUCT/etc/build.prop"):
+            self.write()
+            with ZipFile(self.path, "a") as archive, self.assertWarns(UserWarning):
+                archive.writestr(path, "extra")
+            self.assertIn(f"duplicate ZIP entry {path}", source_target.inspect(self.path)["blockers"])
+        link = ZipInfo("IMAGES/userdata.img")
+        link.external_attr = 0o120777 << 16
+        del self.files[link.filename]
+        self.files[link] = "other"
+        self.assertIn(link.filename, self.blockers())
+        self.path.write_bytes(b"broken")
+        self.assertIn("zip", self.cli(1)["blockers"][0].lower())
+
+    def test_wrong_identity_or_unsafe_property_in_any_partition(self):
+        system = self.files["SYSTEM/build.prop"]
+        for key, value in (("ro.product.vendor.device", "other"), ("ro.debuggable", "1"), ("ro.secure", "0"),
+                           ("ro.adb.secure", "0"), ("ro.vendor.build.type", "eng"),
+                           ("persist.adb.tcp.port", "5555"), ("ro.product.build.version.incremental", "other"),
+                           ("service.adb.listen_addrs", "vsock:5555"), ("persist.sys.usb.config", "mtp,adb"),
+                           ("remote_provisioning.hostname", "preprod-remoteprovisioning.googleapis.com")):
+            with self.subTest(key):
+                self.files["VENDOR_BOOT/RAMDISK/prop.default"] = f"{key}?={value}\n" + system
+                self.assertIn(key, self.blockers())
+        self.files = player()
+        self.files["SYSTEM/build.prop"] += "ro.debuggable=1\n"
+        self.assertIn("repeats ro.debuggable", self.blockers())
+
+    def test_repeated_identical_partition_settings_are_valid(self):
+        self.files["VENDOR/build.prop"] += "ro.virtual_ab.batch_writes=true\n" * 2
+        self.assertEqual(self.blockers(), "")
+        self.files["META/misc_info.txt"] += "build_type=user\n"
+        self.assertIn("repeats build_type", self.blockers())
+
+    def test_mismatched_android_version_or_patch(self):
+        for name, key, bad in (("SYSTEM/build.prop", "ro.build.version.release", "16"),
+                               ("SYSTEM/build.prop", "ro.build.version.sdk", "36"),
+                               ("SYSTEM/build.prop", "ro.build.version.security_patch", "2026-11-05"),
+                               ("VENDOR/build.prop", "ro.vendor.boot_security_patch", "2026-11-05"),
+                               ("VENDOR/build.prop", "ro.vendor.build.security_patch", "2026-11-05")):
+            with self.subTest(key):
+                self.files = player()
+                lines = [s for s in self.files[name].splitlines() if not s.startswith(key + "=")]
+                self.files[name] = "\n".join(lines) + "\n"
+                self.assertIn(key, self.blockers())
+                self.files[name] += f"{key}={bad}\n"
+                self.assertIn(key, self.blockers())
+
+    def test_packages_must_have_regular_nonempty_contents(self):
+        self.files["PRODUCT/app/Missing.apk"] = ""
+        self.assertIn("Missing.apk", self.blockers())
+        self.files = player()
+        link = ZipInfo("SYSTEM/apex/Other.apex")
+        link.external_attr = 0o120777 << 16
+        self.files[link] = "target"
+        self.assertIn("Other.apex", self.blockers())
+
+    def test_build_number_must_survive_the_release_version_rewrite(self):
+        self.files = {path: data.replace("12345", "17") for path, data in player().items()}
+        self.assertEqual(self.blockers(), "")
+        for number in ("eng", "12345.1", "", "１２３"):
+            with self.subTest(number):
+                self.files = {path: data.replace("12345", number) for path, data in player().items()}
+                self.assertIn("BUILD_NUMBER", self.blockers())
+
+    def test_source_build_and_userdata_blockers(self):
+        self.files["SYSTEM_EXT/bin/set_adb.sh"] = "setprop"
+        self.files["SYSTEM/etc/fstab.postinstall"] = "changed"
+        self.files["META/misc_info.txt"] += "userdata_img_with_data=true\n"
+        self.files["PRODUCT/etc/build.prop"] = self.files["PRODUCT/etc/build.prop"].replace("12345", "54321")
+        errors = self.blockers()
+        for problem in ("set_adb", "fstab.postinstall", "userdata_img_with_data", "init would report"):
+            self.assertIn(problem, errors)
+
+    def test_super_and_rollback_metadata(self):
+        misc = self.files["META/misc_info.txt"]
+        for key in ("build_super_partition", "super_image_in_update_package", "use_dynamic_partitions",
+                    "avb_enable", "avb_boot_rollback_index_location", "avb_vbmeta_vendor_dlkm_key_path",
+                    "building_vendor_image", "avb_vbmeta_system", "avb_custom_vbmeta_images_partition_list"):
+            with self.subTest(key):
+                self.files["META/misc_info.txt"] = misc.replace(key + "=", "missing=")
+                self.assertIn(key, self.blockers())
+        self.files["META/misc_info.txt"] = misc.replace("list=odm vendor", "list=vendor")
+        self.assertIn("super_partition_groups", self.blockers())
+        self.files["META/misc_info.txt"] = misc + "build_type=user\n"
+        self.assertIn("repeats build_type", self.blockers())
+        for change in ("", "--rollback_index 1", "--rollback_index 1x",
+                       "--rollback_index 1 --rollback_index 1796428800"):
+            with self.subTest(change):
+                self.files["META/misc_info.txt"] = misc.replace("--rollback_index 1796428800", change, 1)
+                self.assertIn("rollback", self.blockers())
+
+    def test_registration_drift(self):
+        for path, old, new, expected in (
+            ("META/apkcerts.txt", DEFAULT, "other", "replacement certificate"),
+            ("META/apkcerts.txt", RRO, "renamed.apk", RRO),
+            ("META/apexkeys.txt", HARDWARE + ".pem", "PRESIGNED", "replacement payload key"),
+            ("META/apexkeys.txt", HARDWARE + ".x509.pem", "other.x509.pem", "replacement certificate"),
+            ("META/apexkeys.txt", COMPOSER, "other.apex", COMPOSER),
+        ):
+            with self.subTest(old):
+                self.files = player()
+                self.files[path] = self.files[path].replace(old, new)
+                self.assertIn(expected, self.blockers())
+        for path in ("META/apkcerts.txt", "META/apexkeys.txt"):
+            self.files = player()
+            self.files[path] *= 2
+            self.assertIn("duplicate registration", self.blockers())
+
+    def test_only_installed_packages_and_their_keys_count(self):
+        self.files["META/apkcerts.txt"] += 'name="Unused.apk" certificate="PRESIGNED" private_key=""\n'
+        self.files["VENDOR/apex/second.capex"] = "compressed"
+        registration = self.files["META/apexkeys.txt"].replace(COMPOSER, "second.apex")
+        self.files["META/apexkeys.txt"] += registration
+        self.assertEqual(self.blockers(), "")
+        self.files["META/apexkeys.txt"] = self.files["META/apexkeys.txt"].replace(
+            registration, registration.replace(HARDWARE, "other"))
+        self.write()
+        signing = source_target.inspect(self.path)["signing"]
+        self.assertEqual(signing["unmappedCertificates"], {"VENDOR/apex/second.capex": "other"})
+        self.assertEqual(signing["unmappedPayloadKeys"], {"VENDOR/apex/second.capex": "other.pem"})
+
+    def test_bad_signer_inputs(self):
+        for path, old, new, expected in (
+            ("META/otakeys.txt", DEFAULT, "unknown", "replacement certificate"),
+            ("META/apkcerts.txt", DEFAULT + ".pk8", PLATFORM + ".pk8", "mismatched certificate"),
+            ("META/apkcerts.txt", 'partition="product"', 'partition="vendor"', "registered on"),
+            ("META/apexkeys.txt", 'public_key="key.avbpubkey" ', "", "malformed registration"),
+        ):
+            with self.subTest(old):
+                self.files = player()
+                self.files[path] = self.files[path].replace(old, new)
+                self.assertIn(expected, self.blockers())
+
+
+if __name__ == "__main__":
+    unittest.main()

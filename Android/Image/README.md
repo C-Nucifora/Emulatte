@@ -221,7 +221,13 @@ The default service has no virtual window operations or extra permissions. For a
 
 ## Build and record the inputs
 
+For a build you plan to sign, choose a unique numeric `BUILD_NUMBER`
+and export it before `lunch`. Replace the example below. Keep the same
+number through `m dist`. [Soong](https://android.googlesource.com/platform/build/soong/+/dd2b84ae971545ef09410d658e19cc83722e4c9a/ui/build/config.go#767)
+otherwise uses `eng`, which the release tools cannot use as a build number.
+
 ```bash
+export BUILD_NUMBER=10001
 source build/envsetup.sh
 lunch aosp_player_cf_arm64-cp4a-user
 build/soong/soong_ui.bash --dumpvar-mode TARGET_DEVICE
@@ -234,11 +240,25 @@ m selinux_policy EmulatteGuestService EmulatteLogReader
 m dist
 repo manifest -r -o out/dist/manifest-pinned.xml
 git -C "$PLAYER" rev-parse HEAD > out/dist/player-revision.txt
+printf '%s\n' "$BUILD_NUMBER" > out/dist/player-build-number.txt
 ```
 
 The build stamps [the composer it installs](composer/README.md#which-composer-an-image-carries) into `ro.emulatte.composer_sha256`.
 
 Soong chooses build parallelism. Keep both patches with the recorded revisions. A repo manifest omits working tree edits and the copied product.
+
+For the default product, [check the archive before signing](release/README.md#check-a-source-build-before-signing).
+Use the archive from this build even if older ZIPs remain in `out/dist`.
+
+```bash
+archive="out/dist/aosp_player_cf_arm64-target_files-${BUILD_NUMBER}.zip"
+python3 -B "$PLAYER/Android/Image/release/source_target.py" "$archive" \
+  --build-number "$BUILD_NUMBER" > "out/dist/player-target-${BUILD_NUMBER}.json"
+```
+
+Read the report even on exit 1. Keep it beside the pinned manifest.
+Continue with the [image checks](#check-the-output-before-boot) before
+trying a private boot. The CI signing command cannot use this ZIP yet.
 
 ## Optional microG image
 

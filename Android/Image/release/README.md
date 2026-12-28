@@ -39,6 +39,35 @@ Two options choose another composer. `--composer FILE` installs an APEX you buil
 
 The result is a `player-*` folder with the nine images. `super.img` is a raw image of 8 GiB, not an Android sparse one, so the engine can clone it. About 1.9 GB of it is data and the rest is holes. Copy it with a tool that keeps holes, such as `rsync -S`. Beside it are the engine's [key file](#the-key-file), a [facts file](#facts-for-the-packaging-step), a `.signers.json` list and `sign.log`. The log names key files and holds no key contents. The signed target-files archive also records key paths, so the tool deletes it.
 
+## Check a source build before signing
+
+For the [default AOSP player build](../README.md#build-and-record-the-inputs),
+run this from the Emulatte checkout with the exact ZIP and numeric
+`BUILD_NUMBER` from `m dist`.
+
+```sh
+python3 -B Android/Image/release/source_target.py \
+  "/path/to/out/dist/aosp_player_cf_arm64-target_files-${BUILD_NUMBER}.zip" \
+  --build-number "$BUILD_NUMBER"
+```
+
+The command reads the ZIP offline and prints JSON. It records the archive
+and userdata template hashes, checks the Android 17 product, patch levels,
+debug settings, partitions and rollback indexes, and looks up the installed
+APK and APEX signing entries in [the replacement key list](keys.txt).
+It reads key names from build metadata and needs no private keys.
+
+Exit 1 means `blockers` lists problems to resolve. Exit 0 covers these
+metadata checks only. Review `signing.overlays`, `absentRepackOverlays`
+and `nonPlatformRepackOverlays` separately. A source build can put a
+resource into the framework or give its overlay a generated name.
+The CI repack expects specific overlay APKs and signers.
+
+This check cannot verify a signature, prove what went into a build or
+establish redistribution rights. The signing command above still takes
+only the pinned CI input. We have tested the inspector with synthetic
+archives and confirmed that it rejects the stock CI phone.
+
 ## What it does
 
 1. Checks every input against [the repacker's pins](../remix/inputs.ini).
