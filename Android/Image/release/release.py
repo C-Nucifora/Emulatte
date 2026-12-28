@@ -21,6 +21,7 @@ sys.path[:0] = [str(HERE), str(HERE.parent / "remix")]
 import audit
 import compare
 import composer
+import fsverity
 import images
 import keys
 import ota_certs
@@ -160,9 +161,10 @@ def prepare_tree(archive, args, manifest, directory):
     plan = target.signing_plan(tree, certificates, payloads)
     names = {p.stem + ".apex": apex_name(p) for p in target.packages(tree) if p.suffix != ".apk"}
     target.same_name_same_key(plan, names)
+    metadata = fsverity.prepare(tree, directory / certificates[target.PLATFORM])
     subprocess.run(["zip", "-q", "-1", "-y", "-r", "../unsigned.zip", "."], cwd=tree, check=True)
     shutil.rmtree(tree)
-    return plan, patterns, removed, index
+    return plan, patterns, removed, index, metadata
 
 
 def sign(directory, plan, log, other):
@@ -226,7 +228,7 @@ def main(argv):
         with remix.step("Build APKs"):
             packages.build(manifest)
         with remix.step("Edit target files"):
-            plan, patterns, removed, index = prepare_tree(cache / stock, args, manifest, directory)
+            plan, patterns, removed, index, metadata = prepare_tree(cache / stock, args, manifest, directory)
         with remix.step("Sign everything"):
             log = args.work / "sign.log"
             with ZipFile("unsigned.zip") as archive:
@@ -235,6 +237,7 @@ def main(argv):
             sign(directory, plan, log, args.other)
             with ZipFile("signed.zip") as archive:
                 verified = ota_certs.verify_signed(archive, expected, directory)
+                fsverity.verify_signed(archive, metadata)
         with remix.step("Assemble images"):
             assemble(cache / stock)
         with remix.step("Read the images back"):
@@ -243,6 +246,7 @@ def main(argv):
             compare.unpack_boot(Path("result"), Path("audit"))
             ota_certs.verify_images(verified, Path("audit/fs"), compare.ramdisk_files(Path("audit"), strict=True))
             print("System and vendor boot carry the expected public update certificates.")
+            fsverity.verify_images(Path("audit/fs"), metadata)
             sums = [f"{remix.sha256(p)}  {p.name}" for p in sorted(Path("result").glob("*.img"))]
             print("\n".join(sums))
             verify_composer(manifest["composer"])

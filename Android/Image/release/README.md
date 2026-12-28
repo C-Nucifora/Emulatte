@@ -1,6 +1,6 @@
 # Re-sign a CI build for release
 
-This tool turns Google's published `userdebug` build into a player image signed only with our keys. It needs no AOSP checkout. It edits the target-files archive first and signs once, the way device makers do.
+This tool turns Google's published `userdebug` build into a player image signed only with our keys. It needs no AOSP checkout. It prepares the target files, then runs Android's release signer to build the images.
 
 Test releases from this tool have booted. Keep them private while [redistribution of the CI build](../../../Docs/Licences.md#redistributing-the-ci-build) remains unresolved. The [checks on a Mac](#check-on-a-mac) cover operation and [verified boot](#verified-boot). They cannot establish distribution rights.
 
@@ -20,7 +20,10 @@ Never use the same keys for tests and releases. Delete test keys when you finish
 
 ## Build
 
-Use the machine and packages from the [repacker's guide](../remix/README.md#build-on-linux), plus grep. Allow 40 GB free.
+Use the machine and packages from the [repacker's guide](../remix/README.md#build-on-linux),
+plus grep and `fsverity` from fsverity-utils. The build needs `fsverity digest`
+with `--out-merkle-tree` and `--out-descriptor`. We tested version 1.4
+from Ubuntu 22.04. Allow 40 GB free.
 
 ```sh
 Android/Image/release/release.py "$HOME/emulatte-release" \
@@ -120,6 +123,21 @@ Before signing, the tool determines which update certificates each image
 needs from the unsigned target files. It checks every name and public
 certificate in the signed copies of `otacerts.zip`. It then compares those
 ZIPs byte for byte with the system image and vendor boot ramdisk.
+
+Signing changes `framework-res.apk`. The Android 17 signer copies its
+`.fsv_meta` file unchanged, leaving a Merkle tree for the old APK.
+Before assembly the release tool reproduces the original metadata with
+[Android's generator](https://android.googlesource.com/platform/build/+/db2af4273fbe327f4d082f92e42193fbbedc3d1b/tools/releasetools/fsverity_metadata_generator.py#123).
+It signs a temporary copy with the platform key and generates the new
+metadata from that copy. The real APK still goes through the normal
+signer and must match the temporary copy byte for byte.
+
+The final check regenerates the metadata from every covered file on the
+installed partitions. It compares both the regular files and the relative
+links with the expected layout. This checks the files that remain on the
+player. It does not restore the two CompOS build manifests or add a
+second signature to the metadata. Android Verified Boot still covers
+the partitions.
 
 ## Services that report to the host
 
