@@ -13,7 +13,6 @@ LIST = "META/otakeys.txt"
 SYSTEM = "SYSTEM/etc/security/otacerts.zip"
 RAMDISK = "system/etc/security/otacerts.zip"
 RECOVERY = "VENDOR_BOOT/RAMDISK/" + RAMDISK
-DEFAULT = "build/make/target/product/security/testkey"
 SUFFIX = ".x509.pem"
 
 
@@ -53,7 +52,7 @@ def plan(archive, info):
     base = [mapped(name.removesuffix(SUFFIX), LIST) for name in names]
     if not base:
         field = "default_system_dev_certificate"
-        base = [mapped(info.get(field, DEFAULT), field)]
+        base = [mapped(info.get(field, keys.TESTKEY), field)]
 
     result = {}
     for path, field in ((SYSTEM, "extra_ota_keys"), (RECOVERY, "extra_recovery_keys")):

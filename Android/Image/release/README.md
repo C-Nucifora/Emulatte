@@ -67,6 +67,15 @@ The [pinned phone product](https://android.googlesource.com/device/google/cuttle
 disables compressed APEX packages. The inspector, signing plan, image
 audit and update comparison reject an installed `.capex` file.
 
+`signing.removeBeforeSigning` lists the installed
+[CTS test shim](https://android.googlesource.com/platform/system/apex/+/2e7861eee6cf9b6621b9ed7b87604e234e98aa9e/shim/Android.bp#19)
+and the [CompOS build manifests](https://android.googlesource.com/platform/build/soong/+/dd2b84ae971545ef09410d658e19cc83722e4c9a/filesystem/fsverity_metadata.go#183)
+to remove under the current player configuration. The engine does not run
+nested VMs. Each manifest needs its matching `.idsig` file. The inspector
+checks paths, partitions and signing records before listing these files.
+It leaves the input ZIP untouched. Other presigned packages still need a
+replacement key.
+
 The `policy` section covers the split SELinux policy. For system,
 system_ext and product, the inspector hashes each CIL file followed by
 its mapping and checks the result against both the partition and ODM

@@ -11,6 +11,7 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 TOOL = Path(__file__).resolve().parents[2] / "Android/Image/release"
 sys.path[:0] = [str(TOOL), str(Path(__file__).resolve().parent)]
+import keys
 import source_target
 import source_policy_fixture
 import system_other
@@ -26,6 +27,9 @@ OVERLAY = "EmulatteFrameworkOverlay.apk"
 SYSTEM_CERTS = "SYSTEM/etc/security/otacerts.zip"
 RECOVERY_CERTS = "VENDOR_BOOT/RAMDISK/system/etc/security/otacerts.zip"
 COMPOSER = "com.android.hardware.graphics.composer.ranchu.apex"
+SHIM = "SYSTEM/apex/com.android.apex.cts.shim.apex"
+MANIFESTS = ("SYSTEM/etc/security/fsverity/BuildManifest.apk",
+             "SYSTEM_EXT/etc/security/fsverity/BuildManifestSystemExt.apk")
 PARTITIONS = "odm odm_dlkm product system system_dlkm system_ext vendor vendor_dlkm"
 SLOTS = {"boot": 2, "init_boot": 3, "vbmeta_system": 1, "vbmeta_system_dlkm": 5, "vbmeta_vendor_dlkm": 4}
 
@@ -80,6 +84,20 @@ def player():
         entries[f"IMAGES/{part}.img"] = part
     for part in [*SLOTS, "vendor_boot", "vbmeta", "userdata"]:
         entries[f"IMAGES/{part}.img"] = part
+    return entries
+
+
+def with_manifests():
+    entries = player()
+    entries[SHIM] = "presigned test package"
+    entries["META/apexkeys.txt"] += (
+        'name="com.android.apex.cts.shim.apex" public_key="PRESIGNED" private_key="PRESIGNED" '
+        'container_certificate="PRESIGNED" container_private_key="PRESIGNED" partition="system"\n')
+    for path in MANIFESTS:
+        entries[path] = "manifest"
+        entries[path + ".idsig"] = "signature"
+        entries["META/apkcerts.txt"] += (f'name="{Path(path).name}" certificate="{DEFAULT}.x509.pem" '
+                                         f'private_key="{DEFAULT}.pk8" partition="{path.split("/")[0].lower()}"\n')
     return entries
 
 
@@ -356,6 +374,88 @@ class SourceTarget(unittest.TestCase):
         self.assertEqual(self.blockers(), "")
         self.files["VENDOR/apex/second.apex"] = "uncompressed"
         self.assertIn("second.apex has no replacement", self.blockers())
+
+    def test_only_the_installed_test_shim_and_manifest_pairs_are_set_aside(self):
+        self.files = with_manifests()
+        self.write()
+        before = self.path.read_bytes()
+        signing = self.cli(0)["signing"]
+        delete = {SHIM, *MANIFESTS, *(name + ".idsig" for name in MANIFESTS)}
+        self.assertEqual(signing["removeBeforeSigning"], sorted(delete))
+        self.assertLessEqual(delete, set(target.removed()))
+        self.assertFalse(signing["unmappedCertificates"])
+        self.assertFalse(signing["unmappedPayloadKeys"])
+        self.assertEqual(self.path.read_bytes(), before)
+        tree = self.path.parent / "tree"
+        for name, data in self.files.items():
+            path = tree / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data if isinstance(data, bytes) else data.encode())
+        with self.assertRaisesRegex(ValueError, "no replacement payload key"):
+            target.signing_plan(tree, *keys.table())
+        target.remove(tree, signing["removeBeforeSigning"])
+        self.assertEqual(target.signing_plan(tree, *keys.table()), {COMPOSER: (HARDWARE, HARDWARE + ".pem")})
+        for name in delete:
+            del self.files[name]
+        self.write()
+        self.assertEqual(self.cli(0)["signing"]["removeBeforeSigning"], [])
+
+    def test_cts_shim_exception_requires_the_exact_registration_and_location(self):
+        for field in ("public_key", "private_key", "container_certificate", "container_private_key"):
+            with self.subTest(field=field):
+                self.files = with_manifests()
+                name = "META/apexkeys.txt"
+                self.files[name] = self.files[name].replace(f' {field}="PRESIGNED"', f' {field}="other"')
+                self.assertIn(SHIM, self.blockers())
+        self.files = with_manifests()
+        self.files["META/apexkeys.txt"] = self.files["META/apexkeys.txt"].replace(' partition="system"', '')
+        self.assertIn(SHIM, self.blockers())
+        self.files = with_manifests()
+        self.files["SYSTEM/other/" + Path(SHIM).name] = self.files.pop(SHIM)
+        self.assertIn("SYSTEM/other/", self.blockers())
+        self.files = with_manifests()
+        self.files["SYSTEM/apex/Unexpected.apex"] = "presigned"
+        self.files["META/apexkeys.txt"] += self.files["META/apexkeys.txt"].splitlines()[-1].replace(
+            Path(SHIM).name, "Unexpected.apex")
+        self.assertIn("Unexpected.apex has no replacement", self.blockers())
+
+    def test_detached_signatures_must_belong_to_a_known_manifest(self):
+        for path in MANIFESTS:
+            for name in (path, path + ".idsig"):
+                with self.subTest(name=name):
+                    self.files = with_manifests()
+                    del self.files[name]
+                    self.assertIn(path, self.blockers())
+                    self.files[name] = ""
+                    self.assertIn(name, self.blockers())
+            self.files = with_manifests()
+            row = self.files["META/apkcerts.txt"].splitlines(keepends=True)
+            for change in (lambda line: line.replace(DEFAULT, PLATFORM),
+                           lambda line: line.split(' partition=')[0] + "\n"):
+                self.files["META/apkcerts.txt"] = "".join(
+                    change(line) if Path(path).name in line else line for line in row)
+                self.assertIn(path, self.blockers())
+        self.files = player()
+        self.files["SYSTEM/framework/framework-res.apk.idsig"] = "unexpected"
+        self.assertIn("framework-res.apk.idsig", self.blockers())
+        self.files = player()
+        self.files["PREBUILT_IMAGES/pvmfw_embedded.avbpubkey"] = "key"
+        self.assertIn("pvmfw_embedded.avbpubkey", self.blockers())
+
+    def test_known_package_names_cannot_move_even_with_mapped_keys(self):
+        for path in (SHIM, *MANIFESTS):
+            with self.subTest(path=path):
+                self.files = with_manifests()
+                moved = path.split("/")[0] + "/other/" + Path(path).name
+                self.files[moved] = self.files.pop(path)
+                if path == SHIM:
+                    name = "META/apexkeys.txt"
+                    self.files[name] = self.files[name].splitlines()[0] + "\n"
+                    self.files[name] += self.files[name].replace(COMPOSER, Path(path).name).replace(
+                        'partition="vendor"', 'partition="system"')
+                else:
+                    del self.files[path + ".idsig"]
+                self.assertIn(moved, self.blockers())
 
     def test_compressed_apex_blocks_release_even_with_both_key_mappings(self):
         self.files["VENDOR/apex/second.capex"] = "compressed"

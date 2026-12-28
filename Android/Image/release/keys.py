@@ -14,6 +14,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 AVB = "avb.pem"
 SIGNING_ALIAS = Path("emulatte-keys")
+TESTKEY = "build/make/target/product/security/testkey"
 # AOSP's own signing guide names the replacement for testkey this way.
 RENAMED = {"testkey": "releasekey"}
 

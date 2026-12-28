@@ -46,8 +46,12 @@ SUPER = ("use_dynamic_partitions", "build_super_partition", "super_image_in_upda
          "ab_update", "virtual_ab")
 TREES = {p.upper() for p in PARTITIONS} | {"INIT_BOOT/RAMDISK", "VENDOR_BOOT/RAMDISK"}
 UNEXPECTED = {"SYSTEM/xbin/su", "IMAGES/pvmfw.img", "PREBUILT_IMAGES/pvmfw.img", "PVMFW/pvmfw_bin",
+              "PREBUILT_IMAGES/pvmfw_embedded.avbpubkey",
               "SYSTEM_EXT/etc/selinux/userdebug_plat_sepolicy.cil",
               "SYSTEM/system_ext/etc/selinux/userdebug_plat_sepolicy.cil"}
+SHIM = "SYSTEM/apex/com.android.apex.cts.shim.apex"
+MANIFESTS = ("SYSTEM/etc/security/fsverity/BuildManifest.apk",
+             "SYSTEM_EXT/etc/security/fsverity/BuildManifestSystemExt.apk")
 
 
 def members(archive, blockers):
@@ -66,7 +70,7 @@ def members(archive, blockers):
             blockers.append(f"unexpected player input: {name}")
         if not entry.is_dir() and entry.file_size and stat.S_IFMT(entry.external_attr >> 16) in (0, stat.S_IFREG):
             files.add(name)
-        elif name.endswith(PACKAGE_SUFFIXES) and not name.startswith(("IMAGES/", "META/")):
+        elif name.endswith((*PACKAGE_SUFFIXES, ".idsig")) and not name.startswith(("IMAGES/", "META/")):
             blockers.append(f"empty or non-regular package: {name}")
     return files
 
@@ -226,6 +230,37 @@ def registrations(archive, path, installed):
     return rows
 
 
+def package_removals(files, apks, apexes, blockers):
+    """Only set aside the exact test shim and complete CompOS metadata pairs."""
+    remove = set()
+    if SHIM in files:
+        row = apexes.get(Path(SHIM).name, {})
+        fields = ("public_key", "private_key", "container_certificate", "container_private_key")
+        if row.get("partition") == "system" and all(row.get(k) == "PRESIGNED" for k in fields):
+            remove.add(SHIM)
+        else:
+            blockers.append(f"unexpected test shim registration for {SHIM}")
+    for path in MANIFESTS:
+        signature = path + ".idsig"
+        if path not in files and signature not in files:
+            continue
+        if path not in files or signature not in files:
+            blockers.append(f"expected both {path} and {signature}")
+            continue
+        row = apks.get(Path(path).name, {})
+        if (row.get("partition") != path.partition("/")[0].lower()
+                or row.get("certificate") != keys.TESTKEY + ".x509.pem"
+                or row.get("private_key") != keys.TESTKEY + ".pk8"):
+            blockers.append(f"unexpected build manifest registration for {path}")
+            continue
+        remove.update((path, signature))
+    for name in sorted(files):
+        if (name.endswith(".idsig") and not name.startswith(("IMAGES/", "META/"))
+                and name.removesuffix(".idsig") not in MANIFESTS):
+            blockers.append(f"unexpected detached signature: {name}")
+    return remove
+
+
 def signing(archive, files, manifest, blockers):
     """Check installed package names as target.signing_plan does, without extracting them."""
     packages = {p: Path(p).with_suffix(".apex").name if p.endswith(".capex") else Path(p).name
@@ -233,10 +268,16 @@ def signing(archive, files, manifest, blockers):
                 and not p.startswith(("IMAGES/", "META/"))}
     installed = set(packages.values())
     apks, apexes = registrations(archive, APK, installed), registrations(archive, APEX, installed)
+    remove = package_removals(files, apks, apexes, blockers)
     certificates, payloads = keys.table()
+    locations = {Path(path).name: path for path in (SHIM, *MANIFESTS)}
     platform = {"framework-res.apk", *(app["name"] + ".apk" for app in manifest["apps"])}
     overlays, unknown, payload_keys = {}, {}, {}
     for path, name in packages.items():
+        if path in remove:
+            continue
+        if name in locations and locations[name] != path:
+            blockers.append(f"unexpected location for {path}, expected {locations[name]}")
         if path.endswith(".capex"):
             # Keep reporting both key mappings even when the package format is wrong.
             blockers.append(f"unexpected compressed APEX: {path}")
@@ -267,6 +308,7 @@ def signing(archive, files, manifest, blockers):
     # be built in or get generated RRO names. audit.verify expects the repack paths.
     repack = {f"{app['partition'].upper()}/overlay/{app['name']}.apk" for app in manifest["overlays"]}
     return dict(apkRegistrations=len(apks), apexRegistrations=len(apexes), overlays=overlays,
+                removeBeforeSigning=sorted(remove),
                 unmappedCertificates=unknown, unmappedPayloadKeys=payload_keys,
                 absentRepackOverlays=sorted(repack - files),
                 nonPlatformRepackOverlays=sorted(p for p in repack & files if overlays.get(p) != target.PLATFORM))
