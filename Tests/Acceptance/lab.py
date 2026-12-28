@@ -203,6 +203,8 @@ def parse_args(argv):
     cases.add_argument("--controls-probe", type=Path, help="GameControlsProbe executable on the Mac")
     cases.add_argument("--grouped-views", action="store_true",
                        help="group the 2,400 text views in mac-commit under 50 layout nodes")
+    cases.add_argument("--burst", choices=("window", "manager"),
+                       help="in mac-commit, type ten letters on one connection through 5702 or 5701")
     accessibility_option(cases)
     cases.add_argument("--allow-temporary-pin", action="store_true",
                        help="set and clear a temporary PIN on an empty disposable guest")
@@ -217,6 +219,8 @@ def parse_args(argv):
     args = parser.parse_args(argv)
     if getattr(args, "grouped_views", False) and args.case != "mac-commit":
         parser.error("--grouped-views requires cases mac-commit")
+    if getattr(args, "burst", None) and args.case != "mac-commit":
+        parser.error("--burst requires cases mac-commit")
     needs_engine = not getattr(args, "dry_run", False) and getattr(args, "case", None) != "installer-appop"
     if needs_engine and not args.runtime:
         parser.error("Specify --runtime for a live session")

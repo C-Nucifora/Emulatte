@@ -17,6 +17,7 @@ from unittest.mock import Mock, patch
 from urllib.request import build_opener, ProxyHandler
 
 import lab
+import lab_burst
 import lab_cases
 import lab_install
 import lab_limits
@@ -24,6 +25,7 @@ import lab_sharing
 import lab_tree
 import lab_window
 from sim import Simulator, Service
+from sim.connections import may_ask
 
 
 class CasesTest(unittest.TestCase):
@@ -1380,6 +1382,237 @@ class CasesTest(unittest.TestCase):
             with self.assertRaisesRegex(OSError, "send failed"):
                 lab_limits.commit_ms(screen, 3, 1)
             read.assert_not_called()
+
+    def test_burst_requires_mac_commit_and_a_window_never_falls_back(self):
+        self.assertNotIn("distinct letters", self.preview("mac-commit"))
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.preview("limits", "--burst", "manager")
+        for route, listener in (("window", "5702"), ("manager", "5701")):
+            plan = self.preview("mac-commit", "--burst", route)
+            self.assertIn("Watch and act through " + listener, plan)
+            self.assertEqual(plan.count("10 distinct letters 100 ms apart"), 2)
+            self.assertNotIn("input -d", plan)
+        with self.assertRaisesRegex(ValueError, "lacks window-port"):
+            self.run_cases("mac-commit", "--burst", "window")
+        self.assertFalse(self.sim.screens)
+        self.assertNotIn("text.attach", self.sim.operations)
+
+    def test_burst_rejects_focus_loss_before_the_action_returns(self):
+        args = Namespace(timeout=1, case="mac-commit", burst="manager")
+        screen = lab_limits.Screen(None, args, "test", 19)
+        field = dict(id=3, role="textField", focused=False)
+        screen.nodes = {3: field}
+
+        def focus(request):
+            for focused in (True, False, True):
+                screen.focus = 3 if focused else None
+                field["focused"] = focused
+                screen.seq += 1
+                screen.snapshot_ns = 1_000_000_000 + screen.seq
+                screen.emit(event="snapshot", seq=screen.seq, nodes=[field], truncated=False)
+
+        screen.command = focus
+        with patch("lab_limits.time.monotonic_ns", return_value=1_000_000_000), \
+                self.assertRaisesRegex(ValueError, "lost focus"):
+            lab_limits.focus_ms(screen, 3, 1)
+        self.assertIsNone(screen.observe_focus)
+
+    def test_burst_keeps_one_connection_without_waiting_for_text_or_replies(self):
+        serve, request, operation = Service.serve, self.sim.request, self.sim.type_operation
+        windows, pending, bursts = [], [], []
+
+        def image(op, req):
+            reply = request(op, req)
+            if op == "image.info":
+                reply["image"]["features"].append("window-port")
+            return reply
+
+        def window(peer):
+            if not peer.rfile.peek().startswith(b"CONNECT 5702"):
+                return serve(peer)
+            self.assertEqual(peer.rfile.readline(), b"CONNECT 5702\n")
+            peer.wfile.write(b"OK 1024\n")
+            port = peer.rfile.read(1)[0]
+            req = peer.read()
+            windows.append((port, req["op"]))
+            if not may_ask(self.sim, port, req):
+                peer.reply(dict(ok=False, error="unknown operation"))
+            elif req["op"] == "a11y.action":
+                peer.reply(request(req["op"], req))
+            else:
+                peer.stream(req)
+
+        def hold(peer, req):
+            # No tree or acknowledgement until all ten sends have reached this socket.
+            pending.append((peer, req))
+            if len(pending) == 10:
+                bursts.append(pending.copy())
+                panel = self.sim.screens[peer.port]
+                peer.reply(dict(event="busy"))
+                peer.reply(dict(event="caret", size=[720, 1280], rect=[10, 10, 10, 30]))
+                peer.reply(dict(event="moved", seq=0, composing=False))
+                peer.reply(dict(event="editor", display=panel.display, package=panel.package,
+                                password=False, inputType=1, imeOptions=0, restart=True))
+                for client, command in pending:
+                    if not operation(client, command):
+                        return False
+                pending.clear()
+                self.sim.refresh_trees()
+            return True
+
+        with patch.object(Service, "serve", window), patch.object(self.sim, "request", image), \
+                patch.object(self.sim, "type_operation", hold), patch.object(lab_burst, "GAP_MS", 2):
+            for route, listener in (("window", 5702), ("manager", 5701)):
+                self.actions.clear()
+                self.sim.operations.clear()
+                rows = self.run_cases("mac-commit", "--burst", route)
+                reports = [r for r in rows if r.get("event") == "mac-commit"]
+                self.assertEqual([r["windows"] for r in reports], [1, 15])
+                self.assertFalse(self.sim.screens)
+                self.assertEqual(self.sim.operations.count("a11y.connect"), 2)
+                self.assertEqual(self.sim.operations.count("text.attach"), 2 if route == "manager" else 0)
+                self.assertEqual(self.actions, [(reports[0]["active"]["display"], action, node)
+                                                for action, node in (("click", 2), ("focus", 3))] * 2)
+                for row in reports:
+                    self.assertEqual((row["listener"], row["port"]), (listener, 1))
+                    self.assertEqual(row["send_gap_ms"]["count"], 9)
+                    self.assertGreaterEqual(row["send_gap_ms"]["median"], 2)
+                    self.assertGreaterEqual(row["first_applied_ms"], 18)
+                    self.assertEqual(row["subsequent_applied_ms"]["count"], 9)
+                    self.assertGreaterEqual(row["final_snapshot_ms"], 0)
+                    self.assertNotIn("commit_ms", row)
+                self.assertNotIn("abcdefghij", json.dumps(rows))
+                self.assertEqual(self.props["log.tag.EmulatteLab"], "INFO")
+        self.assertCountEqual(windows, [(1, "a11y.watch")] + [(p, "a11y.watch") for p in range(1, 16)]
+                              + [(1, "a11y.action")] * 4 + [(1, "text.attach")] * 2)
+        self.assertEqual(len(bursts), 4)
+        for burst in bursts:
+            self.assertEqual(len({peer for peer, _ in burst}), 1)
+            self.assertEqual([(r["op"], r["seq"], r["text"]) for _, r in burst],
+                             [("commit", seq, c) for seq, c in enumerate("abcdefghij", 1)])
+
+    def test_burst_rejects_bad_replies_even_when_the_final_text_is_correct(self):
+        def broken(peer, req):
+            panel = self.sim.screens[peer.port]
+            panel.text += req["text"]
+            if req["seq"] == 10:
+                self.sim.refresh_trees()
+                editor = dict(event="editor", display=panel.display, package=panel.package,
+                              password=False, inputType=1, imeOptions=0, restart=True)
+                peer.reply(dict(editor, **change) if "event" not in change else change)
+                # Do not turn an invalid true or 1.0 into a duplicate of the next reply.
+                start = 2 if type(change.get("seq")) in (bool, float) else 1
+                for seq in range(start, 11):
+                    peer.reply(dict(event="applied", seq=seq))
+            return True
+
+        for change in (dict(event="applied", seq=True), dict(event="applied", seq=1.0),
+                       dict(event="applied"), dict(event="applied", seq=2), dict(event="applied", seq=1),
+                       dict(event="idle"), dict(event="moved", seq=5), dict(event="caret", size=[1]),
+                       dict(display=0), dict(package="other"), dict(password=True), dict(restart=False),
+                       dict(inputType=2), dict(imeOptions=1)):
+            with self.subTest(change=change), patch.object(self.sim, "type_operation", broken), \
+                    patch.object(lab_burst, "GAP_MS", 0), self.assertRaises(ValueError):
+                self.run_cases("mac-commit", "--burst", "manager")
+            self.assertFalse(self.sim.screens)
+            self.assertEqual(self.props["log.tag.EmulatteLab"], "INFO")
+
+    def test_burst_rejects_a_transient_field_change_between_sends(self):
+        operation, reply = self.sim.type_operation, Service.reply
+
+        def transient(peer, row):
+            if row.get("event") == "snapshot" and row["nodes"][2].get("value") == "abc":
+                if change.get("event") == "locked":
+                    reply(peer, change)
+                else:
+                    row["nodes"][2].update(node)
+                    row.update(change)
+            reply(peer, row)
+
+        def commit(peer, req):
+            result = operation(peer, req)
+            self.sim.refresh_trees()
+            return result
+
+        for change, node in ((dict(event="locked"), {}), (dict(truncated=True), {}), (dict(focus=2), {}),
+                             ({}, dict(focused=False)), ({}, dict(role="textArea")), ({}, dict(truncated=True)),
+                             ({}, dict(password=True, value="")), ({}, dict(value="unrelated")),
+                             ({}, dict(previousField=8)), ({}, dict(enabled=False))):
+            with self.subTest(change=change, node=node), patch.object(Service, "reply", transient), \
+                    patch.object(self.sim, "type_operation", commit), patch.object(lab_burst, "GAP_MS", 1), \
+                    self.assertRaises(ValueError) as error:
+                self.run_cases("mac-commit", "--burst", "manager")
+            self.assertNotIn("unrelated", str(error.exception))
+            self.assertFalse(self.sim.screens)
+
+    def test_burst_times_replies_during_sends_and_keeps_the_first_complete_snapshot(self):
+        editor = dict(display=19, package=lab_cases.PACKAGE, inputType=1, imeOptions=0,
+                      password=False, restart=False)
+        clock = threading.local()
+
+        def receive(stream):
+            item = incoming.get(timeout=2)
+            if item is None:
+                raise ConnectionError("Stopped")
+            seq, clock.ns = item
+            return dict(event="applied", seq=seq)
+
+        def advance(seconds):
+            # The reader must already have timed the reply before the next send.
+            self.assertTrue(timed.wait(2))
+            timed.clear()
+            if failure == "early":
+                with screen.changed:
+                    self.assertTrue(screen.changed.wait_for(lambda: screen.error, 2))
+            self.assertEqual(seconds, 0.1)
+            clock.ns += 103_000_000  # The sender woke three milliseconds late.
+
+        def now():
+            if threading.current_thread() is not caller:
+                timed.set()
+            return clock.ns
+
+        def send(sock, op, seq, text):
+            if failure == "send" and seq == 2:
+                raise OSError("send failed")
+            if failure == "early" and seq == 1:
+                incoming.put((seq, clock.ns - 1))
+                return
+            if seq != 10 or failure != "missing":
+                delay = 7 if seq < 10 else 4_000
+                incoming.put((seq, clock.ns + delay * 1_000_000))
+            if seq == 10 and failure != "dropped":
+                field["value"] = "abcdefghij"
+                for delay in (-1 if failure == "stale" else 125, 250):
+                    screen.seq += 1
+                    screen.snapshot_ns = clock.ns + delay * 1_000_000
+                    screen.emit(event="snapshot", seq=screen.seq, nodes=[field], truncated=False)
+
+        caller = threading.current_thread()
+        for failure, expected, message in (
+                (None, None, None), ("stale", ValueError, "Stale final snapshot"),
+                ("early", ValueError, "acknowledgement"), ("send", OSError, "send failed"),
+                ("missing", TimeoutError, "Waiting for applied"), ("dropped", TimeoutError, "final typing snapshot")):
+            field = dict(id=3, role="textField", focused=True, bounds=[0, 1, 2, 3])
+            args = Namespace(timeout=1, port=2, case="mac-commit", burst="manager")
+            screen = lab_limits.Screen(Mock(timeout=0 if failure == "missing" else 2), args, "test", 19)
+            screen.seq, screen.nodes, screen.focus = 1, {3: field}, 3
+            if failure == "dropped":
+                screen.args.timeout = 0
+            clock.ns = 1_000_000_000
+            incoming, timed, sock = queue.SimpleQueue(), threading.Event(), Mock()
+            sock.shutdown.side_effect = lambda how: incoming.put(None)
+            with self.subTest(failure=failure), patch("lab_burst.time", monotonic_ns=now, sleep=advance), \
+                    patch("lab_burst.fixture_session", return_value=(sock, Mock(), editor)), \
+                    patch("lab_burst.send_json", send), patch("lab_burst.receive", receive):
+                if expected:
+                    with self.assertRaisesRegex(expected, message):
+                        lab_burst.type_burst(screen, 3, "textField")
+                else:
+                    self.assertEqual(lab_burst.type_burst(screen, 3, "textField"),
+                                     ([103] * 9, [7] * 9 + [4_000], 125))
+                sock.shutdown.assert_called_once_with(socket.SHUT_RDWR)
+                self.assertIsNone(screen.observe_focus)
 
     def test_limits_reports_only_new_numeric_rows_from_this_service(self):
         args = Namespace(adb="test", display=7, timeout=1)

@@ -549,6 +549,8 @@ def panel_reopen(lab, args, emit, port):
 def run_cases(lab, args, emit):
     require(args.adb and args.allow_accessibility,
             "Use --adb SERIAL and confirm with --allow-accessibility")
+    if args.burst == "window":
+        require("window-port" in lab.image.get("features", []), "Guest lacks window-port")
     require(args.case not in ("all", "lock") or args.allow_notifications,
             "The lock fixture needs --allow-notifications")
     require(adb(args, "shell", "pm", "path", PACKAGE).startswith("package:"),
@@ -564,6 +566,8 @@ def run_cases(lab, args, emit):
         adb(args, "shell", "input", "keyevent", "KEYCODE_WAKEUP")
         adb(args, "shell", "wm", "dismiss-keyguard")
     panels = lab.screens()
+    if args.burst:
+        require(set(panels) <= {0}, "Close all app windows first")
     port = next((n for n in range(1, 16) if n not in panels), None)
     require(port, "No available app panel")
     if args.case == "panel-reopen":

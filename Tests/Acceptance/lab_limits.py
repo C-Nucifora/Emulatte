@@ -13,11 +13,13 @@ import time
 import uuid
 
 from accessibility import session, watch
+from device_suite import displays as by_port
+from lab_burst import type_burst
 from lab_cases import FIELDS, fields, launch_command, named
 from lab_watch import Watch
 from lab_window import applied, fixture_editor
 from launch import adb
-from protocol import require, send_json
+from protocol import Guest, require, send_json
 
 GUEST = "org.local.emulatte.guest"
 KINDS = ("freshRead", "cachedRead", "viewsRead", "nodesSent", "heapKB", "budgetWait", "readGap",
@@ -105,6 +107,9 @@ class Screen(Watch):
         self.observe_focus = None
 
     def record(self, event, **row):
+        if getattr(self.args, "burst", None):
+            require(event != "locked", "Android locked during the typing run")
+            require(not row.get("truncated"), "Truncated snapshot during the typing run")
         if event != "snapshot":
             return
         if self.observe_focus is not None:
@@ -177,14 +182,18 @@ def wait_ms(screen, act, predicate, expected):
 def focus_ms(screen, field, n):
     """Ask for keyboard focus even if Android already shows it on this display."""
     observed = None
+    burst = getattr(screen.args, "burst", None)
 
     def focused():
         nonlocal observed
         require(not screen.locks, "Android locked during focus")
         node = screen.nodes.get(field, {})
-        if (screen.focus != field or not node.get("focused") or node.get("role") != role
-                or node.get("password") or node.get("truncated") or node.get("value", "") != "a" * (n - 1)
-                or (screen.args.case == "mac-commit" and screen.cut)):
+        if (node.get("role") != role or node.get("password") or node.get("truncated")
+                or node.get("value", "") != "a" * (n - 1) or (screen.args.case == "mac-commit" and screen.cut)):
+            require(not burst, "The lab field changed during focus")
+            return False
+        if screen.focus != field or not node.get("focused"):
+            require(not burst or (not already and observed is None), "The lab field lost focus")
             return False
         if already:
             return True  # The guest can suppress an unchanged frame.
@@ -288,6 +297,14 @@ def long_link(cases):
 def live_screens(args, guest, displays):
     grant = str(uuid.uuid4())
     screens = [Screen(guest, args, grant, display) for display in displays]
+    if args.burst:
+        ports = {d["id"]: port for port, d in by_port(guest.call("displays")).items() if port}
+        require(set(displays) == ports.keys() and ports[args.display] == args.port,
+                "The lab panels changed before typing")
+        if args.burst == "window":
+            for screen in screens:
+                port = ports[screen.args.display]
+                screen.guest = Guest(args.runtime, args.timeout, window_port=port)
     try:
         with ExitStack() as stack:
             session(stack, guest, grant, guest.call("a11y.status"))
@@ -310,10 +327,13 @@ def exercise(args, guest, displays):
             screen.wait_for(lambda: named(screen.nodes, "Count 0") and fields(screen.nodes), "the views")
         mac = args.case == "mac-commit"
         if mac:
-            selected, = fields(first.nodes)
+            with first.changed:
+                selected, = fields(first.nodes)
+                role = first.nodes[selected]["role"]
             replies = []
             since = time.monotonic_ns()
-        for n in range(1, SAMPLES + 1):
+        trials = 1 if args.burst else SAMPLES
+        for n in range(1, trials + 1):
             button = named(first.nodes, f"Count {n - 1}")
             clicks.append(wait_ms(first, lambda: first.command(dict(node=button, action="click")),
                                   lambda: named(first.nodes, f"Count {n}"), f"click {n}"))
@@ -323,7 +343,9 @@ def exercise(args, guest, displays):
             focus = focus_ms(first, field, n)
             if focus is not None:
                 focuses.append(focus)
-            if mac:
+            if args.burst:
+                gaps, replies, final = type_burst(first, field, role)
+            elif mac:
                 elapsed, received = commit_ms(first, field, n)
                 typing.append(elapsed)
                 replies.append(received)
@@ -332,9 +354,12 @@ def exercise(args, guest, displays):
                     first, lambda: adb(args, "shell", "input", "-d", str(first.args.display), "text", "a"),
                     lambda: first.nodes.get(field, {}).get("value") == "a" * n, f"key {n}"))
             heap.append(heap_in_use(adb(args, "shell", "dumpsys", "meminfo", GUEST)))
-            # The fixture pauses between bursts. Check each half of the run,
-            # independently of how many unchanged reads the guest prepared.
-            if n == SAMPLES or (mac and n == SAMPLES // 2):
+            if args.burst:
+                # A short burst can fit in the fixture's one-second pause.
+                for screen in screens:
+                    screen.wait_for(lambda: screen.tick_ns > since, "animation progress")
+            elif n == SAMPLES or (mac and n == SAMPLES // 2):
+                # Check each half of the run independently of unchanged reads.
                 for screen in screens:
                     with screen.changed:
                         if screen.error:
@@ -345,7 +370,11 @@ def exercise(args, guest, displays):
                 since = time.monotonic_ns()
     timings = dict(click_ms=spread(clicks), focus_ms=spread(focuses),
                    already_focused=len(clicks) - len(focuses))
-    if mac:
+    if args.burst:
+        timings.update(listener=5702 if first.guest.window_port is not None else 5701, port=args.port,
+                       send_gap_ms=spread(gaps), first_applied_ms=replies[0],
+                       subsequent_applied_ms=spread(replies[1:]), final_snapshot_ms=final)
+    elif mac:
         timings.update(commit_ms=spread(typing), applied_ms=spread(replies))
     else:
         timings["typing_ms"] = spread(typing)

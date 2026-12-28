@@ -542,6 +542,30 @@ run. A frozen window fails the case even if the guest keeps reading it.
 `nodesSent` counts snapshots prepared before the guest suppresses duplicates
 and writes to the socket. Compare it with the received `snapshots` counts.
 
+### Type ten letters without refocusing
+
+Use the developer engine's named socket and a guest with `window-port`.
+Run both routes on the same build with all app windows closed.
+
+```sh
+for route in window manager; do
+  python3 -B "$SOURCE/Tests/Acceptance/lab.py" --runtime "$RUNTIME" --adb "$SERIAL" \
+    cases mac-commit --burst "$route" --allow-accessibility | tee "$LAB/burst-$route.jsonl"
+done
+```
+
+Each run opens one panel, then 15. The manager grants accessibility on
+5701. For `window`, the runner sends each panel's port byte on 5702 for
+watches, actions and typing. For `manager`, it uses 5701 throughout.
+
+At each window count the runner clicks and focuses once, then sends ten
+distinct letters on one `text.attach` connection, aiming for 100 ms between
+sends. Compare `send_gap_ms`, `first_applied_ms` and `subsequent_applied_ms`
+by `listener` and `windows`. Replies can arrive during typing. Android can
+acknowledge dropped letters. `final_snapshot_ms` runs from the last send
+to the first complete accessibility snapshot with the exact text in the
+same focused field. None of these times measure screen rendering.
+
 ### Compare a flat tree with nested views
 
 The default fixture puts 2,400 text views under one parent. To measure

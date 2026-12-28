@@ -31,6 +31,7 @@ def input_type(dump):
 class Watch:
     def __init__(self, guest, args, emit):
         self.guest, self.args, self.emit = guest, args, emit
+        self.manager = guest  # The grant belongs to the manager even on a window watch.
         self.grant = str(uuid.uuid4())
         self.changed = threading.Condition()
         self.error = None
@@ -54,7 +55,7 @@ class Watch:
         # that interval sees an active grant, before cleanup has even started.
         deadline = time.monotonic() + self.args.timeout
         while True:
-            status = self.guest.call("a11y.status")
+            status = self.manager.call("a11y.status")
             require(not status["revoked"], "Accessibility sharing was revoked during cleanup")
             if not status.get("enabled"):
                 return

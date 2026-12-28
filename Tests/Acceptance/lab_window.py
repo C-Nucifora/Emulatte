@@ -135,13 +135,17 @@ def fixture(stack, lab, window, display):
     return wait_for
 
 
-def fixture_editor(stack, guest, port, display):
+def fixture_session(stack, guest, port, display):
     sock, stream, state = text_session(stack, guest, port)
     if state["event"] == "idle":
         state = event(stream, "editor")
     require(state["display"] == display and state["package"] == PACKAGE and state["password"] is False,
             "Expected the lab editor on this panel")
-    return sock, stream
+    return sock, stream, state
+
+
+def fixture_editor(stack, guest, port, display):
+    return fixture_session(stack, guest, port, display)[:2]
 
 
 def applied(sock, stream, seq, display, timeout, *, same_editor=False):

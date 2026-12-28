@@ -219,12 +219,20 @@ def preview(args):
                 shell("pidof", GUEST)
                 adb(*TRACE)
                 shell("log", "-p", "i", "-t", "EmulatteMeasure", "<start>")
-                print(f"# Click the button, focus the field again and type a letter {SAMPLES} times in the first window.")
-                if name == "mac-commit":
-                    print("# Check the lab editor via text.attach on the first panel's port.")
-                    print("# Time each commit until the same focused field changes. Check applied.")
+                if args.burst:
+                    from lab_burst import GAP_MS, LETTERS
+                    route = "5702 with each panel's port byte" if args.burst == "window" else "5701"
+                    print(f"# Grant accessibility on 5701. Watch and act through {route}.")
+                    print("# Click and focus once. Keep one text.attach connection to the first panel.")
+                    print(f"# Send {len(LETTERS)} distinct letters {GAP_MS} ms apart while timing applied replies.")
+                    print("# Check the final value independently in the same focused field.")
                 else:
-                    shell("input", "-d", DISPLAY, "text", "a")
+                    print(f"# Click the button, focus the field again and type a letter {SAMPLES} times in the first window.")
+                    if name == "mac-commit":
+                        print("# Check the lab editor via text.attach on the first panel's port.")
+                        print("# Time each commit until the same focused field changes. Check applied.")
+                    else:
+                        shell("input", "-d", DISPLAY, "text", "a")
                 shell("dumpsys", "meminfo", GUEST)
                 shell("log", "-p", "i", "-t", "EmulatteMeasure", "<end>")
                 shell("pidof", GUEST)
