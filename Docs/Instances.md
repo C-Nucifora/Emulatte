@@ -150,6 +150,8 @@ try features.save(selection.id)
 
 An engine with `instance-adopt` refuses an instance that was copied, moved to another disk or restored. When you start or choose one, the app asks whether it is a copy or the original and tells the engine with `adopt`. A copy also gets `--copy`, which gives it new device identifiers, if the engine lists `instance-identity`. Cancel changes nothing. The app never asks for a start that nobody asked for, such as the one that keeps Android ready.
 
+Before using your answer, Emulatte checks that the instance, its disk folders and its manifest still match the ones it asked about. If another engine is using the instance or a folder changed, try again. Either choice turns off accessibility sharing before the engine accepts the disks. A restored disk might still hold permission you withdrew. You can allow sharing again in **Emulatte > Settings… > Android accessibility**.
+
 If a start had to replace a damaged `identity` file, the record keeps a notice until somebody dismisses it in **Android Runtime**. Only an engine with `instance-identity` reports this. The notice holds none of the identifiers.
 
 `InstanceStore.setting(_:of:fallback:)` and `save(_:as:of:)` work by instance UUID. The `features` entry holds the image's feature words, **Return unused memory to this Mac** and the local network choice. The camera uses `camera`.
