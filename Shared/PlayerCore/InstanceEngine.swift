@@ -10,10 +10,29 @@ import Foundation
 public struct InstanceEngine: Sendable {
   /// The temporary directory can be redirected, including through a link.
   static func checkRuntime(_ runtime: URL, outside instance: URL) throws {
-    let folder = instance.resolvingSymlinksInPath().standardizedFileURL.pathComponents
-    guard !runtime.resolvingSymlinksInPath().standardizedFileURL.pathComponents.starts(with: folder) else {
+    func failure() -> PlayerError {
       SetupDiagnostics.record(.temporaryFolderInsideInstance)
-      throw PlayerError("Emulatte can’t use a temporary folder inside this Android instance. \(RuntimeLabels.restartMac)")
+      return PlayerError("Emulatte can’t verify that its temporary folder is outside this Android instance. \(RuntimeLabels.restartMac)")
+    }
+    // Keep physical paths. Foundation can shorten /private/var to the /var symlink.
+    func resolved(_ url: URL) throws -> String {
+      guard let path = realpath(url.path, nil) else { throw failure() }
+      defer { free(path) }
+      guard let name = String(validatingCString: path) else { throw failure() }
+      return name
+    }
+    func identity(_ path: String) throws -> (dev_t, ino_t) {
+      var info = stat()
+      guard lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else { throw failure() }
+      return (info.st_dev, info.st_ino)
+    }
+    // APFS can expose the same directory under different names.
+    let forbidden = try identity(resolved(instance))
+    var folder = try resolved(runtime)
+    while true {
+      guard try identity(folder) != forbidden else { throw failure() }
+      if folder == "/" { return }
+      folder = (folder as NSString).deletingLastPathComponent
     }
   }
 

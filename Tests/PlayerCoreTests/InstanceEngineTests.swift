@@ -1,3 +1,6 @@
+#if os(macOS)
+  import Darwin
+#endif
 import Foundation
 import ImageStore
 import Synchronization
@@ -47,7 +50,30 @@ struct InstanceEngineTests {
       }
       #expect(failure?.message.contains(RuntimeLabels.restartMac) == true)
     }
-    try InstanceEngine.checkRuntime(folder.appending(path: "instance-2"), outside: instance)
+    let sibling = folder.appending(path: "instance-2")
+    try FileManager.default.createDirectory(at: sibling, withIntermediateDirectories: false)
+    try InstanceEngine.checkRuntime(sibling, outside: instance)
+    let alias = folder.appending(path: "outside")
+    try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: sibling)
+    try InstanceEngine.checkRuntime(alias, outside: instance)
+    #expect(throws: PlayerError.self) {
+      try InstanceEngine.checkRuntime(folder.appending(path: "missing"), outside: instance)
+    }
+    #if os(macOS)
+      let alternate = folder.appending(path: "INSTANCE/runtime")
+      if FileManager.default.fileExists(atPath: alternate.path) {
+        #expect(throws: PlayerError.self) { try InstanceEngine.checkRuntime(alternate, outside: instance) }
+      }
+      for path in ["/var/tmp", "/private/var/tmp"] {
+        try InstanceEngine.checkRuntime(URL(filePath: path), outside: instance)
+      }
+      let path = try #require(realpath(runtime.path, nil))
+      defer { free(path) }
+      let data = URL(filePath: "/System/Volumes/Data" + String(cString: path))
+      if FileManager.default.fileExists(atPath: data.path) {
+        #expect(throws: PlayerError.self) { try InstanceEngine.checkRuntime(data, outside: instance) }
+      }
+    #endif
   }
 
   @Test func removalRequiresARecognisedEngineReply() throws {
