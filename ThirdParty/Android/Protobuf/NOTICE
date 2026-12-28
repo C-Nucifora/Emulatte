@@ -1,0 +1,19 @@
+Protocol Buffers Java Lite 4.33.5
+
+Copyright 2008 Google Inc.  All rights reserved.
+Copyright 2023 Google Inc.  All rights reserved.
+
+AndroidX DataStore Preferences 1.3.0-alpha11 moves the Java Lite classes
+from com.google.protobuf to androidx.datastore.preferences.protobuf.
+The accompanying LICENSE contains the Protobuf terms.
+
+Guava
+
+Utf8.java includes adapted code from com.google.common.base.Utf8.
+Copyright (C) 2013 The Guava Authors
+
+ByteString.java includes code from com.google.common.primitives.UnsignedBytes.
+Copyright (C) 2009 The Guava Authors
+
+The Guava excerpts are licensed under the Apache License, Version 2.0.
+See LICENSE-APACHE.
