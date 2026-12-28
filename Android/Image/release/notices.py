@@ -7,7 +7,6 @@ import hashlib
 import json
 import os
 import re
-import stat
 import subprocess
 import sys
 import tempfile
@@ -72,19 +71,6 @@ def apex_notice(path):
     return {"sha256": hashlib.sha256(data).hexdigest(), "lgplPhrase": bool(LGPL.search(body))}
 
 
-def entries(directory):
-    """Propagate scan and stat errors. A partial count can hide unlisted files."""
-    with os.scandir(directory) as scan:
-        children = sorted(scan, key=lambda item: item.name)
-    for item in children:
-        path = Path(item.path)
-        mode = item.stat(follow_symlinks=False).st_mode
-        if stat.S_ISDIR(mode):
-            yield from entries(path)
-        elif stat.S_ISREG(mode) or stat.S_ISLNK(mode):
-            yield path, stat.S_ISLNK(mode)
-
-
 def partition(root, name):
     """Use Android paths. Never count a symlink as another copy of its target."""
     if root.is_symlink() or root.parent.is_symlink() or not root.is_dir():
@@ -96,7 +82,7 @@ def partition(root, name):
     strict, paths, bodies = index(gzip.decompress(data))
     programs, links, files = set(), set(), set()
     apexes = {}
-    for path, link in entries(root):
+    for path, link in compare.entries(root):
         relative = path.relative_to(root)
         android = f"/{name}/{relative.as_posix()}"
         if link:

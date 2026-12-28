@@ -183,7 +183,7 @@ The version string identifies the source.
 - `ab16041044` is Android CI build [16041044](https://ci.android.com/builds/submitted/16041044/kernel_aarch64/latest). Its `manifest_16041044.xml` pins every project. The SHA-256 of that manifest is `0e91f61dac064656f940894b9b39c9f819ab3d35d12ad9612cceccc1de333661`.
 - `4k` is the page size.
 
-The `boot.img` kernel carries that string. So does each module's `vermagic`. The `vendor_boot` ramdisk holds 20 copies, `vendor_dlkm` holds 44 and `system_dlkm` holds 105. Eight modules appear in both the ramdisk and `system_dlkm`, leaving 161 distinct modules. All 169 copies matched the corresponding paths in the original target-files archive. Counting copies, their licence tags read `GPL` (109), `GPL v2` (37), `Dual BSD/GPL` (22) and `GPL and additional rights` (1). Each module's `scmversion` names its source commit.
+The `boot.img` kernel carries that string. So does each module's `vermagic`. The `vendor_boot` ramdisk holds 20 copies, `vendor_dlkm` holds 44 and `system_dlkm` holds 105. Eight modules appear in both the ramdisk and `system_dlkm`, leaving 161 distinct modules. The [offline comparison](../Android/Image/release/README.md#check-the-kernel-and-modules) matched all 169 paths and hashes to the original target files. Counting copies, their licence tags read `GPL` (109), `GPL v2` (37), `Dual BSD/GPL` (22) and `GPL and additional rights` (1). Each module's `scmversion` names its source commit.
 
 A distributor has to provide the complete source for this exact build.
 

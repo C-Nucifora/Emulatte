@@ -84,13 +84,13 @@ def sha256(path):
     return h.hexdigest()
 
 
-def fetch(path, expected, url):
+def fetch(path, expected, url, *, offline=False):
     if path.resolve() != path.absolute():
         raise ValueError(f"symlink in input cache: {path}")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists():
+    if offline or path.exists():
         actual = sha256(path)
     else:
+        path.parent.mkdir(parents=True, exist_ok=True)
         print(f"Downloading {url}", flush=True)
         with tempfile.NamedTemporaryFile(dir=path.parent) as f:
             command = ["curl", "-fLsS", "--proto", "=https", "--retry", "3", "-o", f.name, url]

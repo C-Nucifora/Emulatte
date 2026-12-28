@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -53,7 +54,7 @@ ENCRYPTION = re.compile(r"ro\.crypto\..*|ro\.product\.first_api_level|external_s
 
 # Reading a release ---------------------------------------------------------
 
-def tools(cache, pins=HERE.parent / "remix/inputs.ini"):
+def tools(cache, pins=HERE.parent / "remix/inputs.ini", *, offline=False):
     """Unpack the pinned signing tools and their JDK here."""
     config = configparser.ConfigParser(interpolation=None)
     config.optionxform = str
@@ -61,7 +62,7 @@ def tools(cache, pins=HERE.parent / "remix/inputs.ini"):
         config.read_file(file)
     build = config[f"{remix.DEFAULT_BUILD} {remix.DEFAULT_TARGET}"]
     for name, section in (("otatools.zip", build), ("jdk.tar.gz", config["tools"])):
-        remix.fetch(cache / name, *section[name].split())
+        remix.fetch(cache / name, *section[name].split(), offline=offline)
     Path("jdk").mkdir()
     subprocess.run(["tar", "-xf", cache / "jdk.tar.gz", "--strip-components=1", "-C", "jdk"], check=True)
     subprocess.run(["unzip", "-q", cache / "otatools.zip", "-d", "ota"], check=True)
@@ -72,6 +73,19 @@ def tools(cache, pins=HERE.parent / "remix/inputs.ini"):
 
 def out(*command):
     return subprocess.run(command, check=True, capture_output=True, text=True).stdout
+
+
+def entries(directory):
+    """Propagate scan and stat errors. A partial inventory can hide missing files."""
+    with os.scandir(directory) as scan:
+        children = sorted(scan, key=lambda item: item.name)
+    for item in children:
+        path = Path(item.path)
+        mode = item.stat(follow_symlinks=False).st_mode
+        if stat.S_ISDIR(mode):
+            yield from entries(path)
+        elif stat.S_ISREG(mode) or stat.S_ISLNK(mode):
+            yield path, stat.S_ISLNK(mode)
 
 
 def parse_props(text):
@@ -104,19 +118,48 @@ def parse_manifest(tree):
                 shared=attribute("sharedUserId", '"([^"]+)"'))
 
 
-def cpio(data):
+def cpio(data, *, strict=False):
     """Yield the regular files of a newc archive."""
     at = 0
     while at + 110 <= len(data):
-        if data[at:at + 6] not in (b"070701", b"070702"):
+        magic = data[at:at + 6]
+        if magic not in (b"070701", b"070702"):
+            if strict and any(data[at:at + 4]):
+                raise ValueError("unexpected data in vendor ramdisk")
             at += 4
             continue
+        if not re.fullmatch(rb"[0-9A-Fa-f]{104}", data[at + 6:at + 110]):
+            raise ValueError("invalid vendor ramdisk header")
         fields = [int(data[at + 6 + 8 * n:at + 14 + 8 * n], 16) for n in range(13)]
-        name = data[at + 110:at + 109 + fields[11]].decode()
-        start = at + 110 + fields[11] + 3 & ~3
+        end = at + 110 + fields[11]
+        if strict and (not fields[11] or end > len(data) or data[end - 1] != 0):
+            raise ValueError("invalid filename in vendor ramdisk")
+        name = data[at + 110:end - 1].decode()
+        start = end + 3 & ~3
         at = start + fields[6] + 3 & ~3
+        if strict and (at > len(data) or not name or "\0" in name):
+            raise ValueError(f"invalid vendor ramdisk entry {name!r}")
+        contents = data[start:start + fields[6]]
+        if strict and magic == b"070702" and sum(contents) & 0xffffffff != fields[12]:
+            raise ValueError(f"invalid vendor ramdisk checksum for {name}")
         if fields[1] & 0o170000 == 0o100000:
-            yield name, data[start:start + fields[6]]
+            yield name, contents
+        elif strict and name.endswith(".ko"):
+            raise ValueError(f"expected a regular module in vendor ramdisk: {name}")
+    if strict and any(data[at:]):
+        raise ValueError("truncated vendor ramdisk")
+
+
+def unpack_boot(folder, work):
+    for name in ("boot", "vendor_boot"):
+        out("unpack_bootimg", "--boot_img", folder / f"{name}.img", "--out", work / name)
+
+
+def ramdisk_files(work, *, strict=False):
+    for path in sorted((work / "vendor_boot").glob("vendor_ramdisk*")):
+        if path.is_file():
+            raw = subprocess.run(["lz4", "-dc", path], check=True, capture_output=True).stdout
+            yield from cpio(raw, strict=strict)
 
 
 def page_size(kernel):
@@ -166,16 +209,12 @@ class Reader:
         return release
 
     def boot(self, folder, work, release):
-        for name in ("boot", "vendor_boot"):
-            out("unpack_bootimg", "--boot_img", folder / f"{name}.img", "--out", work / name)
+        unpack_boot(folder, work)
         with (work / "boot/kernel").open("rb") as file:
             release["page"] = page_size(file.read(64))
-        for path in sorted((work / "vendor_boot").glob("vendor_ramdisk*")):
-            if path.is_file():
-                raw = subprocess.run(["lz4", "-dc", path], check=True, capture_output=True).stdout
-                for name, data in cpio(raw):
-                    if name == f"first_stage_ramdisk/system/etc/{FSTAB}":
-                        release["fstab"][f"ramdisk/{name}"] = parse_fstab(data.decode())
+        for name, data in ramdisk_files(work):
+            if name == f"first_stage_ramdisk/system/etc/{FSTAB}":
+                release["fstab"][f"ramdisk/{name}"] = parse_fstab(data.decode())
 
     def packages(self, fs, work, release):
         apks, release["apexes"], release["composer"] = [], {}, None

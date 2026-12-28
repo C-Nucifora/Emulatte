@@ -292,6 +292,29 @@ The tool compares two releases. It cannot see what an app does to its own data, 
 
 Equal signer digests mean the same packages and APEXes with the same signers. Different ones can also mean that a package came or went, so run the comparison then.
 
+### Check the kernel and modules
+
+On the Linux builder, use the finished release folder and the work directory
+from `release.py`. Keep the target files, OTA tools and JDK in its cache.
+The command checks their pinned hashes and stops if any input is missing.
+It runs offline.
+
+```sh
+Android/Image/release/kernel.py "$RELEASE" --work "$HOME/emulatte-release" > "$RELEASE.kernel.json"
+```
+
+Match `identity` to the [facts file](#facts-for-the-packaging-step). The
+command checks verified boot, compares the kernel in `boot.img` and its
+embedded configuration with `BOOT/kernel` and `META/kernel_configs.txt`,
+then compares every `.ko` path and hash in the vendor ramdisk,
+`system_dlkm` and `vendor_dlkm` with the original target files. A module
+in two places counts twice in `copiesByPartition` and once in
+`distinctModuleHashes`.
+
+This checks the binaries we kept from Android. We still need to rebuild
+them from [source](../../../Docs/Licences.md#kernel-and-modules) and check
+the [two kernels and U-Boot in the virtualisation module](#licences) separately.
+
 ### Check notice coverage
 
 Run this on the Linux builder with the finished release folder. Use the
