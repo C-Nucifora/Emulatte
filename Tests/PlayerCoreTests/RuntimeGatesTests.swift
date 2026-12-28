@@ -293,8 +293,8 @@ struct RuntimeGatesTests {
   }
   #endif
 
-  /// The kill is due while every Swift thread is held, and it is the only thing that can end this
-  /// engine before its ten minutes. No time is measured against the load.
+  /// The helper ignores SIGTERM and waits for a line we never send. Only the kill can end it
+  /// while Swift's workers are held.
   @Test func forceStopKillsWhileEverySwiftThreadIsHeld() async {
     await #expect(processExitsWith: .success) {
       try await RuntimeGatesTests().forceStopUnderLoad()
@@ -305,13 +305,17 @@ struct RuntimeGatesTests {
     try await withTemporaryFolder { folder in
       let marker = folder.appending(path: "ready")
       let engine = Process()
+      let input = Pipe()
+      engine.standardInput = input
       engine.executableURL = URL(filePath: "/bin/sh")
+      // Keep the shell's identity after it signals readiness. An exec here can race
+      // the initial audit token lookup on macOS. The shell's read is a builtin.
       engine.arguments = [
-        "-c", "trap '' TERM; printf '%s' \"$$\" > \"$0.new\" && mv \"$0.new\" \"$0\"; exec sleep 600",
+        "-c", "trap '' TERM; printf '%s' \"$$\" > \"$0.new\" && mv \"$0.new\" \"$0\" && read line",
         marker.path,
       ]
       try launchProcess(engine)
-      defer { if engine.isRunning { kill(engine.processIdentifier, SIGKILL) } }
+      defer { try? input.fileHandleForWriting.close() }
       let held = try await bounded(.seconds(150)) {
         try await onOwnThread {
           _ = try waitForProcessID(in: marker)
