@@ -23,6 +23,7 @@ import keys
 import remix
 import sdk_payload
 import services
+import source_policy
 import system_other
 import target
 
@@ -305,6 +306,7 @@ def inspect(path, build_number=None):
                 report.update(metadata(dict(assignments(archive, MISC)), blockers))
             if {APK, APEX} <= files:
                 report["signing"] = signing(archive, files, manifest, blockers)
+            report["policy"] = source_policy.inspect(archive, files, blockers)
             if USERDATA in files:
                 # release.assemble copies this exact template. The signer skips userdata.
                 report["userdataSha256"] = remix.sha256(ZipPath(archive, USERDATA))

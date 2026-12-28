@@ -57,6 +57,14 @@ debug settings, partitions and rollback indexes, and looks up the installed
 APK and APEX signing entries in [the replacement key list](keys.txt).
 It reads key names from build metadata and needs no private keys.
 
+The `policy` section covers the split SELinux policy. For system,
+system_ext and product, the inspector hashes each CIL file followed by
+its mapping and checks the result against both the partition and ODM
+copies. It checks the [guest rules](../../GuestService/sepolicy/private/)
+and looks for the guest type and an empty permissive domain bitmap in
+the precompiled policy. Those checks cannot prove that the binary came
+from the supplied CIL. Record its SHA-256 and compare it after signing.
+
 Exit 1 means `blockers` lists problems to resolve. Exit 0 covers these
 metadata checks only. Review `signing.overlays`, `absentRepackOverlays`
 and `nonPlatformRepackOverlays` separately. A source build can put a

@@ -10,8 +10,9 @@ import unittest
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 TOOL = Path(__file__).resolve().parents[2] / "Android/Image/release"
-sys.path.insert(0, str(TOOL))
+sys.path[:0] = [str(TOOL), str(Path(__file__).resolve().parent)]
 import source_target
+import source_policy_fixture
 import system_other
 import target
 
@@ -68,6 +69,7 @@ def player():
         "SYSTEM/etc/fstab.postinstall": system_other.STOCK,
         "PRODUCT/etc/security/avb/system_other.avbpubkey": "public",
     }
+    entries.update(source_policy_fixture.player())
     entries.update(dict.fromkeys(apks, "apk"))
     for part in [*PARTITIONS.split(), "system_other"]:
         entries[f"{part.upper()}/file"] = part
@@ -113,6 +115,8 @@ class SourceTarget(unittest.TestCase):
         self.assertEqual(report["targetFilesSha256"], hashlib.sha256(before).hexdigest())
         self.assertEqual(report["userdataSha256"], hashlib.sha256(b"userdata").hexdigest())
         self.assertEqual(report["rollbackIndexes"], dict.fromkeys(target.ROLLBACK, 1796428800))
+        self.assertEqual(report["policy"]["mappingVersion"], "202604")
+        self.assertEqual(report["policy"]["cilAndMappingSha256"], source_policy_fixture.stamp(self.files))
         signing = report["signing"]
         self.assertEqual(signing["overlays"], {"PRODUCT/overlay/" + RRO: DEFAULT,
                                                "SYSTEM_EXT/overlay/" + OVERLAY: DEFAULT})
@@ -126,6 +130,18 @@ class SourceTarget(unittest.TestCase):
         self.assertEqual(self.cli(0, "--build-number", "12345")["blockers"], [])
         report = self.cli(1, "--build-number", "12346")
         self.assertIn("expected BUILD_NUMBER '12346', found '12345'", report["blockers"])
+
+    def test_policy_must_match_even_when_the_product_name_and_properties_are_correct(self):
+        self.files[source_policy_fixture.BINARY] = source_policy_fixture.compiled(permissive=True)
+        self.files[source_policy_fixture.EXT] += b"(typepermissive su)\n"
+        self.write()
+        report = self.cli(1)
+        errors = "\n".join(report["blockers"])
+        self.assertIn("permissive domain bitmap", errors)
+        self.assertIn("makes su permissive", errors)
+        self.assertIn("system_ext_sepolicy_and_mapping.sha256", errors)
+        self.assertIn("signing", report)
+        self.assertIn("userdataSha256", report)
 
     def test_ci_phone_renamed_as_player_and_made_non_debuggable(self):
         for name, data in self.files.items():
@@ -220,11 +236,15 @@ class SourceTarget(unittest.TestCase):
         self.assertIn("Other.apex", self.blockers())
 
     def test_build_number_must_survive_the_release_version_rewrite(self):
-        self.files = {path: data.replace("12345", "17") for path, data in player().items()}
+        def numbered(number):
+            return {path: data.replace("12345", number) if isinstance(data, str) else data
+                    for path, data in player().items()}
+
+        self.files = numbered("17")
         self.assertEqual(self.blockers(), "")
         for number in ("eng", "12345.1", "", "１２３"):
             with self.subTest(number):
-                self.files = {path: data.replace("12345", number) for path, data in player().items()}
+                self.files = numbered(number)
                 self.assertIn("BUILD_NUMBER", self.blockers())
 
     def test_source_build_and_userdata_blockers(self):
