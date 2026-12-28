@@ -138,9 +138,9 @@ for a full build, which also checks the files inside Microdroid.
   [AOSP test for a device without AVF](https://android.googlesource.com/platform/packages/modules/Virtualization/+/52a278e3355aeffb1bd87e355a17a76a75d228a6/tests/no_avf/src/com/android/nomicrodroid/test/NoMicrodroidTest.java#42)
   on the reduced guest. Confirm it ran and passed.
 - Confirm the table above. Verify that both builds retain the AppSearch
-  module and `com.android.appsearch.apk`. Store a unique document through
-  the platform AppSearch API, query it, restart Android, query it again
-  and delete it. Exercise app installation, launch, WebView, Settings,
+  module and `com.android.appsearch.apk`. Run the standalone
+  [AppSearch check](../../Tests/Lab/README.md#check-appsearch) through
+  Emulatte's installer. Exercise app installation, launch, WebView, Settings,
   the file picker and a saved personal dictionary entry.
 - Keep existing instances on their current image. The [update comparison](release/README.md)
   rejects a missing APEX or package. Test an upgrade separately with

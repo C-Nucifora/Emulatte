@@ -19,6 +19,19 @@ class LabFixture(unittest.TestCase):
         self.assertEqual(manifest.find("application").get(ANDROID + "testOnly"), "true")
         self.assertNotIn("Tests/Lab", (ROOT / "Android/Image/remix/payload.json").read_text())
 
+    def test_search_check_installs_as_an_ordinary_app_without_permissions(self):
+        manifest = ElementTree.parse(LAB / "search/src/main/AndroidManifest.xml")
+        self.assertFalse([p.tag for p in manifest.getroot() if p.tag.startswith("uses-permission")])
+        app = manifest.find("application")
+        self.assertEqual(app.get(ANDROID + "allowBackup"), "false")
+        self.assertIsNone(app.get(ANDROID + "testOnly"))
+        activity, = app.findall("activity")
+        self.assertEqual(activity.get(ANDROID + "exported"), "true")
+        self.assertEqual(activity.get(ANDROID + "name"), ".AppSearchActivity")
+        launcher, = activity.findall("intent-filter")
+        self.assertEqual(launcher.find("action").get(ANDROID + "name"), "android.intent.action.MAIN")
+        self.assertEqual(launcher.find("category").get(ANDROID + "name"), "android.intent.category.LAUNCHER")
+
     def test_web_fixture_is_self_contained(self):
         page = (LAB / "src/main/assets/lab.html").read_text()
         self.assertIn("LabOnly729", page)
@@ -77,6 +90,8 @@ class LabBundle(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "another revision"):
                 collect.collect(folder, "def")
             bundle = collect.collect(folder, "abc")
+            self.assertTrue((bundle / "EmulatteSearch.apk").is_file())
+            self.assertIn("blob/abc/Tests/Lab/README.md#check-appsearch", (bundle / "README.md").read_text())
             self.assertEqual({p.name for p in bundle.glob("*.apk")},
                              {Path(p).name for p in collect.APKS})
             self.assertIn("abc", (bundle / "README.md").read_text())

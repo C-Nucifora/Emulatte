@@ -488,7 +488,7 @@ class LabPackages(Scratch):
         with patch.object(audit, "der", return_value=b"cert"), \
                 patch.object(audit.packages, "certificate", return_value=hashlib.sha256(b"cert").hexdigest()), \
                 patch.object(audit, "check_output") as package:
-            for name in ("org.local.emulatte.lab", "org.local.emulatte.lab.game",
+            for name in ("org.local.emulatte.lab", "org.local.emulatte.lab.game", "org.local.emulatte.lab.search",
                          "org.local.emulatte.lab.other.fixture"):
                 with self.subTest(name=name), self.assertRaisesRegex(ValueError, "lab fixture"):
                     package.return_value = name + "\n"

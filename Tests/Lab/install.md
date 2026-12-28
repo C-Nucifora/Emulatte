@@ -1,5 +1,9 @@
 # Emulatte development APKs
 
+For the standalone [AppSearch check](https://github.com/C-Nucifora/Emulatte/blob/@SHA@/Tests/Lab/README.md#check-appsearch),
+install only `EmulatteSearch.apk` through Emulatte's Installer on a fresh
+test instance. It needs no permissions. Skip the adb setup below.
+
 Built from `@SHA@`. On the Mac, use adb and a disposable userdebug guest with
 the matching development platform certificate. Start with the normal image
 and no lock credential for user 0. Leave the Mac app and assistive features off.

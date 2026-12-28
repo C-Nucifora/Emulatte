@@ -1,7 +1,7 @@
 # Emulatte lab tests
 
-The lab app and pacing game are standalone debug APKs for development
-guests. Neither is an image input. The release audit rejects
+The lab app, pacing game and AppSearch check are standalone APKs for
+testing. None is an image input. The release audit rejects
 `org.local.emulatte.lab` and all packages under `org.local.emulatte.lab.`
 even if someone renames or signs the APKs again.
 
@@ -12,6 +12,7 @@ even if someone renames or signs the APKs again.
 | LazyColumn and web list | Scroll through 1,000 password inputs in five-row steps |
 | Nested SurfaceControlViewHosts | Reach a native form two embedding levels below the app window |
 | AudioActivity | Play a marked tone, silence, a sweep and sustained audio through the developer engine |
+| [AppSearch](#check-appsearch) | Search for the same document across a reboot, then delete it |
 | Large tree and file worker | Pause a large snapshot and a write to the lab's zero-filled file during a PIN lock |
 | Save checks | Save, cancel, lock, reopen and pass on files in a [shared Mac folder](folder-saves.md). [Check loop recovery and file limits](guest-limits.md) |
 | Frame pacing | Compare the same drawing loop in the lab app and a permission-free test game |
@@ -64,6 +65,25 @@ The [sizing rule](../../Docs/Instances.md#android-storage) leaves at least
 1,000,000,000 bytes for system updates before rounding down to whole GiB.
 The two ceilings for Android's rounding are 64,000,000,000 and
 128,000,000,000 bytes.
+
+## Check AppSearch
+
+Use the same `EmulatteSearch.apk` from the [lab bundle](#collect-binaries-on-a-builder)
+on two fresh instances, one for each [AVF build](../../Android/Image/reduced-virt.md).
+This standalone app uses the ordinary Android installer and requests no
+permissions. It needs neither adb nor a modified guest service. Leave the
+other lab APKs out of these instances.
+
+1. In [Installer](../../Docs/Guide/Install.md), choose `EmulatteSearch.apk`.
+   Check for `org.local.emulatte.lab.search` and no requested permissions.
+   Install it and open **Emulatte Search Check**.
+2. Click **Store and search**. Expect `PASS found` and note the random token.
+3. Close the app. Choose **Android > Stop Android**, start the same instance
+   and reopen the app. Click **Search saved token** without storing again.
+   Expect `PASS found` with the same token. The app saves the query in its
+   private preferences and gets the matching document from Android's index.
+4. Click **Delete and verify absence**. Expect `PASS deleted and no matches`.
+   Remove the app when done.
 
 ## Measure a headless Android guest
 
@@ -1027,7 +1047,7 @@ python3 -B Tests/Lab/collect.py "$revision" "$work"
 ```
 
 Transfer only the contents of `$work/lab-$revision` to the Mac or an orphan
-`lab/` branch. The collector never pushes. Each bundle has six APKs, the
+`lab/` branch. The collector never pushes. Each bundle has seven APKs, the
 source commit, install instructions and checksums. Never publish the build
 directory or its caches. The APK signing keys for standalone apps are local
 to the build. The instrumented guest has the development platform signature.
