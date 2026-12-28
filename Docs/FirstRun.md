@@ -422,11 +422,12 @@ display. Both shutdowns removed all eight temporary sockets.
 
 ### First setup from the disk image
 
-On 28 December a clean GitHub-hosted Mac ran the packaged app twice
-in [Package](../.github/workflows/package.yml) run `52166600350`.
-The [setup test](../Tests/UISmoke/packaged_setup.py) started the unmodified
-executable directly from the read-only disk image, without launch overrides.
-The disk image was unsigned and the app had an ad hoc signature.
+On 28 December a clean GitHub-hosted Mac ran the packaged app four times
+in [Package](../.github/workflows/package.yml) run `52224251658`.
+The [setup test](../Tests/UISmoke/packaged_setup.py) started the executable
+directly from the read-only disk image. The disk image was unsigned and
+the app had an ad hoc signature. The first two launches used the packaged
+settings.
 
 One **Applications** window opened. **Set Up Android…** opened **Android Runtime**.
 With the test download address ending in `.invalid`, the app
@@ -435,6 +436,15 @@ was disabled and **Start Android** was absent. The suggested 64 GB, storage
 advice and available space were visible together. We chose 128 GB, quit
 and opened the app again. It kept 128 GB without creating an instance
 record, disks or a session.
+
+The last two launches used a local download signed with a test key.
+The nine files contained test data. We added one space to the manifest.
+The app reported a signature error, disabled **Download Android** and
+left both image stores empty. We restored the signed bytes, clicked
+**Check Again**, then **Download Android**. All nine unpacked files matched
+their signed sizes and hashes. The app saved the release and selected
+the same instance after relaunch. The ordinary settings still had 128 GB
+and no instance selected. We stopped before booting Android.
 
 We still need to open a notarised app from the Finder on a clean Mac,
 download Android over HTTPS, complete setup and open an app from a
