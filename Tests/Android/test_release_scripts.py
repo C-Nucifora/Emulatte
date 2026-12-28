@@ -165,6 +165,25 @@ def write_manifest(path, signing_key, sequence=SEQUENCE, index=INDEX, key=DIGEST
     image_package.sign(path, path.with_suffix(".json.sig"), signing_key)
 
 
+def write_download(folder, signing_key, key):
+    """A small, non-bootable package for the mounted app to unpack on the CI Mac."""
+    images = folder / "test-images"
+    images.mkdir()
+    public_key = key.read_bytes()
+    for name in image_package.IMAGE_NAMES:
+        if name in image_fixture.VBMETA:
+            data = image_fixture.vbmeta(public_key, INDEX)
+        elif name == "userdata.img":
+            data = bytes(1024)
+        else:
+            data = name.encode()
+        (images / name).write_bytes(data)
+    facts = folder / "test.facts.json"
+    image_fixture.write_facts(images, facts, public_key, INDEX)
+    image_package.build(images, folder / "download", signing_key, "test", SEQUENCE, "0.1.0",
+                        facts, replaces_from=1, avb_key=key)
+
+
 def renderer_text(name):
     # Use the real texts we keep locally. Stand in for the other archives.
     if name.startswith("avo/"):
@@ -730,6 +749,23 @@ class PackageTests(ScriptCase):
         return self.run_script(
             "package.sh", "--app", self.app, "--engine", self.engine, "--renderer", self.renderer,
             "--output", self.output, *arguments)
+
+    def test_mounted_app_fixture_has_compressed_and_zero_chunks(self):
+        private, public = self.folder / "download.pem", self.folder / "download.pub"
+        image_package.keygen(private, public)
+        write_download(self.folder, private, self.key)
+        package, unpacked = self.folder / "download", self.folder / "unpacked"
+        release = image_package.verify(package, public, extract=unpacked, avb_key=self.key,
+                                       minimum_sequence=SEQUENCE, minimum_rollback_index=INDEX)
+        chunks = [chunk for entry in release["files"] for chunk in entry["chunks"]]
+        self.assertTrue(any("compressedSha256" in chunk for chunk in chunks))
+        self.assertTrue(any(chunk.get("zero") for chunk in chunks))
+        for name in image_package.IMAGE_NAMES:
+            self.assertEqual((unpacked / name).read_bytes(), (self.folder / "test-images" / name).read_bytes())
+        manifest = package / "manifest.json"
+        manifest.write_bytes(manifest.read_bytes() + b" ")
+        with self.assertRaisesRegex(image_package.PackageError, "signature"):
+            image_package.verify(package, public)
 
     def test_package_refuses_a_renderer_without_patch_metadata(self):
         write(self.renderer / "source.properties", "Pkg.Desc=Emulatte local Metal renderer\n")

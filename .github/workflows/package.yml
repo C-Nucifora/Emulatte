@@ -7,6 +7,8 @@ on:
   push:
     paths:
       - 'Tools/Release/**'
+      - 'Tests/Android/test_release_scripts.py'
+      - 'Tests/Fixtures/image_fixture.py'
       - 'Tests/UISmoke/packaged_setup.py'
       - '.github/workflows/package.yml'
 
@@ -91,7 +93,7 @@ jobs:
           from pathlib import Path
 
           sys.path.insert(0, "Tests/Android")
-          from test_release_scripts import avb_key, image_fixture, image_package, pin_digest, write_manifest
+          from test_release_scripts import image_fixture, image_package, pin_digest, write_download
 
           folder = Path(os.environ["RUNNER_TEMP"])
           key = folder / "test.avbpubkey"
@@ -99,7 +101,7 @@ jobs:
           private = folder / "download.pem"
           image_package.keygen(private, folder / "download.pub")
           try:
-              write_manifest(folder / "manifest.json", private, key=avb_key.file_digest(key))
+              write_download(folder, private, key)
           finally:
               private.unlink()
           with open(os.environ["GITHUB_ENV"], "a") as env:
@@ -111,7 +113,7 @@ jobs:
           exec </dev/null
           key="$RUNNER_TEMP/test.avbpubkey"
           digest=$(python3 Tools/Release/avb-key.py "$key")
-          checks=(--min-image-sequence 12 --min-rollback-index 1796428801 --newest-release "$RUNNER_TEMP/manifest.json")
+          checks=(--min-image-sequence 12 --min-rollback-index 1796428801 --newest-release "$RUNNER_TEMP/download/manifest.json")
           checks+=(--expected-manifest-url https://images.example.invalid/manifest.json --public-key-digest "$PIN_DIGEST")
           Tools/Release/package.sh --identity - --avb-key "$key" "${checks[@]}" \
             --manifest-url https://images.example.invalid/manifest.json --public-key "$RUNNER_TEMP/download.pub"
@@ -130,7 +132,7 @@ jobs:
           trap 'hdiutil detach "$mount"' EXIT
           digest=$(python3 Tools/Release/avb-key.py "$RUNNER_TEMP/test.avbpubkey")
           Tools/Release/verify.sh --avb-digest "$digest" --min-image-sequence 12 --min-rollback-index 1796428801 \
-            --newest-release "$RUNNER_TEMP/manifest.json" --expected-manifest-url https://images.example.invalid/manifest.json \
+            --newest-release "$RUNNER_TEMP/download/manifest.json" --expected-manifest-url https://images.example.invalid/manifest.json \
             --public-key-digest "$PIN_DIGEST" "$mount/Emulatte.app"
           swift - "$mount/Emulatte.app/Contents/Info.plist" <<'SWIFT'
           import CryptoKit
@@ -151,7 +153,7 @@ jobs:
             Tests/UISmoke/AndroidWindow.swift Tests/UISmoke/main.swift -o "$RUNNER_TEMP/windows"
           swiftc Tests/UISmoke/runtime_footer.swift -o "$RUNNER_TEMP/runtime-footer"
           python3 -Bu Tests/UISmoke/packaged_setup.py "$mount/Emulatte.app" \
-            "$RUNNER_TEMP/windows" "$RUNNER_TEMP/runtime-footer" "$RUNNER_TEMP/packaged-setup"
+            "$RUNNER_TEMP/windows" "$RUNNER_TEMP/runtime-footer" "$RUNNER_TEMP/packaged-setup" "$RUNNER_TEMP/download"
 
       - name: Save unsigned packaging check
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

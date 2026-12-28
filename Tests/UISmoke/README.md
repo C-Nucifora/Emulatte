@@ -26,8 +26,21 @@ address. The test opens Android Runtime from Applications, checks the folder
 choice after the download check fails, brings the library forward and
 changes the suggested 64 GB to 128 GB. After quitting and reopening the
 app, it checks the saved choice. Neither launch should create an Android
-instance, disk or session. The test doesn't cover activation from Finder,
-Gatekeeper, a live download or booting Android.
+instance, disk or session.
+
+The next two launches use the ad hoc app's local test source and a copy
+of the public key from its bundle. The release packager makes nine small
+test images with both compressed data and zero-filled regions. The test
+adds a space to a copy of the signed manifest and expects a signature
+error with **Download Android** disabled. It restores the signed bytes,
+clicks **Check Again** and installs the offered release. It checks the
+saved manifest and signature, all nine file hashes and the selected
+instance before and after relaunch. **Start Android** must be available
+without creating disks or a session. Ordinary launches must keep the
+128 GB choice with no test images or instance selected.
+
+These images cannot boot. The test leaves Finder activation, Gatekeeper,
+HTTPS delivery and a real Android start to the [first-run checks](../../Docs/FirstRun.md).
 
 ## What runs
 

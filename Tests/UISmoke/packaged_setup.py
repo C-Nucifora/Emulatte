@@ -1,20 +1,25 @@
 """Walk first setup in the mounted package using the disposable runner's real preferences."""
 
+import base64
+import hashlib
 import json
 import os
 from pathlib import Path
 import plistlib
 import pwd
+import shutil
 import subprocess
 import sys
 import time
+from uuid import UUID
 
 import observations as obs
-from run import check, hosted_runner
+from run import IMAGES, check, hosted_runner
 
 DOMAIN = "org.local.emulatte"
 SETUP = "Set Up Android…"
 RUNTIME = "Android Runtime"
+BAD_SIGNATURE = "Emulatte could not verify the signature. Update Emulatte and try again."
 
 
 def require_clean_runner():
@@ -49,7 +54,46 @@ def storage_visible(layout):
     return True
 
 
-def walk(child, driver, probe, first):
+def check_stopped(support):
+    check(not os.path.lexists(support / "Session.json"), "Unexpected Android session")
+    for name in ("engine.log", "disks-*", ".disks-*.new"):
+        check(not any(support.glob(f"Instances/*/{name}")), f"Unexpected guest start left {name}")
+
+
+def check_empty(support):
+    check_stopped(support)
+    check(not any(support.glob("Instances/*/Instance.json")), "Unexpected Android instance")
+    for store in ("ImageStore", "TestImageStore"):
+        check(not os.path.lexists(support / store / "Images"), f"Unexpected install in {store}")
+
+
+def check_install(support, package):
+    """Compare both saved records and all nine unpacked files with the original signed package."""
+    check_stopped(support)
+    images = support / "TestImageStore/Images"
+    check(not os.path.lexists(support / "ImageStore/Images"), "Test images in the regular store")
+    saved = json.loads((images / "installed.json").read_bytes())
+    manifest = (package / "manifest.json").read_bytes()
+    check(base64.b64decode(saved["manifest"], validate=True) == manifest, "Wrong installed manifest")
+    check(base64.b64decode(saved["signature"], validate=True) == (package / "manifest.json.sig").read_bytes(),
+          "Wrong installed signature")
+    release = json.loads(manifest)
+    names = {name + ".img" for name in IMAGES}
+    check({entry["name"] for entry in release["files"]} == names, "Unexpected test package")
+    check({entry.name for entry in images.iterdir()} == names | {"installed.json"}, "Unexpected image files")
+    for entry in release["files"]:
+        data = (images / entry["name"]).read_bytes()
+        check(len(data) == entry["size"] and hashlib.sha256(data).hexdigest() == entry["sha256"],
+              f"Wrong contents of {entry['name']}")
+    record, = support.glob("Instances/*/Instance.json")
+    instance = json.loads(record.read_bytes())
+    check(UUID(record.parent.name) == UUID(instance["id"]), "Wrong instance folder")
+    check(instance["release"] == {key: release[key] for key in ("version", "sequence", "identity", "android")}
+          and "waiting" not in instance, "Wrong release in the instance record")
+    return record.parent.name
+
+
+def walk(child, driver, probe, launch, support, package, source, installed):
     pid = child.pid
     reads = obs.ReadLog()
 
@@ -80,7 +124,7 @@ def walk(child, driver, probe, first):
                 and not window["floating"] and state["regular"] and len(state["titles"]) == 1
                 and tool("row-state", pid, "Applications") == "selected"
                 and "Android apps on your Mac" in json.loads(tool("texts", pid, presence=True))
-                and tool("button-state", pid, SETUP) == "enabled")
+                and tool("button-state", pid, "Start Android" if installed else SETUP) == "enabled")
 
     def setup():
         # Download can be disabled before the first check even begins.
@@ -90,6 +134,17 @@ def walk(child, driver, probe, first):
                 and "Set up Android" in json.loads(tool("texts", pid, presence=True))
                 and tool("button-state", pid, "Choose Android Folder…") == "enabled"
                 and tool("button-state", pid, "Download Android") == "disabled")
+
+    def ready():
+        picker = obs.instance(tool, pid)
+        return (picker["enabled"] and picker["value"].endswith(installed[:8])
+                and not picker["value"].startswith("Unavailable")
+                and tool("button-state", pid, "Start Android") == "enabled"
+                and obs.status(tool, pid).get("Start Android"))
+
+    def offered():
+        return ("Android test" in json.loads(tool("texts", pid, presence=True))
+                and tool("button-state", pid, "Download Android") == "enabled")
 
     def storage(gb):
         def read():
@@ -109,14 +164,15 @@ def walk(child, driver, probe, first):
 
     wait("Accessibility can read the status item", lambda: tool("status", pid))
     wait("One Applications window with the Android welcome screen", library)
-    if first:
+    if launch == "first":
         with obs.pressed(tool, "click", pid, SETUP):
             wait("Set Up Android opened Android Runtime",
                  lambda: tool("row-state", pid, RUNTIME) == "selected")
     else:
         obs.select_page(wait, tool, pid, RUNTIME)
-    wait("Setup offers a folder, disables download and has no Start Android button", setup)
-    if first:
+    if not installed:
+        wait("Setup offers a folder, disables download and has no Start Android button", setup)
+    if launch == "first":
         storage(64)
         # A launch from the runner's shell can leave the window in the
         # background. Bring only the verified library forward before opening
@@ -125,18 +181,34 @@ def walk(child, driver, probe, first):
         wait("The library is the active window", lambda: tool("hid", "focused", pid) == "yes")
         with obs.pressed(tool, "storage128", pid):
             storage(128)
-    else:
+    elif launch == "relaunch":
         storage(128)
+    elif launch == "install":
+        wait("The app rejected the changed manifest",
+             lambda: BAD_SIGNATURE in json.loads(tool("texts", pid, presence=True)) and setup())
+        check_empty(support)
+        source.write_bytes((package / "manifest.json").read_bytes())
+        with obs.pressed(tool, "click", pid, "Check Again"):
+            wait("Check Again offered the signed test release", offered)
+        with obs.pressed(tool, "click", pid, "Download Android"):
+            wait("First install created the instance", lambda: any(support.glob("Instances/*/Instance.json")))
+            installed = check_install(support, package)
+            wait("The new instance is selected and ready to start", ready)
+    else:
+        wait("The same instance is selected after relaunch", ready)
+    # A quit can withdraw the session, so also look while the app is running.
+    check_stopped(support)
     tool("quit", pid)
     check(child.wait(timeout=20) == 0, f"Emulatte exited with {child.returncode}")
+    return installed
 
 
 def main():
-    if len(sys.argv) != 5:
-        raise SystemExit("Usage: packaged_setup.py /path/to/Emulatte.app DRIVER FOOTER OUTPUT")
-    app, driver, probe, output = map(Path, sys.argv[1:])
+    if len(sys.argv) != 6:
+        raise SystemExit("Usage: packaged_setup.py /path/to/Emulatte.app DRIVER FOOTER OUTPUT PACKAGE")
+    app, driver, probe, output, package = map(Path, sys.argv[1:])
     require_clean_runner()
-    check(all(path.is_absolute() for path in (app, driver, probe, output)), "Use absolute paths")
+    check(all(path.is_absolute() for path in (app, driver, probe, output, package)), "Use absolute paths")
     app = app.resolve(strict=True)
     check(app.name == "Emulatte.app" and app.parent.is_mount() and os.statvfs(app).f_flag & os.ST_RDONLY,
           "Expected Emulatte.app on a read-only mounted image")
@@ -150,22 +222,40 @@ def main():
         check(path.is_file() and os.access(path, os.X_OK), f"Expected an executable at {path}")
 
     output.mkdir(mode=0o700)
-    for launch in ("first", "relaunch"):
+    support = Path.home() / "Library/Application Support/Emulatte"
+    source = output / "download/manifest.json"
+    installed = None
+    for launch in ("first", "relaunch", "install", "installed"):
+        env = os.environ.copy()
+        if launch == "install":
+            # Leave the original package alone. One space keeps the JSON valid
+            # while changing the exact bytes covered by the signature.
+            shutil.copytree(package, source.parent)
+            source.write_bytes(source.read_bytes() + b" ")
+        if launch in ("install", "installed"):
+            env.update(EMULATTE_IMAGE_MANIFEST_URL=source.as_uri(),
+                       EMULATTE_IMAGE_PUBLIC_KEY=info["EmulatteImagePublicKeys"][0])
         check(subprocess.run(["/usr/bin/pgrep", "-x", "Emulatte"]).returncode == 1,
               "Could not confirm that no other Emulatte is running")
         with (output / f"{launch}.log").open("x") as log:
-            with subprocess.Popen([program], stdout=log, stderr=log) as child:
+            with subprocess.Popen([program], env=env, stdout=log, stderr=log) as child:
                 try:
                     print(f"Emulatte {launch} pid {child.pid}")
-                    walk(child, driver, probe, launch == "first")
+                    installed = walk(child, driver, probe, launch, support, package, source, installed)
                 finally:
                     if child.poll() is None:
                         child.kill()
-        support = Path.home() / "Library/Application Support/Emulatte"
-        check(not os.path.lexists(support / "Session.json"), "Unexpected Android session")
-        check(not any(support.glob("Instances/*/Instance.json")), "Setup created an Android instance")
-        check(not any(support.glob("Instances/*/disks-*")), "Setup created an Android disk")
-    print("Packaged setup kept 128 GB after relaunch")
+        if installed:
+            check(check_install(support, package) == installed, "The installed instance changed")
+        else:
+            check_empty(support)
+    preferences = plistlib.loads(subprocess.check_output(["/usr/bin/defaults", "export", DOMAIN, "-"]))
+    regular = json.loads(preferences["runtimeConfiguration"])
+    testing = json.loads(preferences["testRuntimeConfiguration"])
+    check(regular["requestedStorageGB"] == 128 and "selection" not in regular and "images" not in regular,
+          "Test setup changed the ordinary launch settings")
+    check(testing["selection"] == {"id": installed}, "Unexpected selection for test launches")
+    print("Packaged setup kept 128 GB, rejected a bad signature and saved the verified test install")
 
 
 if __name__ == "__main__":
