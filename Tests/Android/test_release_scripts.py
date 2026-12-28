@@ -19,6 +19,7 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 RELEASE = ROOT / "Tools/Release"
@@ -682,6 +683,56 @@ class VerifyTests(ScriptCase):
             with self.subTest(key):
                 self.info(**{**safe, key: value})
                 self.fails(pattern)
+
+
+class PackagedSetupTests(unittest.TestCase):
+    """Exercise the mounted app's download fixture without a Mac or a signing key."""
+
+    def setUp(self):
+        with patch.object(sys, "path", [str(ROOT / "Tests/UISmoke"), *sys.path]):
+            import packaged_setup
+
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        self.support = root / "support"
+        self.source = root / "download/manifest.json"
+        chunks = self.source.parent / "chunks"
+        chunks.mkdir(parents=True)
+        files = [{"name": name, "chunks": [image_package.store_chunk(name.encode(), chunks)]}
+                 for name in ("boot.img", "init_boot.img")]
+        self.source.write_text(json.dumps({"files": files}))
+        self.boot, self.init_boot = (chunks / (entry["chunks"][0]["compressedSha256"] + ".xz")
+                                    for entry in files)
+        self.cached = self.support / "TestImageStore/Chunks" / self.boot.name
+        self.interrupt = packaged_setup.interrupt_download
+
+    def test_retry_needs_the_first_cached_chunk(self):
+        boot, init_boot = self.boot.read_bytes(), self.init_boot.read_bytes()
+        with self.interrupt(self.support, self.source):
+            self.assertEqual(self.boot.read_bytes(), boot)
+            self.assertFalse(self.init_boot.exists())
+            write(self.cached, boot)
+        self.assertFalse(self.boot.exists())
+        self.assertEqual(self.cached.read_bytes(), boot)
+        self.assertEqual(self.init_boot.read_bytes(), init_boot)
+
+    def test_damaged_cache_cannot_prove_reuse(self):
+        with self.assertRaisesRegex(RuntimeError, "cached chunk"):
+            with self.interrupt(self.support, self.source):
+                write(self.cached, b"damaged")
+        self.assertTrue(self.boot.exists())
+        self.assertTrue(self.init_boot.exists())
+
+    def test_retry_rejects_partial_installs_or_a_guest_start(self):
+        for path, error in (("TestImageStore/Staging/boot.img", "staging"),
+                            ("TestImageStore/Images/boot.img", "install"),
+                            ("Instances/new/Instance.lock", "instance"), ("Session.json", "session")):
+            with self.subTest(path), self.assertRaisesRegex(RuntimeError, error):
+                with self.interrupt(self.support, self.source):
+                    write(self.cached, self.boot.read_bytes())
+                    write(self.support / path)
+            shutil.rmtree(self.support)
 
 
 class PackageTests(ScriptCase):

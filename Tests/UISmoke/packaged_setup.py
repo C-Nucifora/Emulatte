@@ -1,6 +1,7 @@
 """Walk first setup in the mounted package using the disposable runner's real preferences."""
 
 import base64
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -19,7 +20,9 @@ from run import IMAGES, check, hosted_runner
 DOMAIN = "org.local.emulatte"
 SETUP = "Set Up Android…"
 RUNTIME = "Android Runtime"
+CHECK_FAILED = "Emulatte couldn’t check the Android download. Check your connection and try again."
 BAD_SIGNATURE = "Emulatte could not verify the signature. Update Emulatte and try again."
+DOWNLOAD_FAILED = "The download failed. Check your connection and try again."
 
 
 def require_clean_runner():
@@ -58,19 +61,47 @@ def check_stopped(support):
     check(not os.path.lexists(support / "Session.json"), "Unexpected Android session")
     for name in ("engine.log", "disks-*", ".disks-*.new"):
         check(not any(support.glob(f"Instances/*/{name}")), f"Unexpected guest start left {name}")
+    for store in ("ImageStore", "TestImageStore"):
+        check(not os.path.lexists(support / store / "Staging"), f"Unexpected staging folder in {store}")
 
 
 def check_empty(support):
     check_stopped(support)
-    check(not any(support.glob("Instances/*/Instance.json")), "Unexpected Android instance")
+    check(not any(support.glob("Instances/*")), "Unexpected Android instance")
     for store in ("ImageStore", "TestImageStore"):
         check(not os.path.lexists(support / store / "Images"), f"Unexpected install in {store}")
+
+
+@contextmanager
+def interrupt_download(support, source):
+    """Withhold init_boot on the first download, then require the cached boot chunk on retry."""
+    # ImageStore visits boot.img before init_boot.img. Only change the test's copy.
+    first = {entry["name"]: entry["chunks"][0] for entry in json.loads(source.read_bytes())["files"]}
+    chunks = {path.stem: path for path in (source.parent / "chunks").glob("*.xz")}
+    boot = chunks[first["boot.img"]["compressedSha256"]]
+    missing = chunks[first["init_boot.img"]["compressedSha256"]]
+    check(boot != missing, "The test needs two distinct chunks")
+    cache = support / "TestImageStore/Chunks"
+    check(not os.path.lexists(cache), "Unexpected cache before the first download")
+    held = missing.rename(missing.with_suffix(".held"))
+    try:
+        yield
+        check_empty(support)
+        cached = cache / boot.name
+        check(cached.is_file() and hashlib.sha256(cached.read_bytes()).hexdigest() == boot.stem,
+              "Missing or damaged cached chunk for boot.img")
+        check(not os.path.lexists(cache / missing.name), "The unavailable chunk was marked complete")
+    finally:
+        held.rename(missing)
+    # Even a full restart would install the right files if the source still had this chunk.
+    boot.unlink()
 
 
 def check_install(support, package):
     """Compare both saved records and all nine unpacked files with the original signed package."""
     check_stopped(support)
     images = support / "TestImageStore/Images"
+    check(not os.path.lexists(images.parent / "Chunks"), "The install left cached chunks behind")
     check(not os.path.lexists(support / "ImageStore/Images"), "Test images in the regular store")
     saved = json.loads((images / "installed.json").read_bytes())
     manifest = (package / "manifest.json").read_bytes()
@@ -126,12 +157,13 @@ def walk(child, driver, probe, launch, support, package, source, installed):
                 and "Android apps on your Mac" in json.loads(tool("texts", pid, presence=True))
                 and tool("button-state", pid, "Start Android" if installed else SETUP) == "enabled")
 
-    def setup():
+    def setup(message):
         # Download can be disabled before the first check even begins.
-        buttons = json.loads(tool("buttons", pid))
-        return ("Check Again" in buttons and "Start Android" not in buttons
+        texts = json.loads(tool("texts", pid, presence=True))
+        return (message in texts and "Set up Android" in texts
+                and "Start Android" not in json.loads(tool("buttons", pid))
                 and obs.instance(tool, pid) == {"value": "New Android", "enabled": False}
-                and "Set up Android" in json.loads(tool("texts", pid, presence=True))
+                and tool("button-state", pid, "Check Again") == "enabled"
                 and tool("button-state", pid, "Choose Android Folder…") == "enabled"
                 and tool("button-state", pid, "Download Android") == "disabled")
 
@@ -143,7 +175,8 @@ def walk(child, driver, probe, launch, support, package, source, installed):
                 and obs.status(tool, pid).get("Start Android"))
 
     def offered():
-        return ("Android test" in json.loads(tool("texts", pid, presence=True))
+        texts = json.loads(tool("texts", pid))
+        return ("Android test" in texts and BAD_SIGNATURE not in texts and DOWNLOAD_FAILED not in texts
                 and tool("button-state", pid, "Download Android") == "enabled")
 
     def storage(gb):
@@ -171,7 +204,8 @@ def walk(child, driver, probe, launch, support, package, source, installed):
     else:
         obs.select_page(wait, tool, pid, RUNTIME)
     if not installed:
-        wait("Setup offers a folder, disables download and has no Start Android button", setup)
+        message = BAD_SIGNATURE if launch == "install" else CHECK_FAILED
+        wait(f"Setup offers a folder and disables download. {message}", lambda: setup(message))
     if launch == "first":
         storage(64)
         # A launch from the runner's shell can leave the window in the
@@ -184,14 +218,17 @@ def walk(child, driver, probe, launch, support, package, source, installed):
     elif launch == "relaunch":
         storage(128)
     elif launch == "install":
-        wait("The app rejected the changed manifest",
-             lambda: BAD_SIGNATURE in json.loads(tool("texts", pid, presence=True)) and setup())
         check_empty(support)
         source.write_bytes((package / "manifest.json").read_bytes())
         with obs.pressed(tool, "click", pid, "Check Again"):
             wait("Check Again offered the signed test release", offered)
+        with interrupt_download(support, source), obs.pressed(tool, "click", pid, "Download Android"):
+            wait("A missing chunk left setup ready to retry", lambda: setup(DOWNLOAD_FAILED))
+        with obs.pressed(tool, "click", pid, "Check Again"):
+            wait("Check Again offered the signed release after the failed download", offered)
         with obs.pressed(tool, "click", pid, "Download Android"):
-            wait("First install created the instance", lambda: any(support.glob("Instances/*/Instance.json")))
+            wait("Retry created the instance using the cached chunk",
+                 lambda: any(support.glob("Instances/*/Instance.json")))
             installed = check_install(support, package)
             wait("The new instance is selected and ready to start", ready)
     else:
@@ -255,7 +292,7 @@ def main():
     check(regular["requestedStorageGB"] == 128 and "selection" not in regular and "images" not in regular,
           "Test setup changed the ordinary launch settings")
     check(testing["selection"] == {"id": installed}, "Unexpected selection for test launches")
-    print("Packaged setup kept 128 GB, rejected a bad signature and saved the verified test install")
+    print("Packaged setup kept 128 GB, rejected a bad signature and reused a cached chunk after a failed download")
 
 
 if __name__ == "__main__":
