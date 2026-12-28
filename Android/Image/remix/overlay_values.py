@@ -68,8 +68,9 @@ def resources(dump, package, *, select=None):
     return values
 
 
-def check_manifest(dump, package, target, priority):
+def read_manifest(apk, *, aapt2="aapt2"):
     """Read only the attributes on the named elements in aapt2's XML tree."""
+    dump = check_output([aapt2, "dump", "xmltree", "--file", "AndroidManifest.xml", apk], text=True)
     sections = {}
     element = None
     android = "http://schemas.android.com/apk/res/android:"
@@ -77,41 +78,50 @@ def check_manifest(dump, package, target, priority):
         line = line.strip()
         if line.startswith("E: "):
             element = line.split()[1]
-            if element in ("manifest", "application", "overlay") and element in sections:
-                raise ValueError(f"{package} has multiple {element} elements")
-            sections[element] = {}
-        elif line.startswith("A: "):
-            if element is None:
-                raise ValueError(f"unexpected attribute in {package}")
+            if element in sections:
+                raise ValueError(f"{apk} has multiple {element} elements")
+            if element in ("manifest", "application", "overlay"):
+                sections[element] = {}
+        elif line.startswith("A: ") and element in sections:
             name, _, value = line[3:].partition("=")
             if name.startswith(android):
                 name = name[len(android):].split("(")[0]
             elif element == "overlay" or name == "hasCode":
-                raise ValueError(f"unexpected attribute {name} in {package}")
+                raise ValueError(f"unexpected attribute {name} in {apk}")
             if name in sections[element]:
-                raise ValueError(f"{package} repeats {name}")
+                raise ValueError(f"{apk} repeats {name}")
             sections[element][name] = value.split(" (Raw: ")[0]
+    return sections
+
+
+def check_manifest(sections, package, target, priority, *, generated=False):
     if sections.get("manifest", {}).get("package") != json.dumps(package):
         raise ValueError(f"expected overlay package {package}")
-    if sections.get("application", {}).get("hasCode") != "false":
+    # AOSP's generated manifest omits the application element entirely.
+    if ("application" in sections or not generated) and sections.get("application", {}).get("hasCode") != "false":
         raise ValueError(f"expected {package} to declare hasCode=false")
     if sections.get("overlay") != dict(targetPackage=json.dumps(target), isStatic="true", priority=str(priority)):
         raise ValueError(f"expected {package} to be a static overlay of {target} with priority {priority}")
 
 
-def verify(apk, entry, *, aapt2="aapt2"):
-    package = entry["package"]
-    xml = check_output([aapt2, "dump", "xmltree", "--file", "AndroidManifest.xml", apk], text=True)
-    check_manifest(xml, package, entry.get("target", "android"), entry.get("priority", 999))
-    dump = check_output([aapt2, "dump", "resources", apk], text=True)
-    actual = resources(dump, package)
+def check_values(apk, entry, actual, *, generated=False):
     wanted = expected(entry["resources"])
+    # Generated RROs can also contain the inherited phone product's settings.
+    if generated:
+        actual = {key: value for key, value in actual.items() if key in wanted}
     if entry["name"] == "EmulatteDisplays" and actual.get("bool/config_localDisplaysMirrorContent") != ["() false"]:
         raise ValueError("display overlay does not disable mirroring")
     for key in sorted(wanted.keys() | actual.keys()):
         if actual.get(key) != wanted.get(key):
             raise ValueError(f"{apk} has unexpected {key}: {actual.get(key)}, expected {wanted.get(key)}")
     return wanted
+
+
+def verify(apk, entry):
+    package = entry["package"]
+    check_manifest(read_manifest(apk), package, entry.get("target", "android"), entry.get("priority", 999))
+    dump = check_output(["aapt2", "dump", "resources", apk], text=True)
+    return check_values(apk, entry, resources(dump, package))
 
 
 def check_target(apk, package, keys, *, aapt2="aapt2"):

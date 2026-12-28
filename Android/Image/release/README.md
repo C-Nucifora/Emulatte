@@ -51,7 +51,7 @@ run this from the Emulatte checkout with the exact ZIP and numeric
 ```sh
 python3 -B Android/Image/release/source_target.py \
   "/path/to/out/dist/aosp_player_cf_arm64-target_files-${BUILD_NUMBER}.zip" \
-  --build-number "$BUILD_NUMBER"
+  --build-number "$BUILD_NUMBER" --tools "$ANDROID_HOST_OUT/bin"
 ```
 
 The command reads the ZIP offline and prints JSON. It records the archive
@@ -104,11 +104,31 @@ and looks for the guest type and an empty permissive domain bitmap in
 the precompiled policy. Those checks cannot prove that the binary came
 from the supplied CIL. Record its SHA-256 and compare it after signing.
 
-Exit 1 means `blockers` lists problems to resolve. Exit 0 covers these
-metadata checks only. Review `signing.overlays`, `absentRepackOverlays`
-and `nonPlatformRepackOverlays` separately. A source build can put a
-resource into the framework or give its overlay a generated name.
-The CI repack expects specific overlay APKs and signers.
+Use the host tools from the same build. With `--tools`, the inspector
+also runs `aapt2` on trusted local APKs from the archive. Without that
+option it checks metadata only. Exit 1 lists problems in `blockers`.
+Exit 0 covers only the checks requested.
+
+The `compiledOverlays` report checks the eight player settings against
+the source XML. The [phone product](https://android.googlesource.com/platform/build/+/db2af4273fbe327f4d082f92e42193fbbedc3d1b/target/product/generic_system.mk#125)
+requests [generated product overlays](https://android.googlesource.com/platform/build/soong/+/dd2b84ae971545ef09410d658e19cc83722e4c9a/java/rro.go#382)
+for the framework, SettingsProvider and SystemUI. The named
+`EmulatteFrameworkOverlay` stays on system_ext. The inspector checks
+the package and target names, priority, static flag and default signing
+registration. It reports the expected replacement certificate and
+the hash of each APK. Generated filenames can vary.
+
+Android's [default partition order](https://android.googlesource.com/platform/frameworks/base/+/008444ab4b0b846a884dcbe6de97d8d5cd4e7451/core/java/android/content/pm/PackagePartitions.java#70)
+puts product and system_ext after vendor. Expect Cuttlefish's two user
+settings in `lowerPriority`. Review any new partition configuration,
+ambiguous definition or more specific resource before signing. Check
+the active mappings and values for user 0 after boot. The archive
+cannot tell us which overlays Android enabled.
+
+The CI repack uses four named, platform-signed overlays. Compare
+`signing.overlays`, `absentRepackOverlays` and `nonPlatformRepackOverlays`
+before considering an upgrade. Identical values do not make a missing
+package or changed signer safe for existing data.
 
 This check cannot verify a signature, prove what went into a build or
 establish redistribution rights. The signing command above still takes

@@ -1,7 +1,7 @@
 #!/usr/bin/env -S python3 -B
 """Inspect a local AOSP player target-files ZIP before signing.
 
-Exit 1 for input blockers. Exit 0 says only that these metadata checks passed.
+Exit 1 for input blockers. Exit 0 covers metadata and any requested overlay checks.
 The CI driver still needs a source input path. No images or signatures are verified.
 """
 
@@ -10,7 +10,9 @@ import json
 from pathlib import Path
 import re
 import stat
+import subprocess
 import sys
+from xml.etree import ElementTree as ET
 from zipfile import BadZipFile, Path as ZipPath, ZipFile
 from zlib import error as ZlibError
 
@@ -25,6 +27,7 @@ import ota_certs
 import remix
 import sdk_payload
 import services
+import source_overlays
 import source_policy
 import system_other
 import target
@@ -272,7 +275,8 @@ def signing(archive, files, manifest, blockers):
     remove = package_removals(files, apks, apexes, blockers)
     certificates, payloads = keys.table()
     locations = {Path(path).name: path for path in (SHIM, *MANIFESTS)}
-    platform = {"framework-res.apk", *(app["name"] + ".apk" for app in manifest["apps"])}
+    platform = {"framework-res.apk", "SettingsProvider.apk", "SystemUI.apk",
+                *(app["name"] + ".apk" for app in manifest["apps"])}
     overlays, unknown, payload_keys = {}, {}, {}
     for path, name in packages.items():
         if path in remove:
@@ -315,11 +319,13 @@ def signing(archive, files, manifest, blockers):
                 nonPlatformRepackOverlays=sorted(p for p in repack & files if overlays.get(p) != target.PLATFORM))
 
 
-def inspect(path, build_number=None):
+def inspect(path, build_number=None, *, tools=None):
     blockers = []
     report = dict(kind="emulatte-source-target", format=1, targetFiles=path.name,
                   expectedTarget=f"{PRODUCT}-cp4a-user", blockers=blockers,
                   scope="Pre-signing metadata only. release.py still expects the pinned CI userdebug archive.")
+    if tools is not None:
+        report["scope"] = "Pre-signing metadata and compiled overlays. No image or signature verification."
     try:
         report["targetFilesSha256"] = remix.sha256(path)
         with ZipFile(path) as archive:
@@ -356,6 +362,12 @@ def inspect(path, build_number=None):
             report["fsVerity"] = fsverity.inspect_source(archive, files, blockers)
             report["policy"] = source_policy.inspect(archive, files, blockers)
             report["services"] = services.inspect_source(archive, files, blockers)
+            if tools is not None and "signing" in report:
+                try:
+                    report["compiledOverlays"] = source_overlays.inspect(
+                        archive, files, manifest["overlays"], report["signing"]["overlays"], tools)
+                except (BadZipFile, ET.ParseError, OSError, ValueError, subprocess.CalledProcessError) as error:
+                    blockers.append(f"compiled overlays: {error}")
             if USERDATA in files:
                 # release.assemble copies this exact template. The signer skips userdata.
                 report["userdataSha256"] = remix.sha256(ZipPath(archive, USERDATA))
@@ -368,8 +380,9 @@ def main(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path, help="player target_files.zip from m dist")
     parser.add_argument("--build-number", help="require this exact BUILD_NUMBER from the build")
+    parser.add_argument("--tools", type=Path, help="also check compiled overlays with this build's host aapt2")
     args = parser.parse_args(argv)
-    report = inspect(args.archive, args.build_number)
+    report = inspect(args.archive, args.build_number, tools=args.tools)
     print(json.dumps(report, indent=2, sort_keys=True))
     return int(bool(report["blockers"]))
 
