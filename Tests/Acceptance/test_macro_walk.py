@@ -39,6 +39,20 @@ class MacroWalkTests(unittest.TestCase):
                 self.assertEqual(replies.read(), b"ok\n" * len(commands))
         return [json.loads(line) for line in engine.trace.getvalue().splitlines()]
 
+    def test_setup_wakes_precede_the_window_input_check(self):
+        wake = ["key 143 1", "key 143 0"]
+        trace = self.trace((1, wake), (None, wake), (2, wake))
+        trace.append(dict(subscribed=[2]))
+        cursor = len(walk.input_events(trace))
+        self.assertEqual(walk.window_inputs(trace, 2, cursor), [])
+        trace.extend(self.trace((2, ["key 31 1", "key 31 0"])))
+        self.assertEqual(walk.window_inputs(trace, 2, cursor), ["key 31 1", "key 31 0"])
+        for sender in (1, None):
+            for command in ("key 143 1", "key 31 0"):
+                late = self.trace((sender, [command]))
+                with self.subTest(sender=sender, command=command), self.assertRaisesRegex(RuntimeError, "from window 2"):
+                    walk.window_inputs(trace + late, 2, cursor)
+
     def test_focus_loss_rejects_lime_releasing_plums_keys(self):
         trace = self.trace((3, ["key 31 1", "key 32 1"]), (2, ["key 31 0", "key 32 0"]),
                            (3, [self.lift]))

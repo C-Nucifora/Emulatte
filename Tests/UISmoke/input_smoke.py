@@ -113,6 +113,13 @@ def window_command(event, port):
     return command
 
 
+def window_inputs(trace, port, cursor):
+    # Other windows and the manager wake Android before the input walk starts.
+    # Only check senders after the cursor, including every unexpected key.
+    return [window_command(event, port) if "command" in event else (event["port"], event["text"])
+            for event in input_events(trace)[cursor:]]
+
+
 def focus_released(sent, port, tap, skill):
     """Key releases can interleave with a joint lift or two individual lifts."""
     lift = f"touch {port}"
@@ -226,15 +233,14 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
 
     # Keep one cursor across the whole test. Extra contacts on either port,
     # duplicate releases and raw keys leaking from text or controls all count.
-    def inputs():
-        return [window_command(event, port) if "command" in event else (event["port"], event["text"])
-                for event in input_events(events())]
+    def inputs(start):
+        return window_inputs(events(), port, start)
 
     def take(description, count):
         nonlocal cursor
 
         def received():
-            found = inputs()[cursor:]
+            found = inputs(cursor)
             return found if len(found) >= count else None
 
         actual = wait(description, received)
@@ -280,7 +286,7 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     wait("Saved game controls are active",
          lambda: obs.command_state(tool, plum, "Game", "Enable Game Controls") == "enabled on")
     wait("Plum ready after the Game menu", lambda: display_focus("Plum"))
-    cursor = len(inputs())
+    cursor = len(input_events(events()))
     center = point(0.5, 0.5)
     move(center)
     pointer("scroll", center)
@@ -425,7 +431,7 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
             post("press", code)
         expect("Plum holds two mapped touches and two raw keys", tap_down, f"{tap_down} 3:24575:4096",
                "key 31 1", "key 32 1")
-        if not display_focus("Plum") or inputs()[cursor:]:
+        if not display_focus("Plum") or inputs(cursor):
             raise RuntimeError("Plum lost the held controls before the window switch")
         focus("Lime")
 
@@ -567,7 +573,7 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     tap(15)
 
     def playback():
-        sent = inputs()[cursor:]
+        sent = inputs(cursor)
         return sent if sent.count(lift) >= 2 else None
 
     # The pointer uses finger 1. The first game control finger is 2.
@@ -610,16 +616,16 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
         obs.delivered_tap(driver, pid, 19)  # 2
         wait("Loop shows remaining runs", lambda: any(
             t.endswith(" · Loop") for t in texts("Plum", presence=True)))
-        wait("Loop began its second tap", lambda: inputs()[start:start + 3] == [loop, lift, loop])
+        wait("Loop began its second tap", lambda: inputs(start)[:3] == [loop, lift, loop])
         obs.delivered_tap(driver, pid, 50)  # Key above Tab turns mapping off.
         wait("Loop progress disappeared", lambda: not any(
             t.endswith(" · Loop") for t in texts("Plum")))
-        wait("Stopping Loop lifted its finger", lambda: inputs()[start:][-1:] == [lift])
-        stopped = stopped_runs(inputs()[start:], loop, lift)
+        wait("Stopping Loop lifted its finger", lambda: inputs(start)[-1:] == [lift])
+        stopped = stopped_runs(inputs(start), loop, lift)
         expect("Loop stopped early", *([loop, lift] * stopped))
         obs.delivered_tap(driver, pid, 1)
         expect("Engine answered S after stopping Loop", "key 31 1", "key 31 0")
-        if inputs()[start:].count(loop) != stopped:
+        if inputs(start).count(loop) != stopped:
             raise RuntimeError("Loop kept tapping after Stop")
         wait("Stop switched mapping off", lambda: obs.command_state(
             tool, pid, "Game", "Enable Game Controls") == "enabled off")
@@ -1127,11 +1133,11 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
         # Give Plum typing focus once, then keep Shift down across the new layout.
         before = obs.observe(wait, "Plum ready before the new layout", lambda: texts("Plum"),
                              wait_messages.isdisjoint)
-        cursor = len(inputs())
+        cursor = len(input_events(events()))
         move(center)
         pointer("down", center)
         pointer("up", center)
-        wait("Plum got the focus click", lambda: contact(center) in inputs()[cursor:])
+        wait("Plum got the focus click", lambda: contact(center) in inputs(cursor))
     finally:
         print("Last Plum state after closing Applications", last)
         # Read before teardown, even on timeout. Use the launcher's clock
@@ -1145,7 +1151,7 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     start = len(events())
 
     def keys():
-        return [e["command"] for e in events()[start:] if e.get("command", "").startswith("key ")]
+        return [window_command(e, port) for e in events()[start:] if e.get("command", "").startswith("key ")]
 
     post("press", 56)
     try:
