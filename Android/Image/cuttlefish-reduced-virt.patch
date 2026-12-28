@@ -1,0 +1,17 @@
+Android Open Source Project, device/google/cuttlefish, Apache-2.0
+Modified by Emulatte contributors, 2026. Optional player comparison only.
+
+diff --git a/vsoc_arm64_only/phone/aosp_cf.mk b/vsoc_arm64_only/phone/aosp_cf.mk
+--- a/vsoc_arm64_only/phone/aosp_cf.mk
++++ b/vsoc_arm64_only/phone/aosp_cf.mk
+@@ -39,7 +39,10 @@
+ $(call inherit-product, device/google/cuttlefish/shared/phone/device_vendor.mk)
+ 
+ # Nested virtualization support
++# The optional player build uses the framework API without a nested VM.
++ifneq ($(TARGET_PRODUCT),aosp_player_cf_arm64)
+ $(call inherit-product, packages/modules/Virtualization/apex/product_packages.mk)
++endif
+ 
+ #
+ # Special settings for the target

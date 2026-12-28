@@ -66,7 +66,15 @@ player_patches() (
     'device/google/cuttlefish 2258630a0f683a875b0d84c387e9c4cddd69c406 cuttlefish'
     'device/generic/goldfish 6d6774dfaa9afa24226c088e2a454e864b253c28 goldfish-hwc3'
   )
-  if [[ ${2:-} == microg ]]; then
+  if [[ ${2:-} == reduced-virt ]]; then
+    entries=(
+      'device/google/cuttlefish 2258630a0f683a875b0d84c387e9c4cddd69c406 cuttlefish-reduced-virt'
+    )
+  elif ! git -C device/google/cuttlefish apply --check \
+      "$PWD/vendor/emulatte/Image/cuttlefish-reduced-virt.patch" 2>/dev/null; then
+    echo "Check the phone makefile. Run player_patches remove reduced-virt after a comparison." >&2
+    exit 1
+  elif [[ ${2:-} == microg ]]; then
     entries=(
       'device/google/cuttlefish 2258630a0f683a875b0d84c387e9c4cddd69c406 microg/cuttlefish-microg'
       'frameworks/base 008444ab4b0b846a884dcbe6de97d8d5cd4e7451 microg/frameworks-base-microg'
@@ -94,6 +102,10 @@ player_patches apply
 - [goldfish-hwc3.patch](goldfish-hwc3.patch) lets the composer resize a scanout without detaching it. It serialises hotplug callbacks and allocates any new software buffers before committing the plane and mode changes together. If allocation or the atomic commit fails, the previous mode stays active and the next hotplug event can retry. The common DRM flush path skips frames of the wrong size. The composer also respects software buffer stride, omits DPI when the physical size is zero, frees old mode blobs and reports the current vsync period until the new one takes effect. The DRM client keeps the composer client alive during a hotplug report and lets go of it after its event lock. A client that ends while SurfaceFlinger restarts then cannot block the next one. The module now fails to compile on a thread-safety warning.
 - [The product](aosp_player_cf_arm64.mk) disables local display mirroring and sets Android's multi-file EGL cache to 128 MiB. [The touchscreen map](input/README.md) ties each touchscreen to a physical port. The guest service resolves each port to the current logical display ID.
 - `PRODUCT_BUILD_PVMFW_IMAGE := false` omits firmware for nested protected VMs. The engine has no `pvmfw` partition. Keep Android Verified Boot checks enabled.
+
+The default still builds the full Android Virtualization Framework (AVF).
+Use the [separate source comparison](reduced-virt.md) to test the framework
+without the nested VM binaries. Keep that patch out of normal builds.
 
 [goldfish-external-display.patch](goldfish-external-display.patch) makes Android treat the player's secondary scanouts as external displays. Android 17 may keep a new external display disabled until the user gives consent. This patch stays opt-in until tested on a booted guest. The patched composer reports a secondary display as external only while `ro.vendor.emulatte.external_displays` is true, and nothing sets that property by default.
 

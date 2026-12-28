@@ -1,0 +1,105 @@
+# Compare Android with and without nested VMs
+
+Keep the full Android Virtualization Framework (AVF) in normal builds.
+This experiment uses AOSP's smaller `com.android.virt` for the player
+only. It leaves the Mac hypervisor, the CI repack and the microG product
+alone. Neither source build has booted here yet.
+
+## What changes
+
+The [phone makefile](https://android.googlesource.com/device/google/cuttlefish/+/2258630a0f683a875b0d84c387e9c4cddd69c406/vsoc_arm64_only/phone/aosp_cf.mk#41)
+normally inherits [the AVF product settings](https://android.googlesource.com/platform/packages/modules/Virtualization/+/52a278e3355aeffb1bd87e355a17a76a75d228a6/build/apex/product_packages.mk#20).
+The [optional patch](cuttlefish-reduced-virt.patch) skips that one call.
+It leaves `PRODUCT_AVF_ENABLED` unset. [The base system](https://android.googlesource.com/platform/build/+/db2af4273fbe327f4d082f92e42193fbbedc3d1b/target/product/base_system.mk#91)
+still installs the module. [Both versions](https://android.googlesource.com/platform/packages/modules/Virtualization/+/52a278e3355aeffb1bd87e355a17a76a75d228a6/build/apex/Android.bp#22)
+include the framework, resources and native libraries Android needs at startup.
+
+| Check | Full build | Reduced build |
+| --- | --- | --- |
+| `android.software.virtualization_framework` | Advertised | Absent |
+| [VM manager](https://android.googlesource.com/platform/packages/modules/Virtualization/+/52a278e3355aeffb1bd87e355a17a76a75d228a6/libs/framework-virtualization/src/android/system/virtualmachine/VirtualizationFrameworkInitializer.java#47) on this engine | No supported VM types | Returns null |
+| Microdroid, its two kernels, U-Boot, crosvm and VM Terminal | Included | Omitted |
+| CompOS, its server JAR and isolated compilation setting | Included | Omitted |
+| Extra APEX signing step for the VM payloads | `sign_virt_apex` | Omitted |
+
+The player already reports no nested hypervisor support.
+[Settings](https://android.googlesource.com/platform/packages/apps/Settings/+/b4105a769c098f3a9e80f4f97487cde1118c9ffd/src/com/android/settings/development/linuxterminal/LinuxTerminalPreferenceUtils.kt#38)
+hides Linux Terminal. Apps or stores that check the feature can still
+behave differently. The phone keeps both AppSearch VM properties.
+[AppSearch](https://android.googlesource.com/platform/packages/modules/AppSearch/+/46e27dcdb2b598abb11a32e34d9413167949a754/service/java/com/android/server/appsearch/isolated_storage_service/IsolatedStorageServiceManager.java#275)
+checks for a manager and a supported VM type. Expect local storage in both
+builds. Test it on the guest.
+
+The omitted makefile also requests a VM tracing port and sets
+`PRODUCT_FSVERITY_GENERATE_METADATA`. Record the resolved values, build
+manifests and `.fsv_meta` files on each build. Check every surviving pair.
+Keep package signing and Android Verified Boot enabled in both.
+
+## Build two separate targets
+
+Use the [pinned checkout and normal patches](README.md#install-the-product-and-both-patches).
+Check available space for two output trees and keep the checkout at the
+same revisions throughout. Finish the full build before changing the
+makefile. Use a fresh shell for each build. Define the documented
+`player_patches` function in each shell and run `player_patches apply`.
+Run these commands from the AOSP root with `PLAYER` set as in the normal build.
+
+1. Build the full player first. Choose a new numeric build number. For example,
+   set `export BUILD_NUMBER=10001 OUT_DIR=out-full`.
+2. In the second shell, choose a different number and a new directory, for
+   example `export BUILD_NUMBER=10002 OUT_DIR=out-reduced`. Run
+   `player_patches apply reduced-virt`. Inspect the phone makefile diff.
+   Only the player should skip the AVF settings.
+3. For each build, after selecting its variables and patches, run the block
+   below. Stop on any error. Retain the reports even if the archive fails
+   inspection. The two runs must never share a distribution directory.
+
+```bash
+export DIST_DIR="$PWD/$OUT_DIR/dist"
+source build/envsetup.sh
+lunch aosp_player_cf_arm64-cp4a-user
+build/soong/soong_ui.bash --dumpvar-mode TARGET_DEVICE
+mkdir -p "$DIST_DIR"
+build/soong/soong_ui.bash --dumpvars-mode \
+  --vars="PRODUCT_AVF_ENABLED PRODUCT_FSVERITY_GENERATE_METADATA PRODUCT_BUILD_PVMFW_IMAGE" \
+  > "$DIST_DIR/player-variables.txt"
+git -C device/google/cuttlefish diff HEAD -- vsoc_arm64_only/phone/aosp_cf.mk \
+  > "$DIST_DIR/player-phone.diff"
+m selinux_policy EmulatteGuestService EmulatteLogReader
+m dist
+repo manifest -r -o "$DIST_DIR/manifest-pinned.xml"
+git -C "$PLAYER" rev-parse HEAD > "$DIST_DIR/player-revision.txt"
+printf '%s\n' "$BUILD_NUMBER" > "$DIST_DIR/player-build-number.txt"
+archive="$DIST_DIR/aosp_player_cf_arm64-target_files-${BUILD_NUMBER}.zip"
+python3 -B "$PLAYER/Android/Image/release/source_target.py" "$archive" \
+  --build-number "$BUILD_NUMBER" > "$DIST_DIR/player-target.json"
+```
+
+After the second build, even if it fails, run
+`player_patches remove reduced-virt`. Verify the phone makefile matches
+the pinned revision with
+`git -C device/google/cuttlefish diff --exit-code HEAD -- vsoc_arm64_only/phone/aosp_cf.mk`.
+Keep the normal two patches for a normal build. The patch helper refuses
+to run them while it detects the comparison edit.
+
+## Before considering a switch
+
+- Review the target files and the finished signed images separately.
+  Recheck all populated partitions, both slots, boot ramdisks, the data
+  template, APEXes and nested filesystems. Keep [matching source and
+  notices](../../Docs/Licences.md#the-virtualisation-module) for anything
+  that survives. A module version or a successful boot cannot prove absence.
+- Use [the normal image checks](README.md#check-the-output-before-boot)
+  and a fresh private data disk for each build. Check boot, unlock, the
+  guest connection and a stable system server across a restart. Run the
+  [AOSP test for a device without AVF](https://android.googlesource.com/platform/packages/modules/Virtualization/+/52a278e3355aeffb1bd87e355a17a76a75d228a6/tests/no_avf/src/com/android/nomicrodroid/test/NoMicrodroidTest.java#42)
+  on the reduced guest. Confirm it ran and passed.
+- Confirm the table above. Verify that both builds retain the AppSearch
+  module and `com.android.appsearch.apk`. Store a unique document through
+  the platform AppSearch API, query it, restart Android, query it again
+  and delete it. Exercise app installation, launch, WebView, Settings,
+  the file picker and a saved personal dictionary entry.
+- Keep existing instances on their current image. The [update comparison](release/README.md)
+  rejects a missing APEX or package. Test an upgrade separately with
+  disposable data and the same trusted signing keys. Keep the existing
+  checks in place. A fresh boot does not qualify an in-place upgrade.

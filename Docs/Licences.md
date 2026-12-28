@@ -226,7 +226,18 @@ On 28 December 2026 the [offline comparison](../Android/Image/release/README.md#
 | [Crash dump Image](https://ci.android.com/builds/submitted/14882719/kernel_crashdump_aarch64/1/raw/multiple.intoto.jsonl) | `045ecd68cd1e3272464621d3d95d72ffb76323a0ebf2a51fdf39909ea43dc5ec` |
 | [u-boot.bin](https://ci.android.com/builds/submitted/16106771/u-boot_crosvm_aarch64/1/raw/multiple.intoto.jsonl) | `0c667c876f822bc6effbec47d6b10489b8654f45364402450077134614095080` |
 
-The module cannot simply be removed. `android.app.SystemServiceRegistry` initialises it unconditionally, and Android would not boot. Android has its own reduced form of the module without the kernel, U-Boot and Microdroid. Whether our images can carry that form is an open question.
+Android initialises the framework even when the phone cannot start a VM.
+The [source comparison](../Android/Image/reduced-virt.md) keeps the framework
+and asks AOSP to leave out Microdroid, both of its kernels and U-Boot.
+The three outer files above total 43,576,488 bytes (41.6 MiB). That includes
+the crash dump kernel inside the system image. Download sizes will differ.
+
+Keep source and notices for every distributed build that contains those
+binaries, including older releases. Only drop them from the list for a new
+build after checking the finished images for other copies. The main Android
+kernel, its modules and the remaining userspace still need their own review.
+This choice changes neither Emulatte's Apache 2.0 licence nor permission to
+ship Google apps.
 
 ### GPL and LGPL userspace
 
@@ -403,7 +414,7 @@ The developer script [fetch.py](../Tests/Compatibility/fetch.py) also downloads 
 ## Open decisions
 
 1. **Where to host source.** Next to the image download, or behind a written offer. Someone has to keep it available.
-2. **The virtualisation module.** It cannot simply be removed. Its reduced form would drop both kernels inside it and U-Boot, if our images can carry it. That is being checked.
+2. **The virtualisation module.** Keep full AVF by default. Compare the [reduced build](../Android/Image/reduced-virt.md) on fresh data before considering a switch. Verify boot, app search, package changes and upgrade safety. Account for both nested kernels and U-Boot until the final inventory shows they are absent.
 3. **WebView.** Ship Google's prebuilt APK or build it from Chromium source, which would also give a third-party list.
 4. **Google's build or our own.** Redistributing the CI build depends on its terms and on the SDK agreement question.
 5. **Avo's BSD text.** Ask Avo to add the licence file and an engine copyright line.

@@ -383,7 +383,7 @@ and rollback index. Recreating the JSON does not repeat the full build audit.
 | `rollbackIndexes` | The index of each signed struct |
 | `signersSha256` | A digest over all packages and APEXes with their signers |
 | `composerServiceSha256` | The hash of the display composer's program inside the signed APEX. `ro.emulatte.composer_sha256` in the image is the hash of the whole APEX before our signature, as the pins list it. The two name the same composer and are never equal |
-| `virtualizationModule` | The version of `com.android.virt.apex`, or `null` without it. A release that has it owes the source of [two more kernels and U-Boot](#licences) |
+| `virtualizationModule` | The version of `com.android.virt.apex`, or `null` without it. The full CI module contains [two more kernels and U-Boot](#licences). The version alone cannot distinguish the [reduced source build](../reduced-virt.md). |
 | `debuggable`, `secure` | From `ro.debuggable` and `ro.secure`. The tool stops unless they are `false` and `true` |
 | `watchedServices` | Which services of the [table above](#services-that-report-to-the-host) the release has |
 
