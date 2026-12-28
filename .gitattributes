@@ -2,3 +2,8 @@
 *.patch whitespace=-blank-at-eol
 # A context line also puts one space before MoltenVK's leading tabs.
 Tools/Engine/moltenvk-patches/*.patch whitespace=-blank-at-eol,-space-before-tab
+# Keep the upstream licence bytes, including the final blank lines in the exceptions.
+ThirdParty/Android/Kernel/** -text
+ThirdParty/Android/U-Boot/** -text
+ThirdParty/Android/Kernel/LICENSES/exceptions/Linux-syscall-note whitespace=-blank-at-eof
+ThirdParty/Android/U-Boot/Licenses/Exceptions whitespace=-blank-at-eof
