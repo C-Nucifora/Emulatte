@@ -1,4 +1,4 @@
-"""Run with python3 -B Tests/Android/test_preflight.py on Linux. No AOSP checkout needed."""
+"""Run with python3 -B Tests/Android/test_preflight.py. No AOSP checkout needed."""
 
 import subprocess
 import sys
@@ -10,8 +10,7 @@ from pathlib import Path
 PREFLIGHT = Path(__file__).resolve().parents[2] / "Android/Image/preflight.sh"
 
 
-@unittest.skipUnless(sys.platform == "linux", "preflight reads Linux /proc/meminfo")
-class PreflightTests(unittest.TestCase):
+class PreflightFixture(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -25,14 +24,18 @@ class PreflightTests(unittest.TestCase):
         self.tool("uname", '[ "$1" = -s ] && echo Linux || echo x86_64')
         self.tool("getconf", '[ "$1" = GNU_LIBC_VERSION ] && echo glibc 2.17 || echo 1')
         self.tool("sed", ":")  # No distribution-specific checks.
-        self.tool("cat", ":")  # No host namespace policy.
+        # Read simulated kernel files. Ignore the host's namespace policy.
+        (self.root / "proc/self").mkdir(parents=True)
+        self.meminfo = self.root / "proc/meminfo"
+        self.meminfo.write_text("MemTotal: 1024 kB\nSwapTotal: 1024 kB\n")
+        self.tool("cat", 'case "$1" in /sys/fs/cgroup/*) exec /bin/cat "$HOME$1";; esac')
+        self.tool("awk", 'case "$2" in /proc/*) exec /usr/bin/awk "$1" "$HOME$2";; esac\n'
+                         'exec /usr/bin/awk "$@"')
         self.tool("git", '[ "$1" = --version ] && echo git version 1.7.9')
         self.tool("python3", "echo Python 3.10")
         self.tool("repo", ': > "$HOME/repo-invoked"')
         self.tool("df", "echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'\n"
                         'echo "disk - - ${FREE_KB:-0} - /"')
-        self.tool("awk", 'if [ "$2" = /proc/meminfo ]; then echo 1024; '
-                         'else exec /usr/bin/awk "$@"; fi')
 
     def tool(self, name, body):
         path = self.bin / name
@@ -62,6 +65,71 @@ class PreflightTests(unittest.TestCase):
         self.assertTrue(report.endswith(f"{failures} failed, {warnings} warnings\n"), report)
         return report
 
+
+class MemoryTests(PreflightFixture):
+    def setUp(self):
+        super().setUp()
+        # Simulate a case-sensitive checkout even on a case-insensitive host.
+        (self.bin / "tr").unlink()
+        self.tool("tr", '[ "$1" = -d ] || echo swapped')
+        self.meminfo.write_text(f"MemTotal: {96 * 10**9 // 1024} kB\n"
+                                f"SwapTotal: {8 * 10**9 // 1024} kB\n")
+        self.membership = self.root / "proc/self/cgroup"
+        self.membership.write_text("3:cpu:/legacy\n0::/jobs/build/worker\n")
+
+    def limit(self, group, value):
+        directory = self.root / "sys/fs/cgroup" / group
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "memory.max").write_text(f"{value}\n")
+
+    def test_tighter_ancestor_triggers_soong_warning(self):
+        self.limit("jobs/build/worker", 80 * 10**9)
+        self.limit("jobs/build", "max")
+        self.limit("jobs", 16 * 1024**3)
+        self.limit("", 64 * 10**9)
+        report = self.preflight(0)
+        self.assertIn("WARN  17 GB RAM for the build", report)
+        self.assertIn("96 GB physical RAM", report)
+        self.assertIn("cgroup v2 memory.max", report)
+        self.assertIn("Soong warns at 16 GiB or less", report)
+        self.assertIn("INFO  swap: 8 GB", report)
+
+    def test_leaf_limit_with_missing_parent_files(self):
+        self.limit("jobs/build/worker", 64 * 10**9 - 1)
+        report = self.preflight(0)
+        self.assertIn("WARN  63 GB RAM for the build", report)
+        self.assertNotIn("Soong warns", report)
+
+    def test_missing_leaf_still_checks_ancestors(self):
+        self.limit("jobs", 16 * 1024**3 + 1)
+        report = self.preflight(0)
+        self.assertIn("WARN  17 GB RAM for the build", report)
+        self.assertNotIn("Soong warns", report)
+
+    def test_namespace_root_limit_can_meet_the_minimum(self):
+        self.membership.write_text("0::/\n")
+        self.limit("", 64 * 10**9)
+        self.assertIn("PASS  64 GB RAM for the build", self.preflight(0))
+
+    def test_missing_unlimited_or_larger_limits_leave_physical_ram(self):
+        for value in (None, "max", "invalid", 128 * 10**9, 2**64 - 1):
+            with self.subTest(value=value):
+                if value is not None:
+                    self.limit("jobs/build/worker", value)
+                self.assertIn("PASS  96 GB RAM; AOSP", self.preflight(0))
+
+    def test_missing_or_unusable_membership_ignores_unrelated_root_limit(self):
+        self.limit("", 8 * 10**9)
+        self.membership.unlink()
+        for entry in (None, "3:memory:/legacy", "0::", "0::/../outside"):
+            with self.subTest(entry=entry):
+                if entry is not None:
+                    self.membership.write_text(f"{entry}\n")
+                self.assertIn("PASS  96 GB RAM; AOSP", self.preflight(0))
+
+
+@unittest.skipUnless(sys.platform == "linux", "checkout tests use /proc/self/cwd")
+class PreflightTests(PreflightFixture):
     def test_usage(self):
         for args in (("--unknown",), ("one", "two")):
             self.assertIn("usage: preflight.sh [AOSP_DIR]", self.preflight(2, *args))

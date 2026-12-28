@@ -24,7 +24,7 @@ Use `refs/tags/android-17.0.0_r2`, Android 17 QPR2, build `CP4A.261205.010` with
 
 Use x86-64 Linux with a case-sensitive filesystem. [AOSP's requirements](https://source.android.com/docs/setup/start/requirements) list 400 GB free disk space and at least 64 GB RAM. The checkout accounts for about 250 GB and the build another 150 GB. Install the packages listed there and the `repo` launcher. AOSP includes a JDK.
 
-In Bash, set `PLAYER` to an absolute path to a clean checkout of this project on the builder. The preflight only reads the machine's configuration. Check its warnings even if it exits successfully. Low memory and insufficient disk space are warnings.
+In Bash, set `PLAYER` to an absolute path to a clean checkout of this project on the builder. The preflight only reads the machine's configuration. Low memory and insufficient disk space produce warnings even when the command succeeds. On Linux it checks physical RAM and any lower `memory.max` it can see in the build's cgroup v2 hierarchy. Other processes may share that allowance.
 
 ```bash
 PLAYER=/absolute/path/to/Emulatte

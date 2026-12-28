@@ -114,6 +114,25 @@ check_disk() {
   fi
 }
 
+# A cgroup inherits every memory.max up to the visible cgroup v2 root.
+build_ram_bytes() {
+  local bytes=$1 group limit
+  group=$(awk '/^0::/ { print substr($0, 4); exit }' /proc/self/cgroup 2>/dev/null)
+  if [[ $group == /* && $group/ != */../* ]]; then
+    group=${group%/}
+    while :; do
+      limit=$(cat "/sys/fs/cgroup$group/memory.max" 2>/dev/null)
+      # Discard oversized values before Bash converts them to signed integers.
+      if [[ $limit =~ ^[0-9]+$ && ${#limit} -le ${#bytes} ]] && ((10#$limit < bytes)); then
+        bytes=$((10#$limit))
+      fi
+      [ -n "$group" ] || break
+      group=${group%/*}
+    done
+  fi
+  echo "$bytes"
+}
+
 [ $# -le 1 ] || usage
 case ${1:-} in
   -*) usage ;;
@@ -235,16 +254,21 @@ esac
 
 # Memory and sandbox
 
-if [ -r /proc/meminfo ]; then
-  mem_kb=$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo)
+mem_kb=$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo 2>/dev/null)
+if [ -n "$mem_kb" ]; then
   swap_kb=$(awk '/^SwapTotal:/ { print $2 }' /proc/meminfo)
-  mem_gb=$((mem_kb * 1024 / 1000000000))
-  if ((mem_gb >= 64)); then
-    pass "$mem_gb GB RAM; AOSP documents a 64 GB minimum"
-  elif ((mem_kb <= 16 * 1024 * 1024)); then
-    warn "$mem_gb GB RAM; AOSP documents 64 GB and Soong warns at 16 GiB or less"
+  physical_bytes=$((mem_kb * 1024))
+  mem_bytes=$(build_ram_bytes "$physical_bytes")
+  ram="$((mem_bytes / 1000000000)) GB RAM"
+  if ((mem_bytes < physical_bytes)); then
+    ram="$ram for the build (cgroup v2 memory.max, $((physical_bytes / 1000000000)) GB physical RAM)"
+  fi
+  if ((mem_bytes >= 64 * 1000000000)); then
+    pass "$ram; AOSP documents a 64 GB minimum"
+  elif ((mem_bytes <= 16 * 1024 * 1024 * 1024)); then
+    warn "$ram; AOSP documents 64 GB and Soong warns at 16 GiB or less"
   else
-    warn "$mem_gb GB RAM; AOSP documents a 64 GB minimum. The build may run out of memory"
+    warn "$ram; AOSP documents a 64 GB minimum. The build may run out of memory"
   fi
   info "swap: $((swap_kb * 1024 / 1000000000)) GB"
 else
