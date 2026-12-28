@@ -100,6 +100,22 @@ def check_pace(trace, first, second):
     print("Pace tap gap at the simulated engine", gap)
 
 
+def focus_released(sent, lift, tap, skill):
+    """Key releases can interleave with a joint lift or two individual lifts."""
+    keys = []
+    touches = []
+    for command in sent:
+        if command in ("key 31 0", "key 32 0") and command not in keys:
+            keys.append(command)
+        elif command == lift and lift not in touches:
+            touches.append(command)
+        elif not touches and command in (tap, skill):
+            touches.append(command)
+        else:
+            raise RuntimeError(f"Wrong releases on focus loss {sent}")
+    return len(keys) == 2 and lift in touches
+
+
 def exercise_input(tool, wait, events, texts, running, guest, launch, window, width, height, profile, output):
     port = launch["port"]
     lift = f"touch {port}"
@@ -391,6 +407,7 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     click(point(0.27, 0.31))
     tap(0)
     expect("Mapping resumed after placement", tap_down, lift)
+    skill_down = f"{lift} 3:24575:4096"
     with ExitStack() as cleanup:
         # S and D follow both mapped contacts on the same socket.
         for code in (0, 40, 1, 2):  # A, K, S, D
@@ -398,11 +415,16 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
             post("press", code)
         expect("Plum holds two mapped touches and two raw keys", tap_down, f"{tap_down} 3:24575:4096",
                "key 31 1", "key 32 1")
+        if not display_focus("Plum") or inputs()[cursor:]:
+            raise RuntimeError("Plum lost the held controls before the window switch")
         focus("Lime")
-        # One empty touch command lifts both fingers on Plum's display.
-        released = take("Plum released both touches and both keys before physical key up", 3)
-        if sorted(released, key=str) != ["key 31 0", "key 32 0", lift]:
-            raise RuntimeError(f"Wrong releases on focus loss {released}")
+
+        def released():
+            sent = inputs()[cursor:]
+            return sent if focus_released(sent, lift, tap_down, skill_down) else None
+
+        received = wait("Plum released both touches and both keys before physical key up", released)
+        cursor += len(received)
 
     focus("Plum")
     wait("Prompt cleared on focus loss", lambda: prompt not in texts("Plum"))

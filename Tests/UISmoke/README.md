@@ -454,8 +454,11 @@ from one trace, including input on the wrong display.
   The click prompt appears. The first input is the click itself.
 * The click, drag and lift match the expected positions on Plum. A wheel
   notch moves a finger vertically and lifts it.
-* S, Shift D and F reach the keyboard in order. Switching to Lime releases
-  two held keys before the driver sends either key up. Plum needs a new click.
+* S, Shift D and F reach the keyboard in order. The driver holds A and K
+  for two game touches, and S and D for two Android keys. Switching to Lime
+  releases both touches on Plum and both keys before the driver sends any
+  key up. If one finger lifts first, the other stays in place until it lifts.
+  Plum needs a new click.
 * **Game > Place Game Controls…** puts Plum's controls over its picture.
   Back and both clipboard commands are dimmed. Clicks, scrolling, a mapped
   key and an unbound key stay on the Mac. Tab and Right Arrow move a handle.

@@ -1,6 +1,7 @@
 """Exercise the window walk's trace checks without a window server."""
 
 import io
+from itertools import permutations
 import json
 from pathlib import Path
 import runpy
@@ -10,12 +11,30 @@ from unittest.mock import patch
 
 SMOKE = Path(__file__).resolve().parents[1] / "UISmoke"
 sys.path.insert(0, str(SMOKE))
-from input_smoke import check_pace, stopped_runs
+from input_smoke import check_pace, focus_released, stopped_runs
 
 
 class MacroWalkTests(unittest.TestCase):
     contact = "touch 3 2:8192:16384"
     lift = "touch 3"
+
+    def test_focus_loss_waits_for_every_release(self):
+        skill = "touch 3 3:24575:4096"
+        for remaining in ([], [self.contact], [skill]):
+            for order in permutations(["key 31 0", "key 32 0", *remaining, self.lift]):
+                if remaining and order.index(remaining[0]) > order.index(self.lift):
+                    continue
+                for end in range(len(order) + 1):
+                    self.assertEqual(focus_released(order[:end], self.lift, self.contact, skill),
+                                     end == len(order), order)
+
+    def test_focus_loss_rejects_extra_or_changed_input(self):
+        skill = "touch 3 3:24575:4096"
+        for sent in ([self.contact, skill], [self.lift, skill], [self.lift, self.lift],
+                     ["key 31 0", "key 31 0"], ["key 32 1"], ["touch 2"], ["touch 3 3:24575:4097"],
+                     [self.contact, self.contact], [(3, {"op": "commit", "text": "s"})]):
+            with self.subTest(sent=sent), self.assertRaises(RuntimeError):
+                focus_released(sent, self.lift, self.contact, skill)
 
     def test_stop_can_land_during_a_later_run(self):
         for count in (2, 3, 8):
