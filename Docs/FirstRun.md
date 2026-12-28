@@ -446,9 +446,22 @@ their signed sizes and hashes. The app saved the release and selected
 the same instance after relaunch. The ordinary settings still had 128 GB
 and no instance selected. We stopped before booting Android.
 
+Later that day, [run 52260233301](https://github.com/C-Nucifora/Emulatte/actions/runs/52260233301)
+also tested a missing chunk. The app kept the chunk it had already
+downloaded and finished the local install on retry.
+
+In [run 52261991021](https://github.com/C-Nucifora/Emulatte/actions/runs/52261991021),
+the mounted app used the HTTPS address and public key in its bundle.
+**Download Android** fetched a [signed test package](../Tests/Fixtures/https-setup)
+from the exact GitHub commit under test. The app unpacked five chunks
+into nine files in its usual image store. The saved manifest and signature
+matched the originals. Each file had the expected size and SHA-256.
+After relaunch, the same instance was selected and **Start Android**
+was available. These files contain synthetic data and cannot boot.
+
 We still need to open a notarised app from the Finder on a clean Mac,
-download Android over HTTPS, complete setup and open an app from a
-launcher it creates.
+download a real Android image over HTTPS, finish setup and open an app
+from a launcher it creates.
 
 ## Record each run
 

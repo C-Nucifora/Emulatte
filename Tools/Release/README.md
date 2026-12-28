@@ -310,7 +310,7 @@ On 26 December 2026 a test run [started Android through the packaged app's windo
 
 On 27 December the [Mac library started the bundled release engine](../../Docs/FirstRun.md#verified-starts-on-27-december-2026) with the GPU renderer. A test entry point supplied a local image folder on the first start and just the saved instance on the second. Both boots passed verification. A [second test](../../Docs/FirstRun.md#install-and-update-from-signed-packages) installed two signed local packages, went back before booting the update, applied it again and restarted.
 
-On 28 December the [mounted app](../../Docs/FirstRun.md#first-setup-from-the-disk-image) offered a local folder when the download check failed. It kept the 128 GB choice across a relaunch without creating any Android disks. The test ran the executable directly. The HTTPS download and first launch from the Finder remain untested.
+On 28 December the [mounted app](../../Docs/FirstRun.md#first-setup-from-the-disk-image) offered a local folder when the download check failed. It kept the 128 GB choice across a relaunch without creating any Android disks. In a separate run with `https_setup` enabled, the app installed a signed test package over HTTPS and selected the same instance after relaunch. Both tests ran the executable directly. The test package cannot boot. A first launch from the Finder with a real Android download remains untested.
 
 Waiting for the certificate.
 
