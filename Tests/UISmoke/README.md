@@ -290,7 +290,8 @@ sends Command-Delete.
   picture and its text. Uncovered, it subscribes again.
 * Close the game controls editor over Plum and resize Plum. In each case the
   simulator holds the next picture until “Waiting for Android…” appears. A
-  click during the first hold must never reach Android. Hold Shift across the
+  click during the first hold must show “Click again when the window is ready.”
+  It must never reach Android. Hold Shift across the
   second hold, release it and type S without clicking again. Check the engine
   receives the keys in order. Only the key window announces a wait. A click
   on a picture that has lost its input coordinates shows the message immediately.

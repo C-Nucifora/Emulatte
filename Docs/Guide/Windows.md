@@ -8,6 +8,8 @@ Each app opens in its own Mac window with its own Dock icon. You can have up to 
 
 Click inside the Android picture to tap. Hold the button down and drag to swipe. To scroll, click in the window first, then use the mouse wheel or slide two fingers on the trackpad. Right-click inside the picture to go back. In a game, [game controls](Controls.md) can give these buttons other jobs.
 
+After you uncover or resize a window, you may see **Waiting for Android…** over the last picture. If you clicked while the message was showing, wait for it to disappear and click again. Emulatte discards the first click because the controls may have moved.
+
 ## Get back to your app
 
 - Choose **Android > Back** to go back one screen. If you back out of the app, choose **File > Reopen App** to start it again in the same window. Clicking its Dock icon brings the window forward.
