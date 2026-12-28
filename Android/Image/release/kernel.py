@@ -1,5 +1,5 @@
 #!/usr/bin/env -S python3 -B
-"""Compare a finished release's kernel and modules with the pinned Android target files, offline."""
+"""Compare all three Linux kernels, kernel modules and U-Boot to the pinned Android builds offline."""
 
 import argparse
 from collections import Counter
@@ -18,6 +18,7 @@ from zlib import error as ZlibError
 import compare
 import images
 import remix
+import virtualization
 
 DLKM = ("system_dlkm", "vendor_dlkm")
 RAMDISK = "VENDOR_BOOT/RAMDISK/"
@@ -128,6 +129,7 @@ def main(argv):
     archive = cache / name
     remix.fetch(archive, *pins[name], offline=True)
     check_images(folder)
+    identity = compare.identity(folder)
     with tempfile.TemporaryDirectory(dir=work, prefix="kernel-") as tmp:
         os.chdir(tmp)
         os.environ.update(HOME=tmp, TMPDIR=tmp, TZ="UTC")
@@ -139,8 +141,11 @@ def main(argv):
             compare.out("fsck.erofs", f"--extract={part}", f"lp/{part}_a.img")
         modules = installed(scratch, compare.ramdisk_files(scratch, strict=True))
         facts = check(archive, (scratch / "boot/kernel").read_bytes(), modules)
+        facts["virtualization"] = virtualization.check(archive, scratch)
         os.chdir(work)
-    print(json.dumps(dict(kind="emulatte-image-kernel", format=1, identity=compare.identity(folder),
+    if compare.identity(folder) != identity:
+        raise ValueError("release images changed during the comparison")
+    print(json.dumps(dict(kind="emulatte-image-kernel", format=1, identity=identity,
                           targetFiles=name, targetFilesSha256=pins[name][0], **facts), indent=2))
 
 

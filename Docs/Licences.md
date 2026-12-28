@@ -200,7 +200,7 @@ The [generated kernel configuration](https://ci.android.com/builds/submitted/160
 
 ### The virtualisation module
 
-`com.android.virt.apex` is AOSP's virtualisation module. It is 67,112,960 bytes in `system`. A second module, `com.android.compos.apex` of 5,083,136 bytes, sits in `system_ext`.
+`com.android.virt.apex` is AOSP's virtualisation module. It takes 67,112,960 bytes in the original target files and 67,190,784 bytes in the test release after signing. A second module, `com.android.compos.apex` of 5,083,136 bytes, sits in `system_ext`.
 
 | Inside `com.android.virt.apex` | Version | Bytes |
 | --- | --- | --- |
@@ -215,6 +215,14 @@ The release tool re-signs the module. Anyone distributing it must also provide s
 - The [Cuttlefish U-Boot import](https://android.googlesource.com/device/google/cuttlefish_prebuilts/+/d82bb77122954374065da85ab805a4ff98e22d2e) names [build 16106771](https://ci.android.com/builds/submitted/16106771/u-boot_crosvm_aarch64/latest/raw/BUILD_INFO). It uses `platform/external/u-boot` at `9d63f7b17f6915f6fccf9f7941df675449466b27` and `qemu_arm64_defconfig` with the crosvm fragments. Its manifest SHA-256 is `ffa17e7bcf5a5b36193f7bee932906933ed06448362f94eaaaabac2e11fa3792`.
 - The 4,509,704-byte `system/etc/microdroid_crashdump_kernel` inside the Microdroid image identifies [crashdump build 14882719](https://ci.android.com/builds/submitted/14882719/kernel_crashdump_aarch64/latest/raw/BUILD_INFO). It uses `crashdump_defconfig` and `kernel/common` at `9d9c7472ef9e4400d2d360e19df0fade98591607`. Its manifest SHA-256 is `518b48dc0e706f0e4801957ef8356261144f599971be44fbe56d814041d2a0ed`. The Microdroid and crashdump targets for that build share a manifest but produce different kernels.
 - The Microdroid image also holds programs from e2fsprogs, which the userspace table covers, and its own `com.android.runtime` APEX.
+
+On 28 December 2026 the [offline comparison](../Android/Image/release/README.md#check-the-kernel-and-modules) matched all three binaries in both the target files and a release image signed with test keys. The links below give Android CI’s `multiple.intoto.jsonl` records. For the Microdroid kernel the signed boot descriptor covers 12,783,624 bytes. Signing changed the surrounding metadata. The other two hashes cover the complete files.
+
+| Android CI file | SHA-256 |
+| --- | --- |
+| [Microdroid Image](https://ci.android.com/builds/submitted/15373265/kernel_microdroid_aarch64/1/raw/multiple.intoto.jsonl) | `538cc3aa7b77117d15bf127846b7ee7da8893cf4db94ac84f66d9c7664105dc8` |
+| [Crash dump Image](https://ci.android.com/builds/submitted/14882719/kernel_crashdump_aarch64/1/raw/multiple.intoto.jsonl) | `045ecd68cd1e3272464621d3d95d72ffb76323a0ebf2a51fdf39909ea43dc5ec` |
+| [u-boot.bin](https://ci.android.com/builds/submitted/16106771/u-boot_crosvm_aarch64/1/raw/multiple.intoto.jsonl) | `0c667c876f822bc6effbec47d6b10489b8654f45364402450077134614095080` |
 
 The module cannot simply be removed. `android.app.SystemServiceRegistry` initialises it unconditionally, and Android would not boot. Android has its own reduced form of the module without the kernel, U-Boot and Microdroid. Whether our images can carry that form is an open question.
 

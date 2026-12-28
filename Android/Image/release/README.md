@@ -311,9 +311,21 @@ then compares every `.ko` path and hash in the vendor ramdisk,
 in two places counts twice in `copiesByPartition` and once in
 `distinctModuleHashes`.
 
-This checks the binaries we kept from Android. We still need to rebuild
-them from [source](../../../Docs/Licences.md#kernel-and-modules) and check
-the [two kernels and U-Boot in the virtualisation module](#licences) separately.
+The `virtualization` section covers the other two kernels and U-Boot. The
+command extracts `com.android.virt.apex` from both the pinned target files
+and the installed system. It opens the Microdroid image inside each copy
+to find the crash dump kernel. Both sets of binaries must match the
+[Android CI hashes](../../../Docs/Licences.md#the-virtualisation-module).
+
+For the Microdroid kernel, `fileSha256` includes verified boot metadata
+and changes when we sign the module again. The command checks the signature,
+the size in the footer and the signed digest. It compares `sha256` over
+the original kernel bytes with Android CI. For the crash dump kernel and
+U-Boot the comparison covers each entire file.
+
+A match identifies the binaries in this image. We still need to rebuild
+them from [source](../../../Docs/Licences.md#kernel-and-modules) and prepare
+the source and notices for distribution.
 
 ### Check notice coverage
 
