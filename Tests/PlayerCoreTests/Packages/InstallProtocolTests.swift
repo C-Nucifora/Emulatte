@@ -9,6 +9,36 @@
 
   @Suite("Guest installation", .timeLimit(.minutes(1)))
   struct InstallProtocolTests {
+    @Test(arguments: [false, true])
+    func incompatiblePackagesHaveNoReceipt(split: Bool) async throws {
+      let base = try makeAPK()
+      let part = try makeAPK(split: "config.fr")
+      let bundle = try zip([ZipFile("base.apk", base), ZipFile("fr.apk", part)])
+      try await withTemporaryFolder { folder in
+        let url = folder.appending(path: split ? "player.apks" : "player.apk")
+        try (split ? bundle : base).write(to: url)
+        let archive = try PackageArchive(url: url)
+        try await withGuest(
+          script: { guest in
+            _ = try guest.request()
+            _ = try guest.read(base.count + (split ? part.count : 0))
+            try guest.reply(#"{"v":1,"ok":true,"event":"installPrompt"}"#)
+            try guest.reply(#"{"v":1,"ok":false,"error":"install incompatible: private detail"}"#)
+          },
+          test: { client in
+            let prompt = GuestClient.InstallPrompt(supported: true) {}
+            do {
+              try await client.install(archive, prompt: prompt)
+              Issue.record("Android refused this package.")
+            } catch GuestError.rejected(let reason) {
+              let result = InstallResult.rejection(reason)
+              #expect(result.message == InstallResult.incompatible.message)
+              #expect(!result.complete)
+            }
+          })
+      }
+    }
+
     @Test(arguments: ["success", "locked", "aborted"])
     func promptIsNotAReceipt(_ outcome: String) async throws {
       let base = try makeAPK()

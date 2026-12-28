@@ -10,6 +10,12 @@ Read the detail under the message in **Installer**. You can review files while A
 | **Installation unavailable** | Read the compatibility warning. For a processor mismatch, get the arm64-v8a build. If the minimum Android API is too high, look for a compatible version. For unsupported asset packs, get a build that includes the packs at install time. |
 | **Choose an XAPK that includes the game data.** | Get the complete XAPK from the publisher. Don't select a loose OBB with the APK. |
 | **Installation was cancelled in Android.** | Choose **Install Again…** if offered and approve the new prompt in **Android System**. |
+| **Android says this app is incompatible with this device.** | Check which Android versions and hardware the publisher supports. Another version of the app may work. |
+| **Android couldn’t store this app.** | Check **Settings > Storage** in Android. Free up space there before you retry. |
+| **Android rejected this package as invalid.** | Get a fresh copy from the publisher. If you selected several APKs, check that they all belong to the same release. |
+| **Android found a conflict with an installed app.** | Check which version is installed and get the update from the same publisher. Removing the installed app can erase its data. |
+| **Android blocked the installation.** | Open **Android System** and check for a message about the block. |
+| **The installation timed out in Android.** | Click **Refresh Applications** and check the installed version before trying again. |
 | **No launcher listed for this package.** | The package has no entry in the app list. Check Android Settings before trying another installation. |
 
 If Android disconnects or Emulatte stops waiting, the installation may still finish. Click **Refresh Applications** and check the installed version before trying again. The same applies if you click **Cancel** after confirming in Android.

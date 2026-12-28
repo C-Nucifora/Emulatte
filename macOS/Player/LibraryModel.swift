@@ -412,9 +412,7 @@ final class LibraryModel: ObservableObject {
       } catch GuestError.installAborted {
         result = .declined
       } catch GuestError.rejected(let reason) {
-        // Older guests include the installer status only in the error text.
-        let aborted = reason == "install aborted" || reason.hasPrefix("install aborted:")
-        result = aborted ? .declined : .rejected
+        result = .rejection(reason)
       } catch {
         result = Task.isCancelled ? .cancelled : .unconfirmed
       }

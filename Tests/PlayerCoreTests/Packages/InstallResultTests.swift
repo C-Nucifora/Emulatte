@@ -54,6 +54,33 @@ struct InstallResultTests {
     #expect(InstallResult.interrupted.needsCheck)
   }
 
+  @Test func showsOnlyTheInstallerStatus() throws {
+    for (status, hint) in [
+      ("incompatible", "incompatible"), ("out of storage", "Free up space"),
+      ("invalid", "fresh copy"), ("conflict", "conflict"), ("blocked", "blocked"),
+      ("timed out", "timed out"), ("aborted", "cancelled in Android"),
+    ] {
+      for suffix in ["", ":", ": private detail\ninstall aborted: other"] {
+        let refusal = InstallResult.rejection("install " + status + suffix)
+        let message = try #require(refusal.message)
+        #expect(message.contains(hint))
+        #expect(!message.contains("private detail"))
+        #expect(!refusal.complete)
+        #expect(!refusal.needsCheck)
+      }
+    }
+  }
+
+  @Test func ignoresPartialOrEmbeddedInstallerStatuses() {
+    for text in [
+      "install incompatible build", "install invalidated", "install aborted by policy",
+      "install conflict ", "bad: install aborted", "install blocked\n", "install failed (status 99)",
+      "INSTALL INCOMPATIBLE", "install failed: install out of storage", "",
+    ] {
+      #expect(InstallResult.rejection(text).message == InstallResult.rejected.message)
+    }
+  }
+
   private func inspectedItems(_ urls: [URL]) throws -> [PackageItem] {
     try PackageArchive.inspectBatch(urls).map { url, result in
       _ = try result.get()
@@ -146,6 +173,13 @@ struct InstallResultTests {
       #expect(rejected == nil)
       #expect(items[0].result.complete)
       #expect(!items[1].result.complete)
+
+      let incompatible = items.recordInstall(.rejection("install incompatible: detail"), for: replacement)
+      #expect(incompatible == nil)
+      #expect(items[0].result.complete)
+      #expect(items[1].result.message?.contains("incompatible") == true)
+      #expect(!items[1].result.complete)
+      #expect(items[2].result.complete)
 
       let installed = items.recordInstall(.installed, for: replacement)
       #expect(installed == playerPackage)

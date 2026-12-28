@@ -8,11 +8,32 @@ public enum InstallResult: Sendable {
   case incomplete(GameDataFailure)
   case locked
   case declined
+  case incompatible
+  case outOfStorage
+  case invalidPackage
+  case conflict
+  case blocked
+  case timedOut
   case rejected
   case cancelled
   case unconfirmed
   case interrupted
   case gameDataInterrupted
+
+  /// Installer.java appends Android's private detail after a colon. Older
+  /// guests also report cancellation this way, without the aborted code.
+  package static func rejection(_ reason: String) -> Self {
+    switch reason.prefix(while: { $0 != ":" }) {
+    case "install aborted": .declined
+    case "install incompatible": .incompatible
+    case "install out of storage": .outOfStorage
+    case "install invalid": .invalidPackage
+    case "install conflict": .conflict
+    case "install blocked": .blocked
+    case "install timed out": .timedOut
+    default: .rejected
+    }
+  }
 
   public var complete: Bool {
     if case .installed = self { return true }
@@ -38,8 +59,20 @@ public enum InstallResult: Sendable {
       "Unlock Android in the Android System window, then try installing again. The transfer will start over."
     case .declined:
       "Installation was cancelled in Android."
+    case .incompatible:
+      "Android says this app is incompatible with this device. Check the publisher’s requirements."
+    case .outOfStorage:
+      "Android couldn’t store this app. Free up space in Android and try again."
+    case .invalidPackage:
+      "Android rejected this package as invalid. Get a fresh copy from the publisher."
+    case .conflict:
+      "Android found a conflict with an installed app. Check the installed version and where the update came from."
+    case .blocked:
+      "Android blocked the installation. Check for a message in Android System."
+    case .timedOut:
+      "The installation timed out in Android. Check the installed version before trying again."
     case .rejected:
-      "Android declined the installation. Check the app's requirements and your free space in Android."
+      "Android declined the installation. Check the app’s requirements and the files you selected."
     case .cancelled:
       "Emulatte stopped waiting. Android may still finish an installation you confirmed."
     case .unconfirmed:
