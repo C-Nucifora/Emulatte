@@ -24,7 +24,7 @@ private struct Signing: SignatureChecking {
 @MainActor
 struct ImageSourceTests {
   private func source(
-    _ fixture: Fixture, _ server: Server, minimum: Int = 1, index: Int = 1, androidKey: String? = nil,
+    _ fixture: Fixture, _ server: any ImageTransport, minimum: Int = 1, index: Int = 1, androidKey: String? = nil,
     appVersion: String = "1.2.0"
   ) throws -> ImageSource {
     let info: [String: Any] = [
@@ -230,6 +230,86 @@ struct ImageSourceTests {
     #expect(selected != nil)
     let chunks = await server.requests.chunks
     #expect(chunks.first?.value(forHTTPHeaderField: "Range") == "bytes=10-")
+  }
+
+  @Test func checkAgainResumesTheFirstDownload() async throws {
+    let fixture = try Fixture()
+    var server = try fixture.make()
+    server.interruptFirstDownload = true
+    let first = try source(fixture, server)
+    let model = ImageSourceModel(source: first)
+    let instances = InstanceStore(support: first.support)
+    var settings = RuntimeConfiguration()
+    var failures = 0
+    await model.check(instance: nil)
+    let offer = try #require(model.offer)
+    let initial = model.install(settings: settings, onFailure: { failures += 1 }) { _, _, _ in
+      Issue.record("The interrupted download selected an instance")
+    }
+    try await finishInstall(initial)
+    #expect(failures == 1 && !model.installing && !model.cancelling)
+    #expect(model.offer == nil && model.message == ImageSourceModel.explain(ImageStoreError.download))
+    #expect(instances.entries().isEmpty)
+    #expect(!FileManager.default.fileExists(atPath: first.images.path))
+    #expect(!FileManager.default.fileExists(atPath: first.root.appending(path: "Staging").path))
+    let part = first.root.appending(path: "Chunks/" + server.firstChunk + ".part")
+    #expect(try Data(contentsOf: part) == server.files[server.firstChunk]?.prefix(10))
+    let attempts = await server.requests.chunks.count
+    #expect(attempts == 3)
+
+    // Check Again uses the same model and fetches a fresh signed offer.
+    await model.check(instance: nil)
+    #expect(model.message == nil && model.offer?.release == offer.release)
+    var created: InstanceFolder?
+    let retry = model.installForStart(settings: settings, onFailure: { failures += 1 }) {
+      images, selection, updated, folder in
+      #expect(!updated && settings.selection == nil)
+      created = folder
+      settings.images = images
+      settings.selection = selection
+    }
+    try await finishInstall(retry)
+    #expect(failures == 1 && model.message == nil && model.offer == nil && !model.installing)
+    let chunks = await server.requests.chunks
+    let resumed = try #require(chunks.dropFirst(attempts).first)
+    #expect(resumed.url == chunks.first?.url)
+    #expect(resumed.value(forHTTPHeaderField: "Range") == "bytes=10-")
+    let selection = try #require(settings.selection)
+    try #require(created).check(instances.directory(selection.id))
+    #expect(instances.entries().map(\.instance) == [selection.id])
+
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    settings.save(in: defaults)
+    let saved = try #require(RuntimeConfiguration.saved(in: defaults))
+    #expect(saved.selection == selection)
+    let next = try source(fixture, server)
+    let images = try #require(saved.images)
+    #expect(try ImageSource.release(of: images, source: next, support: first.support) == offer.release)
+    let relaunched = ImageSourceModel(source: next)
+    await relaunched.check(instance: try snapshot(next, selection))
+    #expect(relaunched.message == nil && relaunched.offer == nil)
+    #expect(await server.requests.chunks.count == chunks.count)
+    #expect(instances.entries().map(\.instance) == [selection.id])
+  }
+
+  @Test func offlineCheckLeavesInstalledImagesAvailable() async throws {
+    let fixture = try Fixture()
+    let online = try source(fixture, try fixture.make())
+    let settings = try await install(online)
+    let selected = try #require(settings.selection)
+    let offline = try source(fixture, Refusing(code: .notConnectedToInternet))
+    let model = ImageSourceModel(source: offline)
+    await model.check(instance: try snapshot(offline, selected))
+    #expect(model.message == "Emulatte couldn’t check for Android updates. Check your connection and try again.")
+    #expect(!model.checking && model.offer == nil)
+    let release = try ImageSource.release(of: offline.images, source: offline, support: offline.support)
+    #expect(release?.version == "test-1")
+
+    await model.check(instance: nil)
+    #expect(model.message == "Emulatte couldn’t check the Android download. Check your connection and try again.")
+    #expect(!model.checking && model.offer == nil)
   }
 
   /// A server that neither answers nor hangs up, behind a transport that ignores

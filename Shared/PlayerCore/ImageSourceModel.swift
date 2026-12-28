@@ -67,6 +67,10 @@ public final class ImageSourceModel {
         source.recovered = (instance.id, note)
         onRecovery()
       }
+    case .failure(ImageStoreError.download):
+      message = instance == nil
+        ? "Emulatte couldn’t check the Android download. Check your connection and try again."
+        : "Emulatte couldn’t check for Android updates. Check your connection and try again."
     case .failure(let error): message = Self.explain(error)
     }
   }
