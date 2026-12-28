@@ -300,6 +300,25 @@ class Tree(Scratch):
             "# ro.build.type=userdebug",
         ])
 
+    def test_build_number_does_not_change_android_or_rollback_versions(self):
+        for build in ("17", "2026", "12", "05", "1796428800"):
+            with self.subTest(build=build):
+                def properties(number):
+                    fingerprint = f"generic/aosp_player_cf_arm64/player_arm64:17/CP4A.261205.010/{number}:user/test-keys"
+                    description = f"generic_system-user 17 CP4A.261205.010 {number} test-keys"
+                    return (f"ro.product.build.fingerprint={fingerprint}\n"
+                            f"ro.build.description={description}\n"
+                            f"ro.build.display.id={description}\n"
+                            f"ro.vendor.build.version.incremental={number}\n"
+                            "ro.build.id=CP4A.261205.010\n"
+                            "avb_boot_add_hash_footer_args=--prop com.android.build.boot.os_version:17 "
+                            f"--prop com.android.build.boot.fingerprint:{fingerprint} "
+                            "--prop com.android.build.boot.security_patch:2026-12-05 --rollback_index 1796428800\n")
+
+                expected = properties(build + ".3")
+                self.assertEqual(target.identify(properties(build), build, 3), expected)
+                self.assertEqual(target.identify(expected, build, 3), expected)
+
     def test_properties_turn_debugging_off(self):
         self.write("SYSTEM/build.prop", "ro.debuggable=1\nro.build.type=userdebug\n"
                    "persist.sys.usb.config=adb\ndalvik.vm.lockprof.threshold=500\n")

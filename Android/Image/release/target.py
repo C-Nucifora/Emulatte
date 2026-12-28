@@ -84,11 +84,21 @@ def precompile(fs, policy):
 
 def identify(text, build, version):
     """Name the player in property lines or AVB arguments and call the variant user."""
-    def words(value):
+    release = f"{build}.{version}"
+
+    def words(key, value):
         for old, new in zip(STOCK, PLAYER):
             value = re.sub(rf"(?<![\w]){old}(?![\w])", new, value)
         value = re.sub(r"(?<![a-z])userdebug(?![a-z])", "user", value)
-        return re.sub(rf"(?<![\d.]){build}(?![\d.])", f"{build}.{version}", value)
+        # The same number can occur in the OS version, patch date or rollback index.
+        if key.endswith(".version.incremental") and value == build:
+            return release
+        if key.endswith((".description", ".display.id")):
+            # AOSP uses "product-variant release build_id build_number tags".
+            return re.sub(rf"^(\S+\s+\S+\s+\S+\s+){re.escape(build)}(?=\s|$)", rf"\g<1>{release}", value)
+        if key.endswith(".fingerprint") or key.startswith("avb_"):
+            return value.replace(f"/{build}:user/", f"/{release}:user/")
+        return value
 
     lines = []
     for line in text.splitlines():
@@ -96,7 +106,7 @@ def identify(text, build, version):
         if sep and re.fullmatch(r"ro\.(product\.)?(\w+\.)?(name|device|build\.(\w+\.)*"
                                 r"(type|fingerprint|flavor|description|id|incremental))|"
                                 r"avb_\w+_args|build_type", key):
-            line = key + sep + words(value)
+            line = key + sep + words(key, value)
         lines.append(line)
     return "\n".join(lines) + "\n"
 
