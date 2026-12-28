@@ -357,12 +357,18 @@ def _resolve_class_name(package: str, name: str) -> str:
 
 
 def _abis_in_zip(archive: zipfile.ZipFile) -> set[str]:
+    """Android 17's NativeLibraryHelper counts native tools as well as .so files."""
     abis: set[str] = set()
-    for name in archive.namelist():
-        if name.startswith("lib/") and name.endswith(".so"):
-            parts = name.split("/")
-            if len(parts) == 3 and parts[1]:
-                abis.add(parts[1])
+    for info in archive.infolist():
+        name = info.orig_filename
+        match = re.fullmatch(r"lib/([^/]+)/[A-Za-z0-9+,._=-]+", name)
+        if not match:
+            continue
+        # ZIP bit 11 selects UTF-8. Otherwise zipfile decodes one byte per character.
+        size = len(name.encode("utf-8")) if info.flag_bits & 0x800 else len(name)
+        # ApkParsing.cpp requires at least 14 bytes. PATH_MAX includes the trailing NUL.
+        if 14 <= size < 4096:
+            abis.add(match[1])
     return abis
 
 

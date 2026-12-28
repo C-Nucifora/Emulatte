@@ -68,6 +68,12 @@ warning. Only a device run can establish which graphics path the app uses.
 The predictor applies the same rules to every app, including entries marked
 `expected_failure` in [apps.json](apps.json).
 
+`inspect_apk.py` follows [Android 17's filename rules](https://android.googlesource.com/platform/frameworks/base/+/008444ab4b0b846a884dcbe6de97d8d5cd4e7451/libs/androidfw/ApkParsing.cpp#36).
+Tools such as `lib/x86/ffmpeg` count toward the ABI check alongside `.so` files.
+For APKS and XAPK, the predictor uses the `abis` list from all APKs in the archive.
+[Android checks only the APKs sent for installation](https://android.googlesource.com/platform/frameworks/base/+/008444ab4b0b846a884dcbe6de97d8d5cd4e7451/core/java/com/android/internal/content/NativeLibraryHelper.java#234).
+To predict a specific split install, inspect a bundle containing just those APKs.
+
 ## Install checks on 28 December 2026
 
 We checked ten signed APKs without executable code on the Android 17

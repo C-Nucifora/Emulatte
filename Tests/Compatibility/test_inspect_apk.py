@@ -21,6 +21,7 @@ if str(COMPAT_DIR) not in sys.path:
     sys.path.insert(0, str(COMPAT_DIR))
 
 import inspect_apk  # noqa: E402
+import predict  # noqa: E402
 
 
 ANDROID_NS = "http://schemas.android.com/apk/res/android"
@@ -404,6 +405,53 @@ class TestInspectApk(unittest.TestCase):
         self.assertEqual(split_res["package_name"], "org.example.split")
         self.assertEqual(split_res["abis"], ["arm64-v8a"])
         self.assertEqual(split_res["native_code"], "arm64-v8a")
+
+    def test_native_tools_change_the_abi_prediction_across_apks(self):
+        base = self.root / "base.apk"
+        with zipfile.ZipFile(base, "w") as zf:
+            zf.writestr("AndroidManifest.xml", build_axml(make_manifest_tree()))
+            zf.writestr("lib/x86/ffmpeg", b"")  # Exactly 14 bytes in the path.
+
+        split = io.BytesIO()
+        with zipfile.ZipFile(split, "w") as zf:
+            zf.writestr("lib/arm64-v8a/ffmpeg", b"")
+        bundle = self.root / "bundle.apks"
+        with zipfile.ZipFile(bundle, "w") as zf:
+            zf.write(base, "base.apk")
+            zf.writestr("config.en.apk", split.getvalue())
+            zf.writestr("lib/x86_64/ffmpeg", b"")  # Outside the APKs.
+
+        report = {"schema": 2, "build": {"sdk": 37, "abis": ["arm64-v8a"]}}
+        for path, abis, native, status in (
+            (base, ["x86"], "unsupported", predict.STATUS_FAIL),
+            (bundle, ["arm64-v8a", "x86"], "arm64-v8a", predict.STATUS_RUN),
+        ):
+            with self.subTest(path=path.name):
+                app = inspect_apk.inspect_apk(path)
+                self.assertEqual(app["abis"], abis)
+                self.assertEqual(app["native_code"], native)
+                result = predict.predict_app({"id": "sample", **app}, report)
+                self.assertEqual(result["status"], status)
+
+    def test_android_native_entry_names_and_path_lengths(self):
+        path = self.root / "paths.apk"
+        with zipfile.ZipFile(path, "w") as zf:
+            zf.writestr("AndroidManifest.xml", build_axml(make_manifest_tree()))
+            for name in (
+                "lib/x86/aa.so",  # 13 bytes.
+                "lib/é/ffmpeg1",  # 14 bytes in UTF-8, 13 characters.
+                "lib/armeabi-v7a/A0+,-.=_",
+                "lib/x86_64/".ljust(4095, "x"),
+                "lib/arm64-v8a/".ljust(4093, "x") + ".so",  # 4096 bytes.
+                "lib/arm64-v8a/",
+                "lib/arm64-v8a/subdir/libnested.so",
+                "lib/arm64-v8a/libbad name.so",
+                "lib/arm64-v8a/libcafé.so",
+            ):
+                zf.writestr(name, b"")
+        result = inspect_apk.inspect_apk(path)
+        self.assertEqual(result["abis"], ["armeabi-v7a", "x86_64", "é"])
+        self.assertEqual(result["native_code"], "unsupported")
 
     def test_inspects_gles_feature_versions_textures_screens_and_libraries(self):
         tree = (
