@@ -52,6 +52,10 @@ let package = Package(
       dependencies: ["AccessibilityBridge", "EngineClient", "PlayerCore", "PlayerInput"],
       path: "Tests/AccessibilityWindowProbe"),
     .executableTarget(
+      name: "GameControlsProbe",
+      dependencies: ["EngineClient", "GameControls", "PlayerCore", "PlayerInput"],
+      path: "Tests/GameControlsProbe"),
+    .executableTarget(
       name: "VirtualWindowProbe",
       dependencies: ["EngineClient", "PlayerCore", "PlayerInput", "PlayerWindows"],
       path: "Tests/VirtualWindowProbe"),

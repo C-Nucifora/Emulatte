@@ -54,11 +54,13 @@ The same day, the [hosted window tests](Tests/UISmoke/README.md) and a review of
 
 A [later test run](Docs/FirstRun.md#third-window-session-on-26-december-2026) on the same Mac removed the older instance through the app. Android logged all 23 Mac key presses in Calculator. Resizing with the aspect ratio locked worked, and a recorded two-tap macro entered "86" four times out of four. Android Settings showed "128 GB total, 60 GB used" on an older 64 GiB disk because Android rounds up the combined size of the system and data filesystems. New instances account for [how Android rounds storage](Docs/Instances.md#android-storage).
 
-The hosted tests use a simulated guest. These checks still need a Mac running a real Android guest.
+On 28 December, a [headless game test](Tests/Lab/README.md#check-game-controls) on the M3 Pro held a joystick while tapping a second control. Android saw both touches, the separate releases and both fingers lifting on simulated focus loss.
+
+The hosted window tests use a simulated guest. These checks still need a Mac running a real Android guest.
 
 - Using VoiceOver to navigate Android apps
 - Downloading the Android image on first run
-- Game controls beyond the two-tap macro
+- Playing a game with a physical keyboard or controller and switching Mac windows while a control is held
 
 ### Lab runs on 26 December 2026
 

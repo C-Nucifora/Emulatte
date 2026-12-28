@@ -1,0 +1,96 @@
+"""Replay the test game's MotionEvents without an Android device."""
+
+from contextlib import redirect_stdout
+import io
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+import lab
+import lab_controls
+from lab_controls import observed
+
+
+def gestures():
+    # Android can reorder the pointer array. Follow the IDs and the action index.
+    centre = "7 158.4 1100"
+    stick = "7 158.4 1013.6"
+    skill = "3 525.6 1100"
+    both = [
+        f"0 0 1 {centre}",
+        "2 0 1 7 158.4 1060",
+        f"2 0 1 {stick}",
+        f"5 0 2 {skill} {stick}",
+        f"2 0 2 {stick} {skill}",
+    ]
+    rows = both + [f"6 1 2 {stick} {skill}", f"1 0 1 {stick}"]
+    rows += both + [f"6 0 2 {stick} {skill}", f"1 0 1 {skill}"]
+    return ["ready 42 720 1280"] + [
+        f"touch {i} 42 {100 + i} {row}" for i, row in enumerate(rows, 1)]
+
+
+class GameControlsTests(unittest.TestCase):
+    def test_waits_for_the_last_finger(self):
+        rows = gestures()
+        self.assertEqual([observed(rows[:n], 42) for n in range(len(rows) + 1)],
+                         [-1, 0, 1, 1, 2, 3, 3, 4, 5, 6, 6, 7, 8, 8, 9, 10])
+
+    def test_rejects_misrouted_missing_or_changed_input(self):
+        for row, old, new in [
+            (0, "720", "640"), (1, "42", "43"), (2, "102", "99"), (3, "touch 3", "touch 4"),
+            (3, "158.4", "190"), (4, "5 0 2", "5 1 2"), (4, "525.6", "226"),
+            (4, "3 525", "7 525"), (5, "7 158", "8 158"), (5, "2 0 2", "2 1 2"),
+            (6, "6 1 2", "6 0 2"),
+            (7, "1 0 1", "3 0 1"), (13, "6 0 2", "3 0 2"), (14, "3 525", "7 525"),
+        ]:
+            with self.subTest(row=row, change=new):
+                rows = gestures()
+                self.assertIn(old, rows[row])
+                rows[row] = rows[row].replace(old, new)
+                with self.assertRaises(ValueError):
+                    observed(rows, 42)
+
+    def test_leaves_running_game_alone(self):
+        args = SimpleNamespace(controls_probe=Path(sys.executable))
+        fixture = Mock()
+        fixture.screens.return_value = {0: {}}
+        with patch("lab_controls.adb", side_effect=["0", "458"]) as adb:
+            with self.assertRaisesRegex(ValueError, "already running"):
+                lab_controls.run(fixture, args, self.fail)
+        fixture.panel.assert_not_called()
+        self.assertEqual(adb.call_count, 2)
+
+    def test_cleans_up_when_game_reports_the_wrong_display(self):
+        args = SimpleNamespace(controls_probe=Path(sys.executable), timeout=1)
+        fixture = Mock()
+        cleanup = []
+
+        def panel(stack, port):
+            stack.callback(cleanup.append, ("remove", port))
+            return 42
+
+        def adb(args, *command):
+            if command[0] == "logcat":
+                return "other ready 42 720 1280\ntrial ready 43 720 1280"
+            if command[1:3] == ("am", "force-stop"):
+                cleanup.append(command)
+            if command[1:3] == ("am", "start"):
+                return "Status: ok"
+            return "0" if command[-1] == "get-current-user" else ""
+
+        fixture.panel.side_effect = panel
+        fixture.screens.side_effect = [{0: {}}, {0: {}, 1: {"id": 42, "rotation": 0}}]
+        with patch("lab_controls.adb", side_effect=adb), patch("lab_controls.uuid.uuid4") as uuid:
+            uuid.return_value.hex = "trial"
+            with self.assertRaisesRegex(ValueError, "Unexpected game display"):
+                lab_controls.run(fixture, args, self.fail)
+        self.assertEqual(cleanup, [
+            ("shell", "am", "force-stop", "--user", "0", lab_controls.GAME), ("remove", 1)])
+
+    def test_preview_needs_no_device(self):
+        with redirect_stdout(io.StringIO()) as out:
+            lab.main(["cases", "controls", "--dry-run"])
+        self.assertIn("ControlsActivity", out.getvalue())
+        self.assertIn("focus loss", out.getvalue())

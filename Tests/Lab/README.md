@@ -15,6 +15,7 @@ even if someone renames or signs the APKs again.
 | Large tree and file worker | Pause a large snapshot and a write to the lab's zero-filled file during a PIN lock |
 | Save checks | Save, cancel, lock, reopen and pass on files in a [shared Mac folder](folder-saves.md). [Check loop recovery and file limits](guest-limits.md) |
 | Frame pacing | Compare the same drawing loop in the lab app and a permission-free test game |
+| [Game controls](#check-game-controls) | Hold a joystick while tapping a skill and check both fingers lift when the game loses focus |
 
 The only app permission is `android.permission.POST_NOTIFICATIONS`. The lock
 case posts public synthetic notifications before, during and after lock.
@@ -393,6 +394,40 @@ For both JPEGs, set `DateTimeOriginal` in the EXIF IFD to
 `2020:01:02 03:04:05`. Set `OffsetTimeOriginal` to `+00:00` only on
 `capture.jpg`. Add no other metadata. Write `plain text` followed by a
 single LF byte to `text.jpg`.
+
+## Check game controls
+
+Use a fresh [development guest](install.md) with the matching lab bundle.
+Leave the Mac app closed, user 0 unlocked and no app displays attached.
+Use the private runtime and adb connection for that guest. Two guests can
+have the same build fingerprint. Set `SOURCE` to this checkout.
+
+From the extracted bundle on an Apple silicon Mac, preview the steps,
+build the Mac probe and install the test game.
+
+```sh
+python3 -B "$SOURCE/Tests/Acceptance/lab.py" cases controls --dry-run
+swift build --package-path "$SOURCE" --product GameControlsProbe
+BIN=$(swift build --package-path "$SOURCE" --show-bin-path)
+adb -s "$SERIAL" install -t EmulattePacingGame.apk
+python3 -B "$SOURCE/Tests/Acceptance/lab.py" --runtime "$RUNTIME" --adb "$SERIAL" \
+  cases controls --controls-probe "$BIN/GameControlsProbe"
+```
+
+The probe uses the **Movement and Skills** preset. It presses W, advances
+the joystick, presses K, then releases K and W in turn. It repeats the
+gesture and signals focus loss while both keys are down. The runner waits
+for the test game's touch events between steps. It checks the display,
+finger IDs, order of release and positions within two display pixels.
+On focus loss either finger can lift first. Both must lift before the probe
+disconnects. The runner stops the test game and removes its panel.
+Discard the guest when finished.
+
+On 28 December 2026, Android 17 reported all ten events on each of two
+successive displays on an M3 Pro. Both runs used the Mac app's key routing,
+touch mapping and engine connection. The probe supplied the key events
+and focus change directly. Physical keyboard input, switching Mac windows
+and how a particular game responds still need separate checks.
 
 ## Measure frame pacing
 

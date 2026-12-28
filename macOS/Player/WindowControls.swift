@@ -38,7 +38,7 @@ final class WindowControls {
   var placementChanged: (() -> Void)?
   func alignPlacement() { editor?.alignPlacement() }
 
-  private var contacts: [Int: TouchContact] = [:]
+  private let touches: GameTouches
   /// Gets a problem with the saved profile. The app still opens.
   var onError: ((any Error) -> Void)?
 
@@ -52,6 +52,7 @@ final class WindowControls {
   init(input: InputView, control: EngineControl) {
     self.input = input
     self.control = control
+    touches = GameTouches(send: input.setGameContacts)
   }
 
   var hasControls: Bool { session?.profile.controls.isEmpty == false }
@@ -97,7 +98,7 @@ final class WindowControls {
     guard
       let session = try? ControlsSession(
         profile: profile, width: input.sourceSize.width, height: input.sourceSize.height,
-        sink: self, toggleKey: ControlsEvents.toggleKey)
+        sink: touches, toggleKey: ControlsEvents.toggleKey)
     else { return }
     session.setEnabled(defaults.object(forKey: WindowStateKeys.usesGameControls) as? Bool ?? true)
     let events = ControlsEvents(session: session, view: input)
@@ -241,22 +242,6 @@ final class WindowControls {
     guard let session, let events, session.usesController else { return false }
     _ = events.controller(ControllerState(report))
     return true
-  }
-}
-
-extension WindowControls: ControlsSink {
-  func touchDown(contact id: Int, x: Double, y: Double) {
-    contacts[id] = TouchContact(id: UInt32(id), x: x, y: y)
-  }
-
-  func touchMove(contact id: Int, x: Double, y: Double) {
-    touchDown(contact: id, x: x, y: y)
-  }
-
-  func touchUp(contact id: Int, x: Double, y: Double) { contacts[id] = nil }
-
-  func touchesDidChange() {
-    input.setGameContacts(contacts.keys.sorted().compactMap { contacts[$0] })
   }
 }
 
