@@ -30,10 +30,13 @@ behave differently. The phone keeps both AppSearch VM properties.
 checks for a manager and a supported VM type. Expect local storage in both
 builds. Test it on the guest.
 
-The omitted makefile also requests a VM tracing port and sets
-`PRODUCT_FSVERITY_GENERATE_METADATA`. Record the resolved values, build
-manifests and `.fsv_meta` files on each build. Check every surviving pair.
-Keep package signing and Android Verified Boot enabled in both.
+The comparison drops the VM tracing port but keeps
+`PRODUCT_FSVERITY_GENERATE_METADATA := true`. The full phone inherits
+that setting from the AVF makefile. The comparison sets it directly.
+[Soong](https://android.googlesource.com/platform/build/soong/+/dd2b84ae971545ef09410d658e19cc83722e4c9a/fsgen/filesystem_creator.go#977)
+uses it to generate integrity metadata for framework files and boot inputs
+independently of CompOS. Keep package signing and Android Verified Boot
+enabled in both builds.
 
 ## A reference from the same Android build
 
@@ -70,7 +73,8 @@ Run these commands from the AOSP root with `PLAYER` set as in the normal build.
 2. In the second shell, choose a different number and a new directory, for
    example `export BUILD_NUMBER=10002 OUT_DIR=out-reduced`. Run
    `player_patches apply reduced-virt`. Inspect the phone makefile diff.
-   Only the player should skip the AVF settings.
+   Only the player should skip the AVF makefile and set the metadata flag
+   directly.
 3. For each build, after selecting its variables and patches, run the block
    below. Stop on any error. Retain the reports even if the archive fails
    inspection. The two runs must never share a distribution directory.
@@ -117,8 +121,16 @@ python3 -B "$PLAYER/Android/Image/release/check_virt.py" "$archive" \
 The command checks the module, signing hook, companion packages, feature
 file, tracing port and isolated compilation setting. It lists the sizes of
 the extracted files. A null size denotes a link. Review the AppSearch
-properties and fs-verity counts against the full build. Investigate any
-unexpected file in the reduced module, including new libraries.
+properties against the full build. Investigate any unexpected file in
+the reduced module, including new libraries.
+
+Check that both builds resolve `PRODUCT_FSVERITY_GENERATE_METADATA` to
+`true`. Before signing, check the system and system_ext build manifest
+APKs, their `.idsig` files and each covered file's `.fsv_meta`. Compare
+paths and link targets. Two of the 232 entries on the reference phone
+cover CompOS code, so totals can differ. The [CI signing tool](release/README.md#what-it-does)
+regenerates metadata from the installed files and checks each pair.
+The source signing path still needs the same check.
 
 To repeat just the module check on a signed image, pass the extracted
 `com.android.virt.apex` in place of the ZIP. The report then has

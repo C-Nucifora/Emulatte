@@ -193,7 +193,7 @@ class RepackParity(unittest.TestCase):
         self.assertIn(key, (GUEST / "sepolicy/private/property_contexts").read_text().split())
 
     @unittest.skipUnless(shutil.which("make"), "requires make")
-    def test_only_the_comparison_skips_the_virtualization_settings(self):
+    def test_only_the_comparison_skips_virtualization_and_keeps_fsverity(self):
         phone = "vsoc_arm64_only/phone/aosp_cf.mk"
         avf = "packages/modules/Virtualization/apex/product_packages.mk"
         patch = IMAGE / "cuttlefish-reduced-virt.patch"
@@ -209,13 +209,18 @@ class RepackParity(unittest.TestCase):
                 if stage != "original":
                     flag = "--apply" if stage == "comparison" else "--reverse"
                     subprocess.run(["git", "apply", flag, patch], cwd=temp, check=True)
-                script = f"inherit-product = $(info $(strip $(1)))\ninclude {phone}\nall: ; @:\n"
+                # Record inherited makefiles separately from direct assignments in the phone product.
+                script = ("PRODUCT_FSVERITY_GENERATE_METADATA :=\nPRODUCT_AVF_ENABLED :=\n"
+                          f"inherit-product = $(info $(strip $(1)))\ninclude {phone}\n"
+                          "$(info fsverity=$(PRODUCT_FSVERITY_GENERATE_METADATA))\n"
+                          "$(info avf=$(PRODUCT_AVF_ENABLED))\nall: ; @:\n")
                 for product in ("aosp_player_cf_arm64", "aosp_player_cf_arm64_microg", "aosp_cf_arm64_only_phone"):
                     with self.subTest(product=product, stage=stage):
                         result = subprocess.run(["make", "-s", "-f", "-", f"TARGET_PRODUCT={product}"],
                                                 input=script, cwd=temp, check=True, capture_output=True, text=True)
                         reduced = stage == "comparison" and product == "aosp_player_cf_arm64"
-                        self.assertEqual(result.stdout.splitlines(), [vendor] if reduced else [vendor, avf])
+                        expected = [vendor, "fsverity=true"] if reduced else [vendor, avf, "fsverity="]
+                        self.assertEqual(result.stdout.splitlines(), expected + ["avf="])
             self.assertEqual(path.read_text(), original)
         self.assertNotIn(phone, (IMAGE / "cuttlefish.patch").read_text())
         self.assertNotIn(patch.name, (TOOL / "payload.json").read_text())
