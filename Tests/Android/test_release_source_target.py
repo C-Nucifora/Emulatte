@@ -74,6 +74,14 @@ def player():
         "VENDOR/apex/" + COMPOSER: "composer", "BOOT/kernel": "kernel", "INIT_BOOT/RAMDISK/init": "init",
         "VENDOR_BOOT/RAMDISK/lib/modules/early.ko": "module",
         "VENDOR_BOOT/RAMDISK/prop.default": system + product + "ro.build.type=user\n",
+        "VENDOR/etc/init/seriallogging.rc": "service seriallogging /system/bin/logcat -b all -f /dev/hvc2\n",
+        "VENDOR/etc/init/init.cutf_cvm.rc": ("on boot\n    start socket_vsock_proxy\n"
+                                             "service socket_vsock_proxy /vendor/bin/socket_vsock_proxy\n"
+                                             "service vendor.dumpstate-default /vendor/bin/dumpstate\n"),
+        "PRODUCT/etc/init/init.rc": "service tombstone_transmit /product/bin/tombstone_transmit\n",
+        "VENDOR/bin/socket_vsock_proxy": "proxy",
+        "PRODUCT/bin/tombstone_transmit": "transmit",
+        "SYSTEM/bin/logcat": "logcat",
         "SYSTEM/etc/fstab.postinstall": system_other.STOCK,
         "PRODUCT/etc/security/avb/system_other.avbpubkey": "public",
     }
@@ -146,6 +154,19 @@ class SourceTarget(unittest.TestCase):
         self.assertEqual(signing["nonPlatformRepackOverlays"], ["SYSTEM_EXT/overlay/" + OVERLAY])
         self.assertEqual(self.path.read_bytes(), before)
         self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    def test_service_preview_checks_all_scripts_and_preserves_the_input(self):
+        self.write()
+        before = self.path.read_bytes()
+        plan = self.cli(0)["services"]
+        self.assertEqual(plan["seriallogging"]["programAction"], "keep")
+        self.assertEqual(plan["socket_vsock_proxy"]["scriptAction"], "edit")
+        self.assertEqual(plan["tombstone_transmit"]["scriptAction"], "delete")
+        self.assertEqual(self.path.read_bytes(), before)
+        self.files["VENDOR_BOOT/RAMDISK/init.extra.rc"] = "on boot\n    start seriallogging\n"
+        self.write()
+        self.assertIn("VENDOR_BOOT/RAMDISK/init.extra.rc would still start seriallogging",
+                      self.cli(1)["blockers"])
 
     def test_empty_ota_list_selects_only_the_mapped_default(self):
         for value in ("", "  \n", DEFAULT + ".x509.pem"):

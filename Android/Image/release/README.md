@@ -76,6 +76,14 @@ checks paths, partitions and signing records before listing these files.
 It leaves the input ZIP untouched. Other presigned packages still need a
 replacement key.
 
+The `services` section previews the removal of the [three Cuttlefish
+services](#services-that-report-to-the-host) that forward logs, debug
+connections and crash reports. It checks the programs and declarations,
+then checks the remaining init scripts for commands that would still
+launch them. It keeps Android's shared `logcat` program. This check reads
+the scripts in the target files. The image audit checks the installed
+services again, including those inside APEX packages.
+
 The `policy` section covers the split SELinux policy. For system,
 system_ext and product, the inspector hashes each CIL file followed by
 its mapping and checks the result against both the partition and ODM

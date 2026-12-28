@@ -353,6 +353,7 @@ def inspect(path, build_number=None):
             if {APK, APEX} <= files:
                 report["signing"] = signing(archive, files, manifest, blockers)
             report["policy"] = source_policy.inspect(archive, files, blockers)
+            report["services"] = services.inspect_source(archive, files, blockers)
             if USERDATA in files:
                 # release.assemble copies this exact template. The signer skips userdata.
                 report["userdataSha256"] = remix.sha256(ZipPath(archive, USERDATA))
