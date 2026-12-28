@@ -1,7 +1,7 @@
 """Drive the automatic fixture runner over simulator sockets with synthetic Android callbacks."""
 
 from argparse import Namespace
-from contextlib import contextmanager, ExitStack, nullcontext, redirect_stdout
+from contextlib import contextmanager, ExitStack, nullcontext, redirect_stderr, redirect_stdout
 import io
 import json
 from pathlib import Path
@@ -152,7 +152,8 @@ class CasesTest(unittest.TestCase):
                 add("text", "large screen")
             read = "freshRead" if panel.count % 2 else "cachedRead"
             self.trace.extend(f"{peer.display} {row}" for row in (
-                f"{read} {100 * (panel.count + 1)}", "viewsRead 2404", "nodesSent 2403",
+                f"{read} {100 * (panel.count + 1)}", f"viewsRead {2455 if panel.grouped else 2404}",
+                "nodesSent 2403",
                 f"heapKB {80_000 if panel.count == 3 else 10_000}"))
             self.trace.append("99 cachedRead 9000")
             self.trace.extend([f"{peer.display} budgetWait {peer.display * 10}",
@@ -318,6 +319,7 @@ class CasesTest(unittest.TestCase):
                         panel.editor = panel.display == display
                         if panel.editor:
                             self.views[display] = panel
+                            panel.grouped = parts[-3:] == ("--ez", "grouped", "true")
                             panel.count, panel.focus = 0, 3
                             panel.package, panel.text = lab_cases.PACKAGE, ""
                 if self.kind == "blank":
@@ -1071,7 +1073,7 @@ class CasesTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "locked"):
                 lab_limits.focus_ms(screen, 3, 1)
 
-    def mac_commits(self):
+    def mac_commits(self, *options):
         operation = self.sim.type_operation
 
         def commit(peer, request):
@@ -1092,7 +1094,37 @@ class CasesTest(unittest.TestCase):
             return result
 
         with patch.object(self.sim, "type_operation", commit):
-            return self.run_cases("mac-commit")
+            return self.run_cases("mac-commit", *options)
+
+    def test_grouped_views_requires_mac_commit(self):
+        error = io.StringIO()
+        with redirect_stderr(error), self.assertRaises(SystemExit) as rejected:
+            self.preview("limits", "--grouped-views")
+        self.assertEqual(rejected.exception.code, 2)
+        self.assertIn("--grouped-views requires cases mac-commit", error.getvalue())
+
+    def test_grouped_views_reaches_all_panels_and_leaves_the_default_flat(self):
+        self.assertNotIn("--ez grouped", self.preview("mac-commit"))
+        self.assertEqual(self.preview("mac-commit", "--grouped-views").count("--ez grouped true"), 2)
+        rows = self.mac_commits("--grouped-views")
+        one, many = [row for row in rows if row.get("event") == "mac-commit"]
+        self.assertEqual([one["windows"], many["windows"]], [1, 15])
+        for row in (one, many):
+            self.assertTrue(row["groupedViews"])
+            self.assertEqual(row["viewsRead"]["largest"], 2455)
+        self.assertTrue(all(panel.grouped for panel in self.views.values()))
+
+    def test_grouped_views_rejects_a_flat_fixture_on_even_one_panel(self):
+        start = lab_limits.launch_command
+
+        def old_fixture(display, *args, **options):
+            if len(self.sim.screens) > 1 and display == self.sim.screens[1].display:
+                options.pop("grouped", None)
+            return start(display, *args, **options)
+
+        with patch.object(lab_limits, "launch_command", old_fixture):
+            with self.assertRaisesRegex(ValueError, "2,455 views"):
+                self.mac_commits("--grouped-views")
 
     def test_mac_commit_measures_one_window_and_fifteen(self):
         self.assertNotIn("mac-commit", self.preview())

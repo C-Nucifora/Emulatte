@@ -48,6 +48,7 @@ javac --release 17 -encoding UTF-8 -Xlint:all -cp "$work" -d "$work" \
     "$source/Displays.java" "$source/A11yBridge.java" "$source/A11yReader.java" \
     "$source/A11yWatch.java" "$source/A11yActor.java" "$tests/A11yPlatformTest.java" "$tests/A11yBudgetTest.java" \
     "$tests/A11yDeliveryTest.java" \
+    "$tests/../Lab/src/main/java/org/local/emulatte/lab/VirtualIds.java" "$tests/ManyViewsTest.java" \
     "$tests/A11yQueuedReadTest.java" "$tests/A11yParallelTest.java" \
     "$source/MacFolderLoops.java" "$source/MacFolderProvider.java" \
     "$source/MacFolderSession.java" \
@@ -55,6 +56,7 @@ javac --release 17 -encoding UTF-8 -Xlint:all -cp "$work" -d "$work" \
 java -cp "$work" org.local.emulatte.guest.LinkWireTest
 java -cp "$work" org.local.emulatte.guest.VsockServerTest "$work"
 java -cp "$work" org.local.emulatte.guest.A11yPlatformTest
+java -ea -cp "$work" org.local.emulatte.guest.ManyViewsTest
 java -cp "$work" org.local.emulatte.guest.TextInputServiceTest
 java -Xmx192m -cp "$work" org.local.emulatte.guest.A11yDeliveryTest
 java -Xmx192m -cp "$work" org.local.emulatte.guest.A11yBudgetTest

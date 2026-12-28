@@ -354,9 +354,10 @@ def exercise(args, guest, displays):
 
 def measure(cases, displays):
     mac = cases.args.case == "mac-commit"
+    grouped = cases.args.grouped_views
     # Launch the typing panel last so Android directs the input method to it.
     for display in reversed(displays) if mac else displays:
-        output = adb(cases.args, *launch_command(display, "views", animated=True))
+        output = adb(cases.args, *launch_command(display, "views", animated=True, grouped=grouped))
         require("Status: ok" in output, f"Could not start the views on display {display}")
     with measurement(cases.args) as counters:
         screens, heap, timings = exercise(cases.args, cases.lab.guest, displays)
@@ -366,6 +367,11 @@ def measure(cases, displays):
     cut = sum(screen.cut for screen in screens)
     log = "\n".join(counters)
     summary = reads(log, displays)
+    if grouped:
+        # An older lab APK silently ignores the intent extra. Verify every display.
+        seen = {int(display) for display in re.findall(r"(?m)^(\d+) viewsRead 2455$", log)}
+        require(seen.issuperset(displays), "Expected 2,455 views on each display with --grouped-views")
+        summary["groupedViews"] = True
     active = reads(log, displays[:1])
     profiles = read_profiles(log, displays)
     if profiles:

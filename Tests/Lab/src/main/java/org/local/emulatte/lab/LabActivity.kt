@@ -53,7 +53,8 @@ class LabActivity : ComponentActivity() {
             }
             "compose-list" -> setContent { PasswordList() }
             "tree" -> setContentView(treeDetails(this))
-            "views" -> setContentView(manyViews(this, animated))
+            "views" -> setContentView(manyViews(this, animated,
+                intent.getBooleanExtra("grouped", false)))
             "long-text" -> setContentView(longText(this))
             "web", "web-list" -> {
                 val page = if (mode == "web-list") "list" else "form"

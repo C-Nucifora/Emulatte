@@ -201,6 +201,8 @@ def parse_args(argv):
                        nargs="?", default="all")
     cases.add_argument("--probe", type=Path, help="bundled EmulatteProbe.apk for the install lock cases")
     cases.add_argument("--controls-probe", type=Path, help="GameControlsProbe executable on the Mac")
+    cases.add_argument("--grouped-views", action="store_true",
+                       help="group the 2,400 text views in mac-commit under 50 layout nodes")
     accessibility_option(cases)
     cases.add_argument("--allow-temporary-pin", action="store_true",
                        help="set and clear a temporary PIN on an empty disposable guest")
@@ -213,6 +215,8 @@ def parse_args(argv):
     log = commands.add_parser("log")
     log.add_argument("--check", choices=("completed", "interrupted"))
     args = parser.parse_args(argv)
+    if getattr(args, "grouped_views", False) and args.case != "mac-commit":
+        parser.error("--grouped-views requires cases mac-commit")
     needs_engine = not getattr(args, "dry_run", False) and getattr(args, "case", None) != "installer-appop"
     if needs_engine and not args.runtime:
         parser.error("Specify --runtime for a live session")

@@ -144,7 +144,8 @@ def browser_page(args):
             adb(args, "reverse", "--remove", "tcp:" + port)
 
 
-def launch_command(display, kind, revealed=False, animated=False, signup=False, form=0, page=None):
+def launch_command(display, kind, revealed=False, animated=False, signup=False, form=0, page=None,
+                   *, grouped=False):
     command = ["shell", "am", "start", "-W", "--display", str(display),
                "-f", "0x10008000"]
     if kind in ("restart", "views"):
@@ -161,6 +162,8 @@ def launch_command(display, kind, revealed=False, animated=False, signup=False, 
                     "--ez", "revealed", str(revealed).lower(), "--ez", "animated",
                     str(animated).lower(), "--ez", "signup", str(signup).lower(),
                     "--ei", "form", str(form)]
+        if grouped:
+            command += ["--ez", "grouped", "true"]
     return command
 
 

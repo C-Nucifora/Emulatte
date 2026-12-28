@@ -10,8 +10,8 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
+import org.local.emulatte.lab.VirtualIds.COUNT
 
-private const val COUNT = 2_400
 private const val COLUMNS = 40
 
 /** Close to the 1 MiB of text that one snapshot can carry, in three bytes a character. */
@@ -21,7 +21,7 @@ private val TEXT = "語".repeat(144)
  * A button, a field and as many text views as the guest reads, all on screen. The line at the top
  * changes ten times a second for two seconds of every three, so the guest also gets quiet moments.
  */
-fun manyViews(context: Context, animated: Boolean) = LinearLayout(context).apply {
+fun manyViews(context: Context, animated: Boolean, grouped: Boolean) = LinearLayout(context).apply {
     orientation = LinearLayout.VERTICAL
     fitsSystemWindows = true
     var clicks = 0
@@ -36,7 +36,7 @@ fun manyViews(context: Context, animated: Boolean) = LinearLayout(context).apply
         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         isSingleLine = true
     })
-    addView(VirtualViews(context), LinearLayout.LayoutParams(-1, 0, 1f))
+    addView(VirtualViews(context, grouped), LinearLayout.LayoutParams(-1, 0, 1f))
     if (animated) {
         var tick = 0
         line.post(object : Runnable {
@@ -49,35 +49,46 @@ fun manyViews(context: Context, animated: Boolean) = LinearLayout(context).apply
 }
 
 /** One view that describes thousands. Real ones would not fit in this app fifteen times over. */
-private class VirtualViews(context: Context) : View(context) {
+private class VirtualViews(context: Context, grouped: Boolean) : View(context) {
     init {
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
     }
 
     private val provider = object : AccessibilityNodeProvider() {
+        private val ids = VirtualIds(grouped, HOST_VIEW_ID)
+
         override fun createAccessibilityNodeInfo(id: Int): AccessibilityNodeInfo? {
+            val children = ids.children(id) ?: return null
             val host = this@VirtualViews
             if (id == HOST_VIEW_ID) {
                 return AccessibilityNodeInfo(host).also {
                     host.onInitializeAccessibilityNodeInfo(it)
-                    for (child in 0 until COUNT) it.addChild(host, child)
+                    for (child in children) it.addChild(host, child)
                 }
             }
-            if (id !in 0 until COUNT) return null
             val at = IntArray(2)
             host.getLocationOnScreen(at)
             val rows = COUNT / COLUMNS
-            val left = at[0] + id % COLUMNS * host.width / COLUMNS
-            val top = at[1] + id / COLUMNS * host.height / rows
+            val rowHeight = maxOf(1, host.height / rows)
+            fun top(child: Int) = at[1] + child / COLUMNS * host.height / rows
             return AccessibilityNodeInfo(host, id).apply {
-                setParent(host)
+                setParent(host, ids.parent(id))
                 packageName = context.packageName
-                className = TextView::class.java.name
-                text = TEXT
                 isEnabled = true
                 isVisibleToUser = host.isShown
-                setBoundsInScreen(Rect(left, top, left + host.width / COLUMNS,
-                    top + maxOf(1, host.height / rows)))
+                if (children.isEmpty()) {
+                    className = TextView::class.java.name
+                    text = TEXT
+                    val left = at[0] + id % COLUMNS * host.width / COLUMNS
+                    val y = top(id)
+                    setBoundsInScreen(Rect(left, y, left + host.width / COLUMNS, y + rowHeight))
+                } else {
+                    // The guest reads each layout but promotes its children into the snapshot.
+                    className = LinearLayout::class.java.name
+                    for (child in children) addChild(host, child)
+                    setBoundsInScreen(Rect(at[0], top(children.first()), at[0] + host.width,
+                        top(children.last()) + rowHeight))
+                }
             }
         }
     }

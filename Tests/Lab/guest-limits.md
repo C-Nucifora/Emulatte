@@ -542,6 +542,28 @@ run. A frozen window fails the case even if the guest keeps reading it.
 `nodesSent` counts snapshots prepared before the guest suppresses duplicates
 and writes to the socket. Compare it with the received `snapshots` counts.
 
+### Compare a flat tree with nested views
+
+The default fixture puts 2,400 text views under one parent. To measure
+how the tree shape affects Android's prefetch, run the same case again
+with the text views in 50 groups of 48.
+
+```sh
+python3 -B "$SOURCE/Tests/Acceptance/lab.py" --runtime "$RUNTIME" --adb "$SERIAL" \
+  cases mac-commit --allow-accessibility --grouped-views | tee "$LAB/mac-commit-grouped.jsonl"
+```
+
+Both runs use the same text, view IDs, order, positions, button and editor.
+The guest reads the extra layout nodes and leaves them out of the snapshot.
+Expect 2,405 views read in a complete flat tree and 2,455 in a grouped one.
+The runner checks for a grouped read on every display before reporting
+`groupedViews`. This catches an older lab APK that ignores the option.
+
+After startup, check for 2,404 nodes per snapshot in both runs, no cuts
+and animation progress on every display. Compare child lookup time in
+`readProfileNs` alongside the click, focus and text times. A result on a
+grouped tree only tells us about apps with that structure.
+
 ### Focus and text on 28 December 2026
 
 On an M3 Pro, four fresh Android 17 guests ran the same `mac-commit` case.
