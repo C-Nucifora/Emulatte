@@ -2,7 +2,7 @@
 
 This tool turns Google's published `userdebug` build into a player image signed only with our keys. It needs no AOSP checkout. It edits the target-files archive first and signs once, the way device makers do.
 
-Test releases from this tool have booted. Finish the [checks on a Mac](#check-on-a-mac) before you publish one. The release engine [verifies the image](#verified-boot) before it starts, and the tool makes the same checks.
+Test releases from this tool have booted. Keep them private while [redistribution of the CI build](../../../Docs/Licences.md#redistributing-the-ci-build) remains unresolved. The [checks on a Mac](#check-on-a-mac) cover operation and [verified boot](#verified-boot). They cannot establish distribution rights.
 
 Google publishes no `user` build of this target. The tool turns debugging off by property, removes debug files and takes `su` out of permissive mode. [Some debug behaviour is compiled in](#what-stays-different-from-a-source-build) and stays.
 
@@ -367,6 +367,41 @@ directory stops the count.
 The command succeeds when it can produce a report, even if entries are
 missing. It does not check kernel sources, licence compliance or permission
 to redistribute the image.
+
+### Trace SDK library inputs
+
+Use the [SPDX inventory](https://ci.android.com/builds/submitted/17174557/aosp_cf_arm64_only_phone-userdebug/1/raw/sbom/sbom.spdx.json)
+from CI 17174557 and the [SDK directory](https://android.googlesource.com/platform/prebuilts/sdk/+/a4fe57362cba2d33571a7ade0d96d84ba6d5f6b7/)
+from the matching AOSP checkout. The command reads local files only.
+
+```sh
+Android/Image/release/sdk_inputs.py sbom.spdx.json "$ANDROID_BUILD_TOP/prebuilts/sdk" --archives > sdk-inputs.json
+```
+
+The command checks the inventory's SHA-256 and follows `STATIC_LINK` from
+the product files to libraries under `prebuilts/sdk`. It reads the generated
+rules in 163 `Android.bp` files and 203 Maven POMs. It checks the group,
+name and version against each archive path. Two legacy wrappers group
+dependencies without importing their own archive.
+
+- `paths` lists stock product paths that reach a module. Intersect this list
+  with `sdkAgreement.files` from the [notice report](#check-notice-coverage)
+  to narrow the review to regular files in the signed image. Paths can
+  refer to symlinks or to files removed during signing.
+- `inputs` describes intermediate files. A null `sha1` means the inventory
+  gives the hash of an empty file. `spdxLicense` comes from the inventory
+  and `licenses` from the POM. Neither identifies the code that survived
+  compilation.
+- `--archives` also checks all 203 AAR and JAR files and records the names
+  and hashes of possible credits inside each archive and its immediate JARs.
+  For example, `lint.jar!` marks a file in a build tool. An empty `credits`
+  list means no matching names. Omit `--archives` for a metadata-only run.
+
+The two aggregate hashes cover metadata and archives separately. Each
+hash uses lines of `SHA256  relative/path` with two spaces and a final
+newline, sorted by path under `prebuilts/sdk`. The reader is specific to
+this build. Check the [findings and limitations](../../../Docs/Licences.md#android-sdk-notices)
+before using the report.
 
 ## Licences
 

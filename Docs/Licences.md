@@ -4,7 +4,7 @@ This is an engineering inventory, not legal advice.
 
 This lists what Emulatte distributes or will distribute, and what each licence asks of the distributor. Nothing has been released yet.
 
-It was checked on 24 and 25 December 2026 against `main` at `8abe298` and Android CI build 17174557. That build is tag `android-17.0.0_r2`, build ID `CP4A.261205.010`. Licence texts come from this repository, from upstream sources or from files inside the image.
+The original checks on 24 and 25 December 2026 used `main` at `8abe298` and Android CI build 17174557. On 28 December we checked the signed test image and its dependencies. Build 17174557 and tag `android-17.0.0_r2` share build ID `CP4A.261205.010`. Use the [CI manifest](https://ci.android.com/builds/submitted/17174557/aosp_cf_arm64_only_phone-userdebug/1/raw/manifest_17174557.xml) for the exact project revisions.
 
 ## How to read the tables
 
@@ -295,11 +295,35 @@ The kernel reads the ELF field when it loads a program. The `GPL` field gives no
 
 Keep our own copy of the manifests and sources. A link to Google's servers can stop working. The APEX notices point readers to Google's [source request page](https://source.android.com/opensourcerequest). That is Google's offer and does not replace ours.
 
-### Other terms found in the image
+### Redistributing the CI build
 
-- The indexes refer to the [10 April 2009 Android SDK agreement](https://android.googlesource.com/platform/prebuilts/sdk/+/a4fe57362cba2d33571a7ade0d96d84ba6d5f6b7/NOTICE#50) at 36 paths. The test image had 29 regular files, six links and one absent path. Section 3.3 restricts redistribution. Section 3.4 says a component with an open-source licence follows that licence alone. Check the components in each shipped file before deciding whether the restriction applies.
-- Some files carry MPL, EPL or CDDL texts, which have their own source terms. Fonts use the SIL Open Font License. These are not traced file by file here.
-- Whether Google's terms allow redistributing a CI build is **not established**. We did not find or read such terms.
+Keep the CI-derived image private. Google's [Cuttlefish guide](https://source.android.com/docs/devices/cuttlefish/get-started#launch) tells developers how to download and run this target. The [CI terms link](https://ci.android.com/terms) led to [Google's general terms](https://policies.google.com/terms#toc-software) on 28 December. The Australian version restricted distribution of Google software and recognised that open-source terms can override parts of the agreement. We found no express grant covering redistribution of the whole image.
+
+The [SPDX inventory](https://ci.android.com/builds/submitted/17174557/aosp_cf_arm64_only_phone-userdebug/1/raw/sbom/sbom.spdx.json) records `NOASSERTION` for the product's declared licence. That leaves the question open. Its [CC0 data licence](https://spdx.github.io/spdx-spec/v2.3.1/document-creation-information/#62-data-license-field) covers the inventory itself.
+
+The proposed public build uses the [AOSP phone product](../Android/Image/README.md#source-revisions) with the `user` variant. Check what it actually includes. A source build still imports binaries, including the kernel, WebView and AndroidX. Preserve their provenance or replace them with builds from known sources. Repeat the notice and source checks on the final signed image.
+
+[Google Mobile Services](https://www.android.com/gms/), including Google Play, require separate rights. Google's [compatibility FAQ](https://source.android.com/docs/compatibility/compatibility-faq) lists compatibility as a prerequisite for requesting a licence. Passing compatibility tests gives no automatic right to bundle Play.
+
+### Android SDK notices
+
+The indexes reference the [10 April 2009 Android SDK agreement](https://android.googlesource.com/platform/prebuilts/sdk/+/a4fe57362cba2d33571a7ade0d96d84ba6d5f6b7/NOTICE#50) at 36 paths. Section 3.3 restricts redistribution. Section 3.4 assigns open-source components to their own licences. The [SDK build rules](https://android.googlesource.com/platform/prebuilts/sdk/+/a4fe57362cba2d33571a7ade0d96d84ba6d5f6b7/Android.bp#8) warn that the project applied licence labels broadly. Review each component.
+
+| Paths | What the signed test image contained |
+| ---: | --- |
+| 23 | APKs. All 32,931 entries outside the signing files matched the original names and uncompressed bytes, including all 23 DEX files. |
+| 2 | Unchanged AndroidX Window Extensions and Sidecar JARs. |
+| 4 | Unchanged ODEX and VDEX files for those JARs. The OAT locations and DEX signatures matched the JARs, as did the checksums in OAT and VDEX. |
+| 6 | Unchanged symlinks to matching native libraries in `/product/lib64`. |
+| 1 | The index still names `ThreadNetworkDemoApp.apk`. The app was absent. |
+
+The [offline trace](../Android/Image/release/README.md#trace-sdk-library-inputs) followed static links from 73 stock product paths to 379 intermediate files. Of the 372 carrying the SDK licence label, 350 had the SHA-1 of an empty file. The graph describes build dependencies. It cannot show which bytes survived compilation.
+
+The 25 regular files with direct entries in the inventory reached 193 imported libraries and [two legacy wrappers](https://android.googlesource.com/platform/prebuilts/sdk/+/a4fe57362cba2d33571a7ade0d96d84ba6d5f6b7/current/androidx-legacy/Android.bp#13). Of those libraries, 192 declare Apache-2.0. [DataStore's protobuf library](https://android.googlesource.com/platform/prebuilts/sdk/+/a4fe57362cba2d33571a7ade0d96d84ba6d5f6b7/current/androidx/m2repository/androidx/datastore/datastore-preferences-external-protobuf/1.3.0-alpha11/) declares BSD-3-Clause. Across all 73 paths, 203 imported libraries have Maven declarations. A search of their archives found likely licence or notice files in 149. Check the other 54 against upstream sources and check notices for bundled dependencies as well.
+
+The [Window build rules](https://android.googlesource.com/platform/frameworks/base/+/008444ab4b0b846a884dcbe6de97d8d5cd4e7451/libs/WindowManager/Jetpack/Android.bp#24) also use a [separate Sidecar archive](https://android.googlesource.com/platform/frameworks/base/+/008444ab4b0b846a884dcbe6de97d8d5cd4e7451/libs/WindowManager/Jetpack/lib/window-sidecar-release.aar). It matches the [2021 import](https://android.googlesource.com/platform/frameworks/base/+/7dc16384dac034ea9291d3233362b116fe975cdd). Its manifest and the [corresponding Java sources](https://android.googlesource.com/platform/frameworks/support/+/93316e6e7208b2122812d5d3aa32529ee4a5f37c/window/window-sidecar/src/main/java/androidx/window/sidecar/) carry Apache-2.0 notices. The exact AndroidX build revision remains unconfirmed.
+
+Elsewhere in the image, some files carry MPL, EPL or CDDL texts with their own source terms. Fonts use the SIL Open Font License. These still need a file-by-file review.
 
 ## Optional microG image
 
