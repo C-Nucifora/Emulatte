@@ -203,6 +203,21 @@ To repeat just the module check on a signed image, pass the extracted
 `targetFiles: null`. This check cannot replace the [kernel comparison](release/README.md#check-the-kernel-and-modules)
 for a full build, which also checks the files inside Microdroid.
 
+After signing, run the [VM inventory](release/README.md#find-nested-vm-components-in-a-signed-image)
+on each nine-image set with its expected variant. The current check
+recognises the data template from build `17174557`. Review the source
+build's template if it differs.
+
+In a test release signed with local keys, the inventory found all three
+pinned binaries, including the crash dump kernel inside the Microdroid
+filesystem. Both development repacks failed release verification because
+`system_other` was unsigned. We inspected their contents separately. The
+full repack contained the same three binaries. In the reduced repack the
+scan found no matching binary, VM filename or additional arm64 boot image
+in the supported containers. The private comparison covered 16 logical
+partitions, nine populated, plus the boot files and empty data template.
+It did not test a signed reduced release.
+
 ## Before considering a switch
 
 - Review the target files and the finished signed images separately.

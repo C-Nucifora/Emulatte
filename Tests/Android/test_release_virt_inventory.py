@@ -1,0 +1,253 @@
+"""Exercise the VM inventory without a checkout of Android or release images."""
+
+import gzip
+from io import BytesIO
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+from zipfile import BadZipFile, ZipFile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "Android/Image/release"))
+import virt_inventory as inv
+from virt_inventory import check_virt, compare, virt
+
+
+def archive(**entries):
+    stream = BytesIO()
+    with ZipFile(stream, "w") as output:
+        for name, data in entries.items():
+            output.writestr(name, data)
+    return stream.getvalue()
+
+
+def erofs(key):
+    return bytes(1024) + inv.EROFS + key.encode()
+
+
+def apex(module):
+    return archive(**{"apex_payload.img": b"payload", "apex_manifest.pb": module.encode()})
+
+
+def populate(root, files):
+    root.mkdir(parents=True)
+    for name, data in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+
+class InventoryTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.lp = self.root / "lp"
+        self.lp.mkdir()
+        self.partitions = {}
+        for part in (*compare.PARTITIONS, "system_dlkm", "vendor_dlkm", "odm_dlkm"):
+            self.partitions[part] = {}
+            (self.lp / f"{part}_a.img").write_bytes(erofs(part))
+            (self.lp / f"{part}_b.img").touch()
+        self.partitions["system"]["system/apex/core.apex"] = apex(compare.VIRTUALIZATION)
+        self.payload = {key: archive(contents=b"text") if key.endswith((".jar", ".apk")) else b"data"
+                        for key in check_virt.COMMON | check_virt.SUPPORT}
+        self.boot = [("boot.img!/kernel", bytes(56) + b"ARM\x64"),
+                     ("init_boot.img!/ramdisk!/init", b"file"),
+                     ("vendor_boot.img!/vendor_ramdisk00!/file", b"file")]
+        self.data = self.root / "userdata.img"
+        self.data.write_bytes(b"data")
+        for item in (patch.object(inv, "EMPTY_DATA", inv.sha256(b"data")),
+                     patch.object(compare, "out", side_effect=self.extract),
+                     patch.object(inv.boot_files, "files", return_value=self.boot)):
+            item.start()
+            self.addCleanup(item.stop)
+
+    def extract(self, command, *args):
+        if command == "fsck.erofs":
+            directory = Path(args[0].removeprefix("--extract="))
+            image = Path(args[1]).read_bytes()
+            self.assertEqual(image[1024:1028], inv.EROFS)
+            populate(directory, self.partitions[image[1028:].decode()])
+            return ""
+        self.assertEqual(command, "deapexer")
+        source = args[1] if args[0] == "info" else args[-2]
+        with ZipFile(source) as content:
+            module = content.read("apex_manifest.pb").decode()
+        if args[0] == "info":
+            return json.dumps(dict(name=module, version=virt.MODULE_VERSION))
+        self.assertEqual(args[-3], "extract")
+        populate(args[-1], self.payload if module == compare.VIRTUALIZATION else {"apex_manifest.pb": b"data"})
+        return ""
+
+    def scan(self, full=False):
+        return inv.Inventory(full).scan(self.root, self.root)
+
+    def test_reduced_module_includes_framework_and_exit_library(self):
+        result = self.scan()
+        self.assertEqual(result["avf"]["entries"], 19)
+        self.assertFalse(result["indicators"])
+        self.assertEqual(result["inspected"]["erofs"], 8)
+        self.assertEqual(len(result["logicalPartitions"]), 16)
+        self.assertEqual(result["logicalPartitions"]["system_b.img"], 0)
+        self.assertEqual(sum(result["bootFiles"].values()), 3)
+
+    def test_renamed_compos_detected_by_manifest(self):
+        self.partitions["system_ext"]["apex/different.bin"] = apex("com.android.compos")
+        with self.assertRaisesRegex(ValueError, "system_ext_a.img!/apex/different.bin"):
+            self.scan()
+
+    def test_nested_apk_and_erofs_keep_member_paths(self):
+        other = self.lp / "system_b.img"
+        other.write_bytes(erofs("other"))
+        self.partitions["other"] = {"app/test.apk": archive(**{"assets/volume": erofs("nested")})}
+        self.partitions["nested"] = {"renamed": b"loader"}
+        with patch.dict(inv.PINNED, {inv.sha256(b"loader"): virt.LOADER}):
+            with self.assertRaisesRegex(ValueError, "system_b.img!/app/test.apk!/assets/volume!/renamed"):
+                self.scan()
+
+    def test_extra_nonempty_slot_and_dlkm_are_scanned(self):
+        (self.lp / "vendor_dlkm_b.img").write_bytes(erofs("other"))
+        self.partitions["other"] = {"etc/u-boot.bin": b"new build"}
+        self.partitions["odm_dlkm"]["etc/microdroid.json"] = b"{}"
+        with self.assertRaises(ValueError) as error:
+            self.scan()
+        self.assertIn("vendor_dlkm_b.img!/etc/u-boot.bin", str(error.exception))
+        self.assertIn("odm_dlkm_a.img!/etc/microdroid.json", str(error.exception))
+
+    def test_signed_kernel_uses_verified_payload(self):
+        payload = b"kernel"
+        footer = b"AVBf" + bytes(8) + len(payload).to_bytes(8, "big") + bytes(44)
+        data = payload + b"metadata" + footer
+        with patch.dict(virt.BINARIES, {virt.KERNEL: ("test", inv.sha256(payload))}):
+            with patch.object(virt, "microdroid_image", return_value=payload) as verify:
+                self.assertEqual(inv.match(data), virt.KERNEL)
+                verify.assert_called_once_with(data, None)
+            with self.assertRaises(ValueError):
+                inv.match(data)
+
+    def test_full_build_requires_all_three_pinned_files_and_compos(self):
+        self.payload.update({p: b"program" for p in check_virt.FULL})
+        self.payload.update({virt.KERNEL: b"kernel", virt.LOADER: b"loader", virt.SYSTEM: erofs("micro"),
+                             "etc/fs/microdroid_vbmeta.img": b"AVB0",
+                             "etc/microdroid_initrd_normal.img": b"070701",
+                             "etc/microdroid_initrd_debuggable.img": b"070701"})
+        for name in check_virt.FULL:
+            if name.endswith(".apk"):
+                self.payload[name] = archive(asset=b"file")
+        self.partitions["micro"] = {virt.CRASH: b"crash"}
+        pinned = {inv.sha256(binary): key for binary, key in [
+            (b"kernel", virt.KERNEL), (b"loader", virt.LOADER), (b"crash", virt.CRASH)]}
+        with patch.dict(inv.PINNED, pinned), patch.object(inv.boot_files, "ramdisk", return_value=[("init", b"ram")]):
+            with self.assertRaisesRegex(ValueError, "incomplete full"):
+                self.scan(full=True)
+            self.partitions["system_ext"]["com.android.compos.apex"] = apex("com.android.compos")
+            report = self.scan(full=True)
+            self.assertEqual(set(report["binaries"].values()), set(virt.BINARIES))
+            self.assertEqual(report["inspected"]["ramdisks"], 2)
+            self.partitions["product"]["wrong-location"] = b"crash"
+            self.partitions["micro"][virt.CRASH] = b"changed"
+            with self.assertRaisesRegex(ValueError, "incomplete full"):
+                self.scan(full=True)
+
+    def test_reject_unknown_userdata_and_missing_required_partitions(self):
+        self.data.write_bytes(b"unreviewed")
+        with self.assertRaisesRegex(ValueError, "userdata"):
+            self.scan()
+        self.data.write_bytes(b"data")
+        for name in ("system_dlkm_a.img", "vendor_b.img"):
+            path = self.lp / name
+            data = path.read_bytes()
+            path.unlink()
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, name):
+                self.scan()
+            path.write_bytes(data)
+        (self.lp / "system_ext_a.img").write_bytes(b"")
+        with self.assertRaisesRegex(ValueError, "system_ext_a.img"):
+            self.scan()
+
+    def test_reject_unknown_archive_or_nested_image(self):
+        for path, data, error in (("bad.apk", b"not zip", BadZipFile),
+                                  ("bad.img", b"not erofs", ValueError),
+                                  ("bad.capex", archive(unrelated=b"wrong"), ValueError),
+                                  ("bad.apex", archive(other=b"wrong"), ValueError),
+                                  ("bad.gz", b"not gzip", gzip.BadGzipFile)):
+            with self.subTest(name=path), self.assertRaises(error):
+                inv.Inventory(False).file(path, data)
+
+    def test_check_gzip_in_compressed_apex_and_boot(self):
+        self.partitions["vendor"]["module.capex"] = archive(original_apex=apex("com.android.other"))
+        report = self.scan()
+        self.assertEqual(report["apexes"]["vendor_a.img!/module.capex!/original_apex"], "com.android.other")
+        self.boot.append(("vendor_boot.img!/vendor_ramdisk00!/tool.gz",
+                          gzip.compress(archive(**{"assets/new": bytes(56) + b"ARM\x64"}))))
+        with self.assertRaisesRegex(ValueError, "tool.gz!/tool!/assets/new"):
+            self.scan()
+
+    def test_unreadable_nested_and_missing_extraction_abort(self):
+        with patch.object(compare, "entries", side_effect=PermissionError("cannot read")):
+            with self.assertRaises(PermissionError):
+                self.scan()
+        with patch.object(compare, "out", return_value=""):
+            with self.assertRaisesRegex(ValueError, "missing extracted"):
+                self.scan()
+
+    def test_reject_missing_or_duplicate_avf_and_changed_payload(self):
+        module = self.partitions["system"].pop("system/apex/core.apex")
+        with self.assertRaisesRegex(ValueError, "found 0"):
+            self.scan()
+        self.partitions["product"]["a.apex"] = module
+        self.partitions["vendor"]["b.apex"] = module
+        with self.assertRaisesRegex(ValueError, "found 2"):
+            self.scan()
+        del self.partitions["vendor"]["b.apex"]
+        self.payload["etc/unknown"] = b"unexpected"
+        with self.assertRaisesRegex(ValueError, "unexpected payloads"):
+            self.scan()
+
+    def test_no_result_if_verified_boot_fails_or_inputs_change(self):
+        previous = Path.cwd()
+        with patch.object(compare, "check_images") as files, patch.object(compare, "tools") as tools, \
+                patch.object(compare, "identity", return_value="old") as identity, \
+                patch.object(compare, "verified_boot", side_effect=ValueError("unsigned")) as verify, \
+                patch.object(inv.Inventory, "scan", return_value={}) as scan:
+            with self.assertRaisesRegex(ValueError, "unsigned"):
+                inv.inspect(self.root, self.root, False)
+            scan.assert_not_called()
+            verify.side_effect = None
+            verify.return_value = {"key": "test"}
+            identity.side_effect = ["old", "new"]
+            with self.assertRaisesRegex(ValueError, "images changed"):
+                inv.inspect(self.root, self.root, False)
+            self.assertEqual(files.call_count, 3)
+            self.assertEqual(tools.call_count, 2)
+            self.assertEqual(Path.cwd(), previous)
+            self.assertEqual(list(self.root.glob("avf-*")), [])
+
+    def test_offline_tools_and_environment_restored_on_missing_cache(self):
+        before = os.environ.copy()
+        previous = Path.cwd()
+
+        def missing(cache, *, offline):
+            self.assertTrue(offline)
+            self.assertEqual(cache.parent, self.root / "cache")
+            self.assertEqual(Path.cwd().parent, self.root)
+            self.assertEqual(Path(os.environ["TMPDIR"]), Path.cwd())
+            os.environ.update(PATH="changed", JAVA_HOME="changed")
+            raise FileNotFoundError("missing cache")
+
+        with patch.object(compare, "check_images"), patch.object(compare, "tools", side_effect=missing), \
+                patch.object(compare, "verified_boot") as verify:
+            with self.assertRaisesRegex(FileNotFoundError, "missing cache"):
+                inv.inspect(self.root, self.root, False)
+            verify.assert_not_called()
+        self.assertEqual(dict(os.environ), before)
+        self.assertEqual(Path.cwd(), previous)
+        self.assertEqual(list(self.root.glob("avf-*")), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

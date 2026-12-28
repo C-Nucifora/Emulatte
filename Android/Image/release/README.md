@@ -464,6 +464,44 @@ A match identifies the binaries in this image. We still need to rebuild
 them from [source](../../../Docs/Licences.md#kernel-and-modules) and prepare
 the source and notices for distribution.
 
+### Find nested VM components in a signed image
+
+On the Linux builder, run this on a trusted release folder. Use the work
+directory from `release.py` with the pinned OTA tools and JDK in its cache.
+The check runs offline and writes its temporary files under that directory.
+
+```sh
+Android/Image/release/virt_inventory.py "$RELEASE" --work "$HOME/emulatte-release" \
+  --expect full > "$RELEASE.avf.json"
+```
+
+Match `identity` and `avbKey` to the release records. The command checks
+Android Verified Boot before extraction and hashes all nine images again
+afterwards. It accepts only the empty data template from build `17174557`.
+We checked the expanded F2FS image with `fsck.f2fs` and found only the
+root directory and three quota inodes. Inspect a new template separately
+before updating its hash.
+
+The report lists both slots of each logical partition, including empty
+ones. It reads the kernel, the boot and init_boot ramdisks and every
+vendor ramdisk fragment. Within populated EROFS partitions and regular
+files it follows APEX payloads, compressed APEXes, ZIPs including APKs,
+gzip streams, nested EROFS images and Android newc ramdisks. A `!/` in a
+path marks a container boundary. The APEX names come from their manifests.
+
+With `--expect full`, check `binaries` for the two pinned Microdroid
+kernels and U-Boot at their expected paths. Review every additional copy
+and every entry in `indicators`. A name or an arm64 boot header can also
+belong to a different program. Use [the kernel comparison](#check-the-kernel-and-modules)
+to check the signing key and compare against the original target files.
+
+For a [reduced build](../reduced-virt.md), use `--expect reduced`. It
+requires the smaller AVF layout and rejects any remaining indicator,
+including CompOS. Neither mode recognises arbitrary containers or proves
+that a renamed and rebuilt program is absent. Review the source inputs,
+licences and notices separately. This check does not sign images, change
+the upgrade policy or authorise distribution.
+
 ### Check notice coverage
 
 Run this on the Linux builder with the finished release folder. Use the
