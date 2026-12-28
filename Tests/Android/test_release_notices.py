@@ -3,10 +3,12 @@
 import gzip
 import hashlib
 import json
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -77,6 +79,26 @@ class NoticeTests(unittest.TestCase):
         self.assertEqual(report["indexedPaths"], 2)
         self.assertEqual(report["missingContentIds"], ["b", "c"])
 
+    def test_unreadable_folder_stops_the_count(self):
+        put(self.system / "bin/app", b"x")
+        scan = os.scandir
+
+        def read(path):
+            if Path(path) == self.system / "bin":
+                raise PermissionError("cannot list bin")
+            return scan(path)
+
+        with patch("os.scandir", read):
+            with self.assertRaisesRegex(ValueError, "system: cannot list bin"):
+                self.part()
+
+    def test_split_licence_text_with_invalid_bytes(self):
+        self.write_index("system", entry("/system/bin/tool", "a"),
+                         b'<file-content contentId="a">\n<![CDATA[one\x0c]]><![CDATA[two\xff]]></file-content>')
+        report = self.part()
+        self.assertFalse(report["strictXml"])
+        self.assertEqual(report["missingContentIds"], [])
+
     def test_invalid_bytes_in_text_leave_the_original_file_and_paths_intact(self):
         for bad in (b"\x0c", b"\xff", b"\x80\x81"):
             with self.subTest(bad=bad):
@@ -93,7 +115,9 @@ class NoticeTests(unittest.TestCase):
 
     def test_invalid_indexes_are_never_reported_as_covered(self):
         for broken in (entry("relative", "a"), entry("/bad\x0c", "a"), entry("/file", ""),
-                       b"<unknown/>", b"<file-name>", b'<file-name contentId="a">/bad\xff</file-name>'):
+                       b"<unknown/>", b"<file-name>", b'<file-name contentId="a">/bad\xff</file-name>',
+                       b'<file-name contentId="a"><![CDATA[/bad\x0c]]></file-name>',
+                       text(""), b'<file-content contentId="a">before<file-name/></file-content>'):
             with self.subTest(broken=broken):
                 self.write_index("system_ext", broken, text("a", b"bad\x0c"))
                 with self.assertRaisesRegex(ValueError, "system_ext"):
@@ -119,12 +143,22 @@ class NoticeTests(unittest.TestCase):
                     raw = gzip.compress(body)
                     z.writestr(notices.APEX_NOTICE, raw)
             expected[name] = {f"/{name}/apex/package.apex":
-                              {"sha256": hashlib.sha256(raw).hexdigest(), "lgplHeading": heading} if body else None}
+                              {"sha256": hashlib.sha256(raw).hexdigest(), "lgplPhrase": heading} if body else None}
         report = notices.inventory(self.fs, "test")
         self.assertEqual(report, json.loads(json.dumps(report)))
         self.assertEqual(report["identity"], "test")
         for name, value in expected.items():
             self.assertEqual(report["partitions"][name]["apexes"], value)
+
+    def test_uppercase_phrase_does_not_establish_a_heading(self):
+        path = self.system / "demo.apex"
+        for body, match in ((b"<p>See the GNU LESSER GENERAL PUBLIC LICENSE here.</p>", True),
+                            (b"GNU LIBRARY GENERAL PUBLIC LICENSES", False),
+                            (b"GNU&nbsp;LESSER GENERAL PUBLIC LICENSE", False)):
+            with self.subTest(body=body):
+                with ZipFile(path, "w") as z:
+                    z.writestr(notices.APEX_NOTICE, gzip.compress(body))
+                self.assertIs(notices.apex_notice(path)["lgplPhrase"], match)
 
     def test_damaged_apex_names_its_partition(self):
         path = put(self.system / "apex/broken.apex", b"broken")

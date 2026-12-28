@@ -300,8 +300,10 @@ Android/Image/release/notices.py "$RELEASE" --work "$HOME/emulatte-release" > "$
 ```
 
 Check that `identity` matches the [facts file](#facts-for-the-packaging-step).
-The command checks verified boot, unpacks four partitions in a temporary
-directory and reads the notices. It leaves the images alone.
+The command checks verified boot and unpacks `system`, `system_ext`,
+`product` and `vendor` in a temporary directory. It leaves the images
+alone. Other partitions such as `odm` are outside this report. An unreadable
+directory stops the count.
 
 - `programFiles` counts regular files under `bin`, `lib`, `lib64`, `app`
   and `priv-app` in each partition. `unlisted` names files without an
@@ -310,14 +312,19 @@ directory and reads the notices. It leaves the images alone.
   Check `missingContentIds` for references to missing or empty texts.
 - `strictXml` is false if the reader had to replace form feeds or invalid
   UTF-8 in a copy of the licence bodies to read the index. Check the
-  originals before publishing. A damaged index stops the command.
+  originals before publishing. This fallback covers the build's CDATA
+  sections inside `file-content`. The reader rejects malformed XML outside
+  those sections, nested entries and missing content IDs.
 - `sdkAgreement` groups references to the 2009 SDK text in build 17174557
-  by regular file, link and absent path. A later agreement can have a
+  by regular file, link and absent path. Here `absent` means the exact path
+  names neither a regular file nor a link. A later agreement can have a
   different content ID.
-- `apexes` lists each APEX by its Android path. A null entry means the
+- `apexes` lists regular `.apex` files by Android path. It skips compressed
+  `.capex` packages and links. A null entry means the
   archive lacks `assets/NOTICE.html.gz`. The hashes here and in the
-  partition entries cover the compressed notices. `lgplHeading` looks for
-  the uppercase GNU Lesser or Library General Public License heading.
+  partition entries cover the compressed notices. `lgplPhrase` looks for
+  the uppercase words GNU Lesser or Library General Public License in the
+  raw HTML. It can match prose and miss words separated by HTML entities.
   Inspect the actual libraries to find out which terms apply.
 
 The command succeeds when it can produce a report, even if entries are

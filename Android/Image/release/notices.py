@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -24,7 +25,7 @@ PROGRAMS = ("bin", "lib", "lib64", "app", "priv-app")
 # The 2009 SDK agreement in the notice index of build 17174557.
 SDK = "8eda4f979e4e6ebc26ec47fc5e8cbf9a"
 APEX_NOTICE = "assets/NOTICE.html.gz"
-LGPL = re.compile(rb"GNU\s+(?:LESSER|LIBRARY)\s+GENERAL\s+PUBLIC\s+LICENSE")
+LGPL = re.compile(rb"\bGNU\s+(?:LESSER|LIBRARY)\s+GENERAL\s+PUBLIC\s+LICENSE\b")
 
 
 def index(raw):
@@ -40,13 +41,17 @@ def index(raw):
             body = match[2].replace(b"\f", b" ").decode("utf-8", errors="replace")
             return match[1] + body.encode("utf-8") + b"]]>"
 
-        clean = re.sub(rb'(<file-content\b[^>]*><!\[CDATA\[)(.*?)\]\]>', readable, raw, flags=re.DOTALL)
+        # The producer may split one body across adjacent CDATA sections.
+        body = rb'(<file-content\b[^>]*>[ \t\r\n]*<!\[CDATA\[)(.*?)\]\]>(?!<!\[CDATA\[)'
+        clean = re.sub(body, readable, raw, flags=re.DOTALL)
         doc = ET.fromstring(clean)
     if doc.tag != "licenses" or any(t.tag not in ("file-name", "file-content") for t in doc):
         raise ValueError("unrecognised notice index")
+    if any(len(t) or not t.get("contentId", "").strip() for t in doc):
+        raise ValueError("nested entry or missing content ID in notice index")
     paths = {}
     for item in doc.findall("file-name"):
-        if len(item) or not item.text or not item.text.startswith("/") or not item.get("contentId"):
+        if not item.text or not item.text.startswith("/"):
             raise ValueError("incomplete file-name in notice index")
         paths.setdefault(item.text, set()).add(item.attrib["contentId"])
     bodies = {item.attrib["contentId"] for item in doc.findall("file-content") if (item.text or "").strip()}
@@ -64,7 +69,20 @@ def apex_notice(path):
     body = gzip.decompress(data)
     if not body.strip():
         raise ValueError(f"empty notice in {path.name}")
-    return {"sha256": hashlib.sha256(data).hexdigest(), "lgplHeading": bool(LGPL.search(body))}
+    return {"sha256": hashlib.sha256(data).hexdigest(), "lgplPhrase": bool(LGPL.search(body))}
+
+
+def entries(directory):
+    """Propagate scan and stat errors. A partial count can hide unlisted files."""
+    with os.scandir(directory) as scan:
+        children = sorted(scan, key=lambda item: item.name)
+    for item in children:
+        path = Path(item.path)
+        mode = item.stat(follow_symlinks=False).st_mode
+        if stat.S_ISDIR(mode):
+            yield from entries(path)
+        elif stat.S_ISREG(mode) or stat.S_ISLNK(mode):
+            yield path, stat.S_ISLNK(mode)
 
 
 def partition(root, name):
@@ -78,12 +96,12 @@ def partition(root, name):
     strict, paths, bodies = index(gzip.decompress(data))
     programs, links, files = set(), set(), set()
     apexes = {}
-    for path in sorted(root.rglob("*")):
+    for path, link in entries(root):
         relative = path.relative_to(root)
         android = f"/{name}/{relative.as_posix()}"
-        if path.is_symlink():
+        if link:
             links.add(android)
-        elif path.is_file():
+        else:
             files.add(android)
             if relative.parts[0] in PROGRAMS:
                 programs.add(android)
