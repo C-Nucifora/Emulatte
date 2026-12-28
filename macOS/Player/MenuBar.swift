@@ -99,7 +99,8 @@ final class MenuBar: NSObject, NSMenuDelegate {
     switch state.phase {
     case .stopped:
       let start = state.local ? "Start Android" : "Connect"
-      add(state.configured ? start : "Set Up Android…", #selector(LibraryDelegate.start))
+      add(state.configured ? start : "Set Up Android…", #selector(LibraryDelegate.start)).isEnabled =
+        !session.updates.inUse
     case .running, .paused:
       if state.phase == .paused {
         add("Resume Android", #selector(resume), target: self)
@@ -117,7 +118,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
       add(state.local ? "Stop Android" : "Disconnect", #selector(LibraryDelegate.stop))
     }
 
-    if session.updates.isWaiting {
+    if session.updates.isWaiting && !session.updates.inUse {
       menu.addItem(.separator())
       note("An Android update is waiting")
       add(UpdateText.goBackCommand, #selector(goBack), target: self).isEnabled =

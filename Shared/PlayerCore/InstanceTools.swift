@@ -48,11 +48,18 @@ public struct InstanceTools: Sendable {
     guard entry.stillPresent(), try InstanceRecord.read(in: entry.folder) == entry.record else {
       throw changed
     }
+    // An installed instance can still be selected to see when it becomes free.
+    // Don't offer setup or a recovery question while the engine changes its disks.
+    if state.isHeld(by: features), state.kind != .confirmed, state.kind != .pending {
+      throw InstanceStore.engineBusy
+    }
     if state.kind == .oldLayout {
       throw PlayerError(InstanceText.oldFolder, offersRemoval: true)
     }
     try checkOrigin(of: id, state)
-    if let message = InstanceText.cannotStart(state.kind) { throw PlayerError(message) }
+    if let message = InstanceText.cannotStart(state.kind, leftover: state.leftover) {
+      throw PlayerError(message)
+    }
     if state.kind == .none {
       guard let downloaded, entry.record?.release == downloaded, entry.record?.waiting == nil else {
         throw PlayerError(InstanceText.noDisks(hasSelection: hasSelection))
@@ -64,6 +71,11 @@ public struct InstanceTools: Sendable {
       throw PlayerError(message)
     }
     return state
+  }
+
+  /// Keep the folder opened before confirmation while the engine rechecks it off the main thread.
+  package func setAside(_ folder: URL, checking expected: InstanceFolder? = nil) throws {
+    _ = try store.setAside(folder, checking: expected, tools: self) { true }
   }
 
   public func checkRemoval(_ entry: InstanceEntry) throws -> InstanceState {
@@ -102,7 +114,7 @@ public struct InstanceTools: Sendable {
 
   func snapshot(
     of id: UUID, known: [InstanceRecord.Release] = [], holding lock: InstanceLock?,
-    missingDisks: MissingDisks = .inspect, revertFinished: Bool = false
+    missingDisks: MissingDisks = .inspect, revertFinished: Bool = false, runningHere: Bool = false
   ) throws -> InstanceSnapshot {
     guard features.contains(EngineWord.instanceState) else {
       throw PlayerError(InstanceText.engineTooOld)
@@ -114,7 +126,11 @@ public struct InstanceTools: Sendable {
     var record = opened.record
     let state = try engine.state(of: folder)
     try directory?.check(folder)
-    if state.kind == .none {
+    // A slow read can outlive the process and its lock. Only our running engine
+    // can report a hold that still lets us reconcile the record.
+    let ownEngine = runningHere && lock?.isHeld == true
+    let inUse = !ownEngine && state.isHeld(by: features)
+    if !inUse, state.kind == .none {
       switch missingDisks {
       case .inspect: break
       case .refuse: throw PlayerError(InstanceText.noDisks(hasSelection: true), damagedInstance: folder)
@@ -123,7 +139,7 @@ public struct InstanceTools: Sendable {
         throw NeedsDiskConfirmation(folder: directory)
       }
     }
-    if InstanceText.cannotStart(state.kind) == nil {
+    if !inUse, InstanceText.cannotStart(state.kind) == nil {
       func reconcile(_ record: inout InstanceRecord) {
         record.follow(state, known: known)
         if revertFinished && state.kind == .pending { record.returning = nil }
@@ -149,16 +165,24 @@ public struct InstanceTools: Sendable {
     }
     return InstanceSnapshot(
       folder: folder, record: record, state: state, engine: features,
-      developerEngine: developerEngine, minimumRollback: boot.minimumRollback)
+      developerEngine: developerEngine, minimumRollback: boot.minimumRollback, runningHere: ownEngine)
   }
 
   /// Only now have the images and storage choice passed their checks. Reconcile
   /// the latest settings and the first release in one write, even on a new folder.
-  func willInstall(_ release: InstanceRecord.Release?, in snapshot: InstanceSnapshot) throws
-    -> InstanceSnapshot
-  {
+  func willInstall(
+    _ release: InstanceRecord.Release?, in snapshot: InstanceSnapshot, checking directory: InstanceFolder? = nil
+  ) throws -> InstanceSnapshot {
     let changed = PlayerError("This Android instance changed. Check for updates again.")
+    guard !snapshot.inUse else { throw InstanceStore.engineBusy }
     guard snapshot.state.kind == .none else { throw changed }
+    // Verifying the images can take time. Check again before writing the first release.
+    if features.contains(EngineWord.instanceHeld) {
+      let current = try engine.state(of: snapshot.folder)
+      guard current.held != true else { throw InstanceStore.engineBusy }
+      guard current.kind == .none else { throw changed }
+      try directory?.check(snapshot.folder)
+    }
     let initial = InstanceRecord(id: snapshot.id, name: "Android", created: snapshot.record.created)
     guard let record = try InstanceRecord.update(
       in: snapshot.folder, recoveringIn: nil, creating: initial,
@@ -178,11 +202,8 @@ public struct InstanceTools: Sendable {
     let lock = try InstanceLock(folder: store.directory(id))
     defer { withExtendedLifetime(lock) {} }
     let before = try snapshot(of: id, holding: lock)
-    guard before.state.kind == .none else {
-      throw PlayerError("This Android instance changed. Check for updates again.")
-    }
     try lock.directory.check(before.folder)
-    _ = try willInstall(InstanceRecord.Release(release), in: before)
+    _ = try willInstall(InstanceRecord.Release(release), in: before, checking: lock.directory)
   }
 
   private func withKey<Value>(_ body: (URL) throws -> Value) throws -> Value {
@@ -253,7 +274,10 @@ public struct InstanceTools: Sendable {
     let lock = try InstanceLock(folder: folder)
     defer { withExtendedLifetime(lock) {} }
     let before = try snapshot(of: id, holding: lock)
-    if let problem = InstanceText.cannotStart(before.state.kind) { throw PlayerError(problem) }
+    guard !before.inUse else { throw InstanceStore.engineBusy }
+    if let problem = InstanceText.cannotStart(before.state.kind, leftover: before.state.leftover) {
+      throw PlayerError(problem)
+    }
     guard before.state.kind == .pending else {
       return (EngineRefusal(status: 80, subject: "update", word: "not-pending"), before)
     }
@@ -352,7 +376,8 @@ extension RuntimeConfiguration {
     let lock = running?.selection?.id == id ? running?.lock : nil
     return try tools.snapshot(
       of: id, known: source?.knownReleases(for: id) ?? [], holding: lock,
-      missingDisks: selection?.id == id && images == nil ? .refuse : .inspect)
+      missingDisks: selection?.id == id && images == nil ? .refuse : .inspect,
+      runningHere: running?.process?.isRunning == true)
   }
 
   /// Goes back from the update that waits in one instance, with Android stopped.

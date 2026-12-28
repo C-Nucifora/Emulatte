@@ -147,12 +147,12 @@ struct InstancePicker: View {
       if let advice = entry.recoveryAdvice { Text(advice) }
       Text(sizes[entry.id] ?? "Checking disk space…").foregroundStyle(.secondary)
       HStack {
-        Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([entry.folder]) }
+        Button(InstanceText.showInFinder) { NSWorkspace.shared.activateFileViewerSelecting([entry.folder]) }
           .accessibilityLabel("Show \(name) in Finder")
         if entry.canRemove {
           Button("Move to Trash…") { model.removeInstanceFromList(entry) }
             .accessibilityLabel("Move \(name) to Trash…")
-            .disabled(!session.canChangeInstance)
+            .disabled(!session.canManage(entry))
         }
       }
     }
@@ -239,7 +239,13 @@ struct UpdateSection: View {
   @ObservedObject var updates: InstanceUpdates
 
   var body: some View {
-    if updates.isWaiting || updates.notice != nil {
+    if updates.inUse {
+      Section {
+        Text(InstanceText.inUse).fixedSize(horizontal: false, vertical: true)
+        Button(InstanceText.checkAgain, action: updates.refresh)
+          .disabled(!session.canChangeInstance)
+      }
+    } else if updates.isWaiting || updates.notice != nil {
       Section {
         VStack(alignment: .leading, spacing: 8) {
           if updates.isWaiting {
@@ -298,6 +304,7 @@ struct IdentitySection: View {
     if updates.identity.pending != nil {
       Section {
         DismissibleNotice(text: IdentityNotice.text, dismiss: updates.dismissIdentityNotice)
+          .disabled(updates.inUse)
           .fixedSize(horizontal: false, vertical: true)
           .padding(.vertical, 4)
       }

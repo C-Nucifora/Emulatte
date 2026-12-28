@@ -143,13 +143,13 @@ public enum InstanceText {
   /// Even when a disk cannot be measured, the person can still decide
   /// whether to keep it or move it to the Trash.
   package static func removal(
-    kind: InstanceState.Kind, usage: InstanceStorage?, contents: String? = nil, entry: InstanceEntry? = nil,
+    state: InstanceState, usage: InstanceStorage?, contents: String? = nil, entry: InstanceEntry? = nil,
     sharesPreferences: Bool = false
   ) -> String {
     let advice: String?
-    switch kind {
+    switch state.kind {
     case .oldLayout: advice = oldFolder
-    case .damaged, .newLayout: advice = cannotStart(kind)
+    case .damaged, .newLayout: advice = cannotStart(state.kind, leftover: state.leftover)
     default: advice = nil
     }
     let record: String?
@@ -165,7 +165,8 @@ public enum InstanceText {
     }
     let effects: String
     if entry?.setAside != nil {
-      let versions = kind == .pending ? "Both Android versions, including the waiting update, will go to the Trash. " : ""
+      let versions = state.hasPendingUpdateForRemoval
+        ? "Both Android versions, including the waiting update, will go to the Trash. " : ""
       effects = versions + "The folder takes up space until you empty the Trash. Putting the folder back leaves it set aside and won’t restore its settings. Emulatte keeps Mac preferences shared with another copy. App launchers stay in place."
     } else if sharesPreferences {
       effects = "The folder and its data stay in the Trash until you empty it. Putting the folder back won’t restore its settings or app launchers. Emulatte keeps Mac preferences shared with another copy."
@@ -210,9 +211,38 @@ public enum InstanceText {
   private static let restore =
     "Emulatte changed nothing, so no data is lost. Restore the instance's whole folder from a backup."
 
+  package static let checkAgain = "Check Again"
+  package static let showInFinder = "Show in Finder"
+
+  package static let inUse =
+    "Emulatte is using this Android instance. Stop Android or wait for the update to finish, then try again."
+
+  static let stillConfirming =
+    "Emulatte can’t confirm the update yet. It will keep trying. You can restart Android to try again."
+
+  static let missingData =
+    "Emulatte can’t confirm this update because Android didn’t report reaching its data disk. Emulatte kept the previous version. Restart Android to try again."
+
+  static let stoppedForReplacement =
+    "Emulatte stopped Android. \(recovery(.replaced))"
+
+  package static func recovery(_ issue: InstanceRecovery, leftover: String? = nil) -> String {
+    switch issue {
+    case .replaced:
+      "The disk folders for this Android instance changed. Check the folder in the Finder, then start Android to say whether it’s a copy or the original."
+    case .leftover:
+      if let leftover {
+        "Emulatte can’t start this Android instance. It couldn’t tell whether it was safe to remove “\(leftover)”. Click Show in Finder to check the instance folder."
+      } else {
+        "Emulatte can’t start this Android instance. Click Show in Finder to check the instance folder. Leave its disk folders in place and choose Help > Collect Diagnostics… in the library."
+      }
+    }
+  }
+
   /// Nil for a state that starts.
-  public static func cannotStart(_ kind: InstanceState.Kind) -> String? {
-    switch kind {
+  public static func cannotStart(_ kind: InstanceState.Kind, leftover: String? = nil) -> String? {
+    if let issue = InstanceRecovery(kind) { return recovery(issue, leftover: leftover) }
+    return switch kind {
     case .none, .confirmed, .pending: nil
     case .oldLayout:
       "An earlier test version of Emulatte made this Android instance, or left files behind in its folder. No version of Emulatte opens it now, and it can't be converted. Move it to the Trash or set it aside, then set up Android again. Emulatte shows what the folder holds before it moves anything."
@@ -240,6 +270,7 @@ public enum InstanceText {
   /// For exit 81 from a start. Nil for another code.
   public static func refusedStart(_ refusal: EngineRefusal) -> String? {
     guard refusal.status == 81 else { return nil }
+    if let issue = InstanceRecovery(refusal) { return recovery(issue) }
     switch refusal.word(of: "instance") {
     case "busy":
       return "Another copy of Emulatte or an update is still using this Android instance. Wait a moment and start Android again. If it stays this way, restart the Mac."

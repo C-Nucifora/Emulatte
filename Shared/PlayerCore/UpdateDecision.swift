@@ -15,6 +15,8 @@ public enum UpdateDecision: Equatable, Sendable {
   public enum Refusal: Equatable, Sendable {
     /// Another update waits for its confirm.
     case pending
+    /// Another engine is still using these disks.
+    case inUse
     /// The instance can't start, so nothing can replace its system.
     case unusable
     /// The developer engine runs it. That engine makes no updates.
@@ -41,10 +43,12 @@ public enum UpdateDecision: Equatable, Sendable {
   /// - `state` supplies the key, the patch levels and the rollback index, which
   ///   are the engine's to know.
   /// - `engine` is what the engine lists for `--features`.
+  /// - `runningHere` means this app owns the running instance and its lock.
   public static func decide(
     offered: ImageRelease, running: InstanceRecord.Release?, state: InstanceState,
-    engine: Set<String>, developerEngine: Bool
+    engine: Set<String>, developerEngine: Bool, runningHere: Bool = false
   ) -> UpdateDecision {
+    if !runningHere, state.isHeld(by: engine) { return .refused(.inUse) }
     switch state.kind {
     case .none: return .firstInstall
     case .pending: return .refused(.pending)
@@ -98,19 +102,21 @@ public struct InstanceSnapshot: Equatable, Sendable {
   /// What the engine lists for `--features`.
   public let engine: Set<String>
   public let developerEngine: Bool
+  private let runningHere: Bool
   /// While an update waits, the engine's confirmed index still describes the
   /// previous release. Only the engine can decide when it reports no index.
   public let confirmedBelowMinimum: Bool
 
   public init(
     folder: URL, record: InstanceRecord, state: InstanceState, engine: Set<String>,
-    developerEngine: Bool, minimumRollback: Int? = nil
+    developerEngine: Bool, minimumRollback: Int? = nil, runningHere: Bool = false
   ) {
     self.folder = folder
     self.record = record
     self.state = state
     self.engine = engine
     self.developerEngine = developerEngine
+    self.runningHere = runningHere
     if case .green = state.boot, let index = state.rollback, let minimumRollback {
       confirmedBelowMinimum = index < minimumRollback
     } else {
@@ -119,6 +125,7 @@ public struct InstanceSnapshot: Equatable, Sendable {
   }
 
   public var id: UUID { record.id }
+  package var inUse: Bool { !runningHere && state.isHeld(by: engine) }
 
   package var imageIdentity: String? {
     state.current?.label ?? state.current?.vbmeta ?? record.release?.identity
@@ -135,7 +142,7 @@ public struct InstanceSnapshot: Equatable, Sendable {
   public func decision(for release: ImageRelease) -> UpdateDecision {
     UpdateDecision.decide(
       offered: release, running: record.release, state: state, engine: engine,
-      developerEngine: developerEngine)
+      developerEngine: developerEngine, runningHere: runningHere)
   }
 }
 
@@ -145,6 +152,7 @@ extension UpdateDecision.Refusal {
     switch self {
     case .pending:
       "An Android update is already waiting. Finish it before installing another update."
+    case .inUse: InstanceStore.engineBusy.message
     case .unusable:
       "Emulatte can’t update this Android instance because it can’t start. Restore the whole instance from a backup. \(RuntimeLabels.startFresh)"
     case .developer:

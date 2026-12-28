@@ -40,6 +40,18 @@ struct UpdateDecisionTests {
       developerEngine: developer)
   }
 
+  @Test func aHeldInstanceDoesNotOfferAnUpdate() throws {
+    #expect(UpdateDecision.Refusal.inUse.explanation == InstanceText.inUse)
+    let held = try state("state=confirmed current=1 boot=green key=\(TestRelease.key) held=yes")
+    let features = words.union([EngineWord.instanceHeld])
+    #expect(decide(offered(6), held, engine: features) == .refused(.inUse))
+    #expect(decide(offered(6), held) == .inPlace)
+    #expect(UpdateDecision.decide(
+      offered: offered(6), running: running, state: held, engine: features,
+      developerEngine: false, runningHere: true) == .inPlace)
+    #expect(decide(offered(6), try state("state=none held=yes"), engine: features) == .refused(.inUse))
+  }
+
   @Test func aNewerReleaseInTheSameChainUpdatesInPlace() throws {
     #expect(decide(offered(6), try state()) == .inPlace)
     #expect(decide(offered(6, patch: "2027-01-05", from: 5), try state()) == .inPlace)
@@ -99,7 +111,7 @@ struct UpdateDecisionTests {
 
   @Test func everyRefusalHasItsOwnExplanation() {
     let all: [UpdateDecision.Refusal] = [
-      .pending, .unusable, .developer, .otherKey, .unknownRelease, .notNewer, .tooFar, .older,
+      .pending, .inUse, .unusable, .developer, .otherKey, .unknownRelease, .notNewer, .tooFar, .older,
       .contradiction, .engineTooOld, .noClone,
     ]
     #expect(Set(all.map(\.explanation)).count == all.count)

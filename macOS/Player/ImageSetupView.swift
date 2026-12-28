@@ -18,7 +18,7 @@ struct ImageSetupView: View {
   private var firstRun: Bool { session.settings.images == nil && session.settings.selection == nil }
 
   private var currentOffer: ImageOffer? {
-    guard updates.problem == nil, session.settings.selection?.id == updates.snapshot?.id else {
+    guard !updates.inUse, updates.problem == nil, session.settings.selection?.id == updates.snapshot?.id else {
       return nil
     }
     return setup.offer(for: updates.snapshot)

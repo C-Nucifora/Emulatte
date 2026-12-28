@@ -33,7 +33,7 @@ extension LibraryDelegate {
       alert.messageText = "Move both Android versions to the Trash?"
       let folders = updates.map(\.path).sorted().joined(separator: "\n")
       alert.informativeText = """
-        Each folder below has a waiting update. Removing it moves both Android versions to the Trash. Clear Android instances to keep them all.
+        Each folder below contains a waiting update and the previous Android version. Both will move to the Trash. Clear Android instances to keep them all.
 
         \(folders)
 
@@ -138,6 +138,7 @@ extension LibraryDelegate {
             if session.phase != .stopping { session.requestStop() }
             return
           }
+          guard !session.updates.inUse else { throw PlayerError(InstanceText.inUse) }
           guard model.launcherLock != nil, !model.hasLauncherWork,
             model.syncTask == nil,
             !model.changingLogin, model.opening.isEmpty,

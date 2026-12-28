@@ -159,7 +159,7 @@ extension PlayerData {
               throw PlayerError("This folder contains protected files or could not be checked.")
             }
             let state = try checkInstance(entry)
-            if entry.setAside != nil && state.kind == .pending { pending[entry.folder] = state }
+            if entry.setAside != nil && state.hasPendingUpdateForRemoval { pending[entry.folder] = state }
           } catch {
             blocked.append(entry.folder.path + "\n" + error.localizedDescription)
           }

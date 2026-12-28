@@ -218,9 +218,11 @@ Other programs running as the same Mac user can change `Session.json`. With [con
 
 A managed start takes `Manager.lock` and then `Instance.lock` before it asks which disks to start. It releases both when the engine exits. The app still runs one guest at a time. Updates and reverts on a stopped instance take only its own instance lock. Renaming, setting aside or trashing an active instance takes a shared hold on `Manager.lock` because earlier versions run Android without `Instance.lock`. Removing a dated folder takes an exclusive hold so two copies can’t each leave the other to clear the last shared preferences. The shared store has a separate folder lock while a package is installed or handed to the engine.
 
-Before removal, the app asks the engine for the state again under both app locks. It refuses to move the folder if the engine reports `held=yes`. Before removal or setting aside, it also checks the lock on `vm.lock`. This catches an engine still shutting down after its manager quit. A missing lock file is fine. A held lock or an error checking it leaves the folder in place.
+An engine with `instance-held` reports `held=yes` while it uses an instance. If another engine holds the selected instance, **Android Runtime** checks again every five seconds. You can also click **Check Again**. Wait for the engine to finish before renaming the instance, removing it, setting it aside or going back to the previous version.
 
-For removal only, an instance refusal (exit 81) naming an old layout, a new layout or damage also goes through these lock checks. A busy reply, an unknown answer or a failed engine launch stops removal. A waiting update blocks removal of an active instance. For a dated folder, the update must still match the one in the question. If Emulatte can’t check a folder, verify that Android has stopped and no update is running before moving it in the Finder.
+Before removal, the app asks the engine for the state again under both app locks. It refuses to move the folder if the engine reports `held=yes`. Before renaming, removing or setting aside an instance, it also checks `vm.lock`. This catches an engine still shutting down after its manager quit. A missing lock file is fine. A held lock or an error checking it leaves the folder in place.
+
+For removal only, an instance refusal (exit 81) naming an old layout, a new layout or damage also goes through these lock checks. A busy reply, an unknown answer or a failed engine launch stops removal. A waiting update blocks removal of an active instance, even when the engine reports changed disk folders and lists both versions. For a dated folder, confirm the move of both versions. The update must still match the one in the question. If Emulatte can’t check a folder, verify that Android has stopped and no update is running before moving it in the Finder.
 
 State queries use the exact folder path, including the date and time for a folder set aside earlier. A passive read can see an update in progress, but only a lock holder may reconcile the record. If the engine finds no disks, refreshing the view never creates or rewrites the record. An install offer names its instance, and a request to go back also names the pending disk number. If the selection changes, an action either finishes on its original target or stops. A late confirmation from a previous boot cannot reach the new one.
 
@@ -233,7 +235,9 @@ State queries use the exact folder path, including the date and time for a folde
 | `pending` | Starts the new release and follows [the update](#an-update-that-waits) |
 | `old-layout` | Doesn't start. Offers to set the instance aside or to move it to the Trash, and shows what the folder holds before it moves anything. Return chooses **Show in Finder** in the removal alert. Click **Move to Trash** to remove the folder |
 | `new-layout` | Doesn't start. Says to update Emulatte |
-| `damaged` | Doesn't start. Says to restore the whole folder from a backup. Never offers removal as the repair. Setting aside stays on offer, which deletes nothing |
+| `damaged reason=replaced-disks` | Check the instance with **Show in Finder**. When you choose it or start Android, Emulatte asks whether it’s a copy or the original |
+| `damaged reason=leftover-disks` | An interrupted update left a folder the engine couldn’t safely remove. Emulatte shows its name if available. Leave the disks in place and collect diagnostics. Click **Check Again** after restoring the folder |
+| Other `damaged` states | Doesn't start. Says to restore the whole folder from a backup. Setting aside keeps the original files |
 | Another word | Doesn't start. Says to update Emulatte |
 
 Before any of this the app compares the instance's `boot` and `key` with the engine and the key it is about to use. Android would erase the data of an instance that starts with another one. A signed copy of Emulatte only uses the key it carries, so it says that it can't open the instance. A development build says to choose the original key.
@@ -250,6 +254,7 @@ The app decides before it downloads anything. `UpdateDecision.decide` takes the 
 
 | Finding | Result |
 | --- | --- |
+| Another engine holds the instance | Wait until the engine lets go |
 | The label is the offered release's identity | Up to date |
 | `boot=orange`, or the developer engine | Refused. The developer engine makes no updates |
 | The release names another key than `key` | Refused. It is never an update |
@@ -286,6 +291,8 @@ Each word of exit 80, and exit 78, 79 and 81, has a message in `UpdateText.expla
 - The guest service must answer `image.info` with that release's exact fingerprint. Only then does the app send `update-confirm <current>`. On `ok` the update is over. Replies and retries from an earlier boot or another set of disks cannot confirm this one.
 - Each confirmation uses a separate connection to the same engine process. If the connection fails to open, nothing was sent and the app tries again after 5 seconds. If the reply is lost, the app reads `state` again. If the engine saved the update, the app removes Go Back. If the result is still unknown, restart Android to check again. The app won't repeat an unanswered confirmation during that boot or revert on its own because a reply went missing.
 - `error not saved` is sent again every 5 seconds, and the Runtime page says to free up space.
+- With `instance-held`, the engine can report that Android hasn’t started from these disks yet. Emulatte retries every five seconds. After a minute it explains the delay and keeps trying. If Android hasn’t reported reaching the data disk, Emulatte retries once. A second such reply leaves both versions on disk. Restart Android to try again.
+- If the engine reports that a disk folder changed during confirmation, Emulatte stops Android and checks the instance again. It keeps both versions.
 - An answer with another fingerprint confirms nothing. The page says that Android doesn't report the new version.
 - Without a matching release, the update stays pending and the engine keeps both copies. A backup of `Instance.json` made before the update cannot identify the new release. Stop Android and check for updates. If no matching release is available, keep both copies or restore the whole instance from a backup.
 
@@ -307,7 +314,7 @@ A clean shutdown can also leave `attempts=0` after days of use. For an automatic
 
 ### The way back
 
-"Go Back to the Previous Android Version…" is on the Runtime page and in the menu bar menu while the state is `pending`. Android need not answer, boot or unlock. Going back loses everything done in Android since the update.
+"Go Back to the Previous Android Version…" is on the Runtime page and in the menu bar menu while the state is `pending` and no other engine holds the instance. Android need not answer, boot or unlock. Going back loses everything done in Android since the update.
 
 When Emulatte offers **Try Again**, press Return to retry or Escape to keep both versions without starting Android. If the only choices are **Go Back** and **Not Now**, Return does nothing and Escape chooses **Not Now**. If **OK** is the only button, Return and Escape both dismiss the alert. If the engine confirms the update while Android is stopping for a requested revert, Emulatte explains why it can no longer go back and restarts the same release.
 

@@ -30,7 +30,7 @@ struct SetAsideFolderTests {
       let current = try #require(store.entries().first)
       func question() throws -> String {
         InstanceText.removal(
-          kind: .none, usage: nil, entry: current, sharesPreferences: try store.sharesPreferences(current))
+          state: .init(kind: .none), usage: nil, entry: current, sharesPreferences: try store.sharesPreferences(current))
       }
       #expect(try question().contains("won’t restore settings, sharing permissions or app launchers"))
       _ = try copy(record, in: store, stamp: stamp)
@@ -106,10 +106,14 @@ struct SetAsideFolderTests {
       let liveEntry = try #require(entries.first { $0.instance == original.id })
       #expect(throws: PlayerError.self) { try store.checkRemoval(liveEntry, state: pending) }
       try store.checkRemoval(entry, state: pending)
-      let question = InstanceText.removal(kind: pending.kind, usage: nil, entry: entry)
+      let question = InstanceText.removal(state: pending, usage: nil, entry: entry)
       #expect(question.contains("Both Android versions") && question.contains("waiting update"))
       #expect(question.contains("The folder takes up space until you empty the Trash."))
-      let ordinary = InstanceText.removal(kind: .confirmed, usage: nil, entry: entry)
+      let restoredPair = try InstanceState(line: "state=damaged reason=replaced-disks current=3 previous=1")
+      let restoredQuestion = InstanceText.removal(state: restoredPair, usage: nil, entry: entry)
+      #expect(restoredQuestion.contains("Both Android versions") && restoredQuestion.contains("waiting update"))
+      let ordinary = InstanceText.removal(state: .init(kind: .confirmed), usage: nil, entry: entry)
+      #expect(!ordinary.contains("Both Android versions"))
       #expect(ordinary.contains("The folder takes up space until you empty the Trash."))
       let suite = UUID().uuidString
       let defaults = try #require(testDefaults(suiteName: suite))

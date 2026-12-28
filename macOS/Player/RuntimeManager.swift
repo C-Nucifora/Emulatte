@@ -79,6 +79,7 @@ final class RuntimeManager: NSObject, ObservableObject {
       if settings.images != oldValue.images || settings.mode != oldValue.mode
         || settings.selection != oldValue.selection
       {
+        exitRecovery = nil
         damagedInstance = nil
         damagedInstanceIsRemovable = false
         diskSetup.approvedFolder = nil
@@ -112,6 +113,8 @@ final class RuntimeManager: NSObject, ObservableObject {
   @Published private(set) var hasControl = false
   @Published private(set) var diskWarning: String?
   @Published private(set) var spaceReturnNotice: String?
+  /// The engine can find a changed folder after the last state query.
+  @Published private(set) var exitRecovery: InstanceRecovery?
   /// The instance that stopped the last start. Cleared by the next one.
   @Published private(set) var damagedInstance: URL?
   /// Removing that instance is a sensible way out, as for one in the old layout.
@@ -1011,6 +1014,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     started = .now
     phase = .starting
     stopReason = nil
+    exitRecovery = nil
     error = nil
     damagedInstance = nil
     damagedInstanceIsRemovable = false
@@ -1067,37 +1071,68 @@ final class RuntimeManager: NSObject, ObservableObject {
     }
   }
 
+  func checkInstanceAgain() {
+    exitRecovery = nil
+    damagedInstance = nil
+    damagedInstanceIsRemovable = false
+    updates.refresh()
+  }
+
   func setAsideAndStartFresh() {
-    guard canChangeInstance, let folder = damagedInstance, settings.selection?.folder == folder
-    else { return }
-    // The new instance comes from this folder, not from the damaged snapshot.
+    guard canManageInstance, updates.recovery == nil, let folder = damagedInstance,
+      settings.selection?.folder == folder else { return }
+    // The new instance comes from the images confirmed here.
     guard let images = settings.images, FileManager.default.fileExists(atPath: images.path) else {
       error = RuntimeLabels.current.missingFolder
       return
     }
-    let storageGB = settings.storageGB
+    let requested = settings
+    let original: InstanceFolder
     do {
-      _ = try InstanceStore().setAside(folder) {
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Set \(InstanceText.name(of: folder)) aside?"
-        alert.informativeText = try InstanceText.setAside(storageGB: storageGB)
-        alert.addActions(primary: "Set Aside and Start Fresh")
-        return alert.runModal() == .alertFirstButtonReturn && canChangeInstance
-          && settings.mode == .managed && settings.storageGB == storageGB
-          && damagedInstance == folder && settings.selection?.folder == folder && settings.images == images
-      }
-      settings.selection = nil
-      start()
-    } catch is CancellationError {
-      return
+      original = try InstanceFolder(folder, allowMissing: true)
+      let alert = NSAlert()
+      alert.alertStyle = .warning
+      alert.messageText = "Set \(InstanceText.name(of: folder)) aside?"
+      alert.informativeText = try InstanceText.setAside(storageGB: requested.storageGB)
+      alert.addActions(primary: "Set Aside and Start Fresh")
+      guard alert.runModal() == .alertFirstButtonReturn, canManageInstance, updates.recovery == nil,
+        settings == requested, damagedInstance == folder else { return }
     } catch {
       self.error = error.localizedDescription
+      return
+    }
+    // Hold the original directory across the question and the engine check.
+    selectingInstance = true
+    Task {
+      let result = await Task.detached(executorPreference: OwnThreadExecutor.shared, priority: .userInitiated) {
+        guard let tools = try requested.instanceTools() else { throw PlayerError(InstanceText.changedInstance) }
+        try tools.setAside(folder, checking: original)
+      }.result
+      selectingInstance = false
+      guard settings == requested, !quitPending else { return }
+      switch result {
+      case .success:
+        settings.selection = nil
+        start()
+      case .failure(let error):
+        self.error = error.localizedDescription
+        // A refresh may repair the record. Leave any replacement folder untouched.
+        if (try? original.check(folder)) != nil { updates.refresh() }
+      }
     }
   }
 
-  var canManageInstance: Bool {
-    canChangeInstance && settings.mode == .managed && settings.selection != nil
+  var canManageInstance: Bool { canManage(nil) }
+
+  /// A set-aside copy has the same original ID and a different folder.
+  func instanceInUse(_ entry: InstanceEntry) -> Bool {
+    updates.inUse && entry.id == settings.selection?.folder.path
+  }
+
+  func canManage(_ row: InstanceEntry?) -> Bool {
+    guard canChangeInstance, settings.mode == .managed else { return false }
+    if let row { return row.canRemove && !instanceInUse(row) }
+    return settings.selection != nil && !updates.inUse
   }
 
   /// A row names its own folder. Menu commands use the current selection.
@@ -1106,8 +1141,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     row: InstanceEntry? = nil, _ change: @escaping @MainActor (InstanceEntry, String) async throws -> Void
   ) {
     let requested = settings
-    guard canChangeInstance, settings.mode == .managed,
-      let path = row?.id ?? settings.selection?.folder.path else { return }
+    guard canManage(row), let path = row?.id ?? settings.selection?.folder.path else { return }
     selectingInstance = true
     Task {
       defer { selectingInstance = false }
@@ -1119,10 +1153,12 @@ final class RuntimeManager: NSObject, ObservableObject {
         error = InstanceText.changedInstance
         return
       }
+      guard !quitPending, !instanceInUse(entry) else { return }
       do {
         try await change(entry, entry.managementName(in: entries))
       } catch {
         self.error = error.localizedDescription
+        updates.refresh()
       }
     }
   }
@@ -1150,7 +1186,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   func removeInstance(
     _ entry: InstanceEntry, tools: InstanceTools, confirmed: InstanceState, library: LibraryModel
   ) async throws {
-    guard phase == .stopped, selectingInstance, !quitPending,
+    guard phase == .stopped, selectingInstance, !quitPending, !instanceInUse(entry),
       settings.mode == .managed, imageSetup?.installing != true,
       !updates.busy, !updates.flow.isGoingBack
     else { return }
@@ -1756,6 +1792,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   /// Ends Android so that the app can go back from an update. The person has
   /// already agreed to lose what the new version wrote.
   func endForUpdate() { stop(.goBack) }
+  func endForReplacement() { stop(.replaced) }
 
   /// Shows a message about the last exit once the update flow has let it pass.
   func report(_ message: String) {
@@ -1907,6 +1944,7 @@ final class RuntimeManager: NSObject, ObservableObject {
       // Its disks need the engine and images they were made with, or a fresh start.
       if status == 79 { damagedInstance = plan?.instance }
     } else if let refused = InstanceText.refusedStart(refusal) {
+      exitRecovery = InstanceRecovery(refusal)
       error = refused
     } else if !restart, phase != .stopping || rendererFailedBeforeBoot, status != 0 || record == nil {
       switch status {

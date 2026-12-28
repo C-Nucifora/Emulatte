@@ -776,7 +776,7 @@ The default check uses `activeEngine`, now `admission`. Change it in the same co
 
 `releaseRequired` marks the features packaging checks. Both binaries advertise `local-network-guard` and `instance-state`. The release binary also needs `verified-boot`, `min-rollback` and `updates-in-place`. Only the release binary advertises `guarded-revert` for automatic rollback. Both binaries parse the update verb. The developer binary refuses changes with exit 80 and the word `developer`.
 
-`lockedErrors` has the answers to `update-confirm` that came with `locked`, `lockedWords` the words of exit 81 and `lockedValues` the reasons in `state`. `required` on a flag names the stage from which a start refuses to go without it. The Swift client treats them as any other refusal until it handles them, so they are not in `errors`. The same goes for `held` in `state`, which the app's parser passes over.
+`lockedErrors` has the answers to `update-confirm` that came with `locked`, `lockedWords` the words of exit 81 and `lockedValues` the reasons in `state`. `required` on a flag names the stage from which a start refuses to go without it. The Swift client checks for `instance-held` before using the new confirmation replies. It reads `held` and the optional `leftover` name from `state`.
 
 The boot `args` give the app's fixed arguments. `options` lists optional groups and `engineOnly` lists other flags the parser accepts. With a rollback floor the app passes `--avb-min-rollback` on boot, update and revert. The minimum image sequence applies to downloads and new instances. It never goes to the engine. `updateWords` and `updateValues` extend exit 81 and the state reply from the updates series onward.
 

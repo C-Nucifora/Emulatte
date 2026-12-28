@@ -11,6 +11,8 @@ import ImageStore
 public enum EngineWord {
   /// The `disks-<n>` layout, `state`, `--label` and exit 81.
   public static let instanceState = "instance-state"
+  /// The engine reports when an instance is in use and checks the start before confirmation.
+  public static let instanceHeld = "instance-held"
   /// `update`, `--revert`, `update-confirm`, exit 80 and 82.
   public static let updatesInPlace = "updates-in-place"
   /// The engine can refuse to revert a release that has ever started.
@@ -34,7 +36,7 @@ public struct InstanceState: Equatable, Sendable {
     case pending
     case oldLayout
     case newLayout
-    /// `reason` is `no-manifest`, `manifest`, `disks` or `unknown-disks`.
+    /// The engine may give a specific recovery for a changed disk folder.
     case damaged(reason: String?)
     /// A word from an engine newer than this app.
     case other(String)
@@ -62,14 +64,20 @@ public struct InstanceState: Equatable, Sendable {
 
   public let kind: Kind
   public let current: Disks?
-  /// Only while an update waits.
+  /// An update can still be waiting when its disk folders change.
   public let previous: Disks?
+  /// What the engine saw during this read. For display only, never a path to act on.
+  package let leftover: String?
   /// Starts of the waiting release that nobody ended on purpose. 0 unless `pending`.
   public let attempts: Int
   /// Unlike attempts, this stays true after a clean shutdown. Older engines omit it.
   public let started: Bool?
   /// Whether the engine holds this instance. Older engines omit this field.
   public let held: Bool?
+  func isHeld(by engine: Set<String>) -> Bool {
+    engine.contains(EngineWord.instanceHeld) && held == true
+  }
+
   /// Nil with `boot=orange`.
   public let android: Android?
   /// The highest index that a confirmed release of this instance had.
@@ -88,6 +96,7 @@ public struct InstanceState: Equatable, Sendable {
     self.kind = kind
     self.current = current
     self.previous = previous
+    leftover = nil
     self.attempts = attempts
     self.started = started
     self.held = held
@@ -157,6 +166,15 @@ public struct InstanceState: Equatable, Sendable {
     }
     current = try disks("current", "label", "vbmeta")
     previous = try disks("previous", "previous-label", "previous-vbmeta")
+    if let name = fields["leftover"] {
+      let digits = name.drop(while: { !$0.isNumber }).prefix(while: \.isNumber)
+      guard InstanceRecovery(kind) == .leftover, let number = UInt32(digits), number > 0,
+        name == "disks-\(number)" || name == ".disks-\(number).new"
+      else { throw Unreadable(detail: "invalid leftover folder") }
+      leftover = String(name)
+    } else {
+      leftover = nil
+    }
     attempts = try number("attempts", from: 0) ?? 0
     func flag(_ key: String) throws(Unreadable) -> Bool? {
       switch fields[key] {
@@ -294,6 +312,9 @@ public struct EngineRefusal: Equatable, Sendable {
 }
 
 extension InstanceState {
+  /// A restored pair still needs both versions protected, even while it cannot start.
+  package var hasPendingUpdateForRemoval: Bool { kind == .pending || previous != nil }
+
   /// Only a classified reply can reach the independent vm.lock check.
   /// Never treat a launch failure, mixed output or an unknown exit as damage.
   static func forRemoval(_ result: InstanceEngine.Output, features: Set<String>) throws -> Self {
@@ -308,8 +329,13 @@ extension InstanceState {
       switch state.kind {
       case .other: throw refused
       case .damaged(let reason?):
-        guard ["no-manifest", "manifest", "disks", "unknown-disks", "replaced-disks"].contains(reason)
-        else { throw refused }
+        if let recovery = InstanceRecovery(state.kind) {
+          guard features.contains(EngineWord.instanceAdopt),
+            recovery == .replaced || features.contains(EngineWord.instanceHeld)
+          else { throw refused }
+        } else if !["no-manifest", "manifest", "disks", "unknown-disks"].contains(reason) {
+          throw refused
+        }
       default: break
       }
       return state
@@ -326,6 +352,26 @@ extension InstanceState {
   }
 }
 
+/// A start can lose a race with a folder change after the last state query.
+/// The exit word and the state reason describe the same recovery.
+package enum InstanceRecovery: String, Sendable {
+  case replaced
+  case leftover
+
+  package init?(_ kind: InstanceState.Kind) {
+    switch kind {
+    case .damaged(reason: "replaced-disks"): self = .replaced
+    case .damaged(reason: "leftover-disks"): self = .leftover
+    default: return nil
+    }
+  }
+
+  package init?(_ refusal: EngineRefusal) {
+    guard refusal.status == 81, let word = refusal.word(of: "instance") else { return nil }
+    self.init(rawValue: word)
+  }
+}
+
 /// The engine's answer to `update-confirm <current>`.
 public enum ConfirmAnswer: Equatable, Sendable {
   /// The update is over, or was already. There is no way back.
@@ -338,10 +384,13 @@ public enum ConfirmAnswer: Equatable, Sendable {
   case cannotConnect
   /// The engine may have saved the confirmation before the reply was lost.
   case noReply
+  case notStarted
+  case noDataMilestone
+  case replaced
   /// Any other refusal, such as an engine without the command.
   case refused(reason: String)
 
-  public init(_ result: Result<Void, EngineError>) {
+  public init(_ result: Result<Void, EngineError>, features: Set<String> = []) {
     switch result {
     case .success: self = .confirmed
     case .failure(.rejected(_, let reason)):
@@ -349,6 +398,14 @@ public enum ConfirmAnswer: Equatable, Sendable {
         self = .notSaved(reason: reason)
       } else if reason.hasPrefix("the current disks are ") {
         self = .otherDisks
+      } else if features.contains(EngineWord.instanceHeld) {
+        // Only the first part is stable. Never show engine details or paths.
+        switch reason.components(separatedBy: ": ").first {
+        case "Android has not started from these disks yet": self = .notStarted
+        case "no data milestone": self = .noDataMilestone
+        case "replaced": self = .replaced
+        default: self = .refused(reason: reason)
+        }
       } else {
         self = .refused(reason: reason)
       }

@@ -65,7 +65,7 @@ struct RuntimeView: View {
       if session.settings.mode == .managed {
         InstancePicker(model: model, session: session, updates: updates)
       }
-      if let setup = session.imageSetup, session.settings.mode == .managed,
+      if let setup = session.imageSetup, session.settings.mode == .managed, !updates.inUse, updates.recovery == nil,
         needsImage || setup.manages(session.settings.images)
           || (session.settings.images == nil
             && (updates.snapshot?.state.current?.label != nil || updates.isWaiting || updates.problem != nil))
@@ -105,7 +105,11 @@ struct RuntimeView: View {
           Spacer()
           controls
         }.padding(.vertical, 4)
-        if session.damagedInstance != nil {
+        if let message = updates.recovery {
+          Text(message).fixedSize(horizontal: false, vertical: true)
+          Button(InstanceText.checkAgain, action: session.checkInstanceAgain)
+            .disabled(!session.canChangeInstance)
+        } else if session.damagedInstance != nil && !updates.inUse {
           VStack(alignment: .leading, spacing: 8) {
             Label("This Android instance can't start", systemImage: "exclamationmark.triangle.fill")
               .font(.callout.weight(.semibold)).foregroundStyle(.orange)
@@ -124,7 +128,7 @@ struct RuntimeView: View {
           }
         }
         if session.instanceFolder != nil, session.hasControl || session.phase == .stopped {
-          Button("Show in Finder", action: session.showInstanceInFinder)
+          Button(InstanceText.showInFinder, action: session.showInstanceInFinder)
             .help("Show the folder that holds this Android instance")
           Text(
             "Development versions of Android keep a log of system and app messages. After you stop Android, you can delete logcat.log and logcat.1.log from this folder."
@@ -356,7 +360,8 @@ struct RuntimeView: View {
         Button(session.settings.mode == .managed ? "Start Android" : "Connect") {
           session.start(mayAsk: true)
         }
-        .disabled(!session.settings.isConfigured || !session.canChangeInstance).buttonStyle(.borderedProminent)
+        .disabled(!session.settings.isConfigured || !session.canChangeInstance || updates.inUse)
+        .buttonStyle(.borderedProminent)
       }
     case .starting, .waitingForAndroid:
       ProgressView().controlSize(.small)

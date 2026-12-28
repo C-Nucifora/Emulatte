@@ -405,6 +405,7 @@ struct InstanceStoreTests {
       let saved = store.support.appending(path: "Original")
       let disk = folder.appending(path: "userdata.img")
       try Data("original".utf8).write(to: disk)
+      let opened = try InstanceFolder(folder, allowMissing: true)
       let failure = #expect(throws: PlayerError.self) {
         try store.setAside(folder) {
           try files.moveItem(at: folder, to: saved)
@@ -415,6 +416,8 @@ struct InstanceStoreTests {
         }
       }
       #expect(failure?.message.contains("Show in Finder") == true)
+      // A background move must still check the directory opened before the dialog.
+      #expect(throws: PlayerError.self) { try store.setAside(folder, checking: opened) { true } }
       #expect(try files.contentsOfDirectory(atPath: store.root.path) == [record.id.uuidString])
       #expect(try Data(contentsOf: saved.appending(path: "userdata.img")) == Data("original".utf8))
       #expect(try Data(contentsOf: disk) == Data("restored".utf8))
@@ -585,6 +588,11 @@ struct InstanceStoreTests {
           engine.waitUntilExit()
         }
         try #require(ready.fileHandleForReading.readData(ofLength: 1) == Data("1".utf8))
+        if !setAside {
+          let busy = #expect(throws: PlayerError.self) { try store.rename(entry, to: "Work") }
+          #expect(busy?.message == InstanceStore.engineBusy.message)
+          #expect(try InstanceRecord.read(in: entry.folder) == record)
+        }
         let old = try InstanceState.forRemoval(.init(
           status: 81, output: "", errors: "error: instance: old-layout: cannot open"), features: [EngineWord.instanceState])
         for state in [old, InstanceState(kind: .confirmed), InstanceState(kind: .confirmed, held: false)] {
@@ -600,7 +608,11 @@ struct InstanceStoreTests {
         #expect(entry.stillPresent())
       }
       #expect(engine.terminationStatus == 0)
-      if !setAside { #expect(try store.setAside(entry.folder) != nil) }
+      if !setAside {
+        try store.rename(entry, to: "Work")
+        #expect(try InstanceRecord.read(in: entry.folder)?.name == "Work")
+        #expect(try store.setAside(entry.folder) != nil)
+      }
     }
   }
 
@@ -623,6 +635,7 @@ struct InstanceStoreTests {
           }
         }
         #expect(throws: PlayerError.self) { try store.setAside(entry.folder) }
+        #expect(throws: PlayerError.self) { try store.rename(entry, to: "Work") }
         try files.removeItem(at: file)
       }
     }
@@ -691,6 +704,28 @@ struct InstanceStoreTests {
       try Data().write(to: store.root.appending(path: ".DS_Store"))
       try PlayerPaths.privateDirectory(store.root.appending(path: "Notes"))
       #expect(store.entries().map(\.instance) == [record.id])
+    }
+  }
+
+  @Test func aRestoredPairInASetAsideFolderNeedsTheSameConfirmationAsAPendingUpdate() throws {
+    try withStore { store in
+      let record = try store.create(release: nil)
+      _ = try store.setAside(store.directory(record.id))
+      let entry = try #require(store.entries().first)
+      let pair = try InstanceState(line: "state=damaged reason=replaced-disks current=3 previous=1")
+      let single = try InstanceState(line: "state=damaged reason=replaced-disks current=3")
+      try store.checkRemoval(entry, state: pair)
+      let changes: [(InstanceState, InstanceState?)] = [(pair, nil), (pair, single), (single, pair)]
+      for (current, confirmed) in changes {
+        let failure = #expect(throws: PlayerError.self) {
+          try store.remove(entry, state: { current }, confirmed: confirmed) { _ in
+            Issue.record("Moved a restored pair without matching confirmation")
+            return nil
+          }
+        }
+        #expect(failure?.message == InstanceText.changedInstance)
+      }
+      #expect(entry.stillPresent())
     }
   }
 
@@ -775,7 +810,7 @@ struct InstanceStoreTests {
       #if canImport(Darwin)
         #expect(entry.folderCreated != nil)
       #endif
-      let text = InstanceText.removal(kind: .confirmed, usage: nil, entry: entry)
+      let text = InstanceText.removal(state: .init(kind: .confirmed), usage: nil, entry: entry)
       if kind.hasPrefix("newer") {
         #expect(entry.detail == "Needs a newer Emulatte")
         #expect(text.contains("Update Emulatte to use it.") && !text.contains("damaged"))

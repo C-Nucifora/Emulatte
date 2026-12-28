@@ -28,7 +28,7 @@ package final class InstanceFolder: Sendable {
   private static let changed = PlayerError(
     "Emulatte couldn’t confirm this is the same Android folder. Click Show in Finder to check it before trying again.")
 
-  init(_ folder: URL, allowMissing: Bool = false) throws {
+  package init(_ folder: URL, allowMissing: Bool = false) throws {
     let fd = open(folder.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
     guard fd >= 0 || (allowMissing && errno == ENOENT) else { throw Self.changed }
     url = folder
@@ -103,6 +103,8 @@ final class InstanceLock: Sendable {
       while flock(descriptor, LOCK_UN) != 0 && errno == EINTR {}
     }
   }
+
+  var isHeld: Bool { held.withLock { $0 } }
 
   /// Only the record write needs to finish before unlock. A slow state query
   /// can finish later, but its answer must no longer change the record.
@@ -416,6 +418,10 @@ public struct InstanceStore: Sendable {
 
   /// Only the display name changes. Reread the other settings under the record lock.
   public func rename(_ entry: InstanceEntry, to name: String) throws {
+    try rename(entry, to: name, tools: nil)
+  }
+
+  package func rename(_ entry: InstanceEntry, to name: String, tools: InstanceTools?) throws {
     let trimmed = try InstanceText.proposedName(name)
     let previous = InstanceText.cleanedName(entry.record?.name ?? "Android")
     guard trimmed.filter({ !$0.isWhitespace }) != previous.filter({ !$0.isWhitespace }) else {
@@ -425,6 +431,13 @@ public struct InstanceStore: Sendable {
     let manager = try SessionLock(support: support, shared: true)
     let lock = try InstanceLock(folder: entry.folder)
     defer { withExtendedLifetime((manager, lock)) {} }
+    // Renaming still works offline. Always check vm.lock, even if the engine failed.
+    if let tools, tools.features.contains(EngineWord.instanceHeld),
+      let state = try? tools.engine.state(of: entry.folder), state.held == true
+    {
+      throw Self.engineBusy
+    }
+    try Self.requireIdleEngine(in: entry.folder)
     try check(entry)
     let updated = try InstanceRecord.update(in: entry.folder) { record in
       guard record.name == entry.record?.name else {
@@ -437,8 +450,7 @@ public struct InstanceStore: Sendable {
     }
   }
 
-  static let engineBusy = PlayerError(
-    "Emulatte is using this Android instance. Stop Android or wait for the update to finish, then try again.")
+  static let engineBusy = PlayerError(InstanceText.inUse)
 
   /// A previous manager may have quit while its engine is still shutting down.
   /// Under both app locks, ask about the engine's lock without creating it.
@@ -480,13 +492,16 @@ public struct InstanceStore: Sendable {
     try setAside(folder, now: now) { true }
   }
 
-  package func setAside(_ folder: URL, now: Date? = nil, confirm: () throws -> Bool) throws -> URL? {
+  package func setAside(
+    _ folder: URL, now: Date? = nil, checking expected: InstanceFolder? = nil,
+    tools: InstanceTools? = nil, confirm: () throws -> Bool
+  ) throws -> URL? {
     let name = folder.lastPathComponent
     guard UUID(uuidString: name) != nil, isEntry(folder) else {
       throw PlayerError("\(name) is not an Android instance.")
     }
     // Don't hold either lock while asking.
-    let directory = try InstanceFolder(folder, allowMissing: true)
+    let directory = try expected ?? InstanceFolder(folder, allowMissing: true)
     guard try confirm() else { throw CancellationError() }
 
     // Seconds keep the name unique.
@@ -499,6 +514,11 @@ public struct InstanceStore: Sendable {
     let manager = try SessionLock(support: support, shared: true)
     let lock = try InstanceLock(folder: folder, checking: directory)
     defer { withExtendedLifetime((manager, lock)) {} }
+    if let tools, tools.features.contains(EngineWord.instanceHeld),
+      try tools.engine.state(of: folder).held == true
+    {
+      throw Self.engineBusy
+    }
     try Self.requireIdleEngine(in: folder)
     guard try directory.stillPresent() else { return nil }
     #if canImport(Darwin)
@@ -546,7 +566,7 @@ public struct InstanceStore: Sendable {
     try checkRemovalTarget(entry)
     try entry.checkRemovalRecord()
     guard state.held != true else { throw Self.engineBusy }
-    if state.kind == .pending, entry.setAside == nil {
+    if state.hasPendingUpdateForRemoval, entry.setAside == nil {
       throw PlayerError("An Android update is waiting. Start Android to finish the update or go back to the previous version before removing this instance.")
     }
     if case .other = state.kind, let reason = InstanceText.cannotStart(state.kind) {
@@ -577,7 +597,8 @@ public struct InstanceStore: Sendable {
     defer { withExtendedLifetime((manager, lock)) {} }
     let current = try state()
     try checkRemoval(entry, state: current)
-    if entry.setAside != nil, current.kind == .pending || confirmed?.kind == .pending,
+    if entry.setAside != nil,
+      current.hasPendingUpdateForRemoval || confirmed?.hasPendingUpdateForRemoval == true,
       confirmed != current
     {
       throw PlayerError(InstanceText.changedInstance)

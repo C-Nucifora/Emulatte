@@ -437,6 +437,9 @@ class SwiftSourceTests(unittest.TestCase):
                 if number == "80" and self.guarded:
                     words += re.findall(r'refusal\.status == 80,\s*refusal\.word\(of: "update"\) == "([\w-]+)"', update)
                 extra = entry.get("guardedWords", []) if self.guarded else []
+                if number == "81":
+                    recovery = state.split("enum InstanceRecovery:")[1].split("package init?")[0]
+                    self.assertCountEqual(re.findall(r"case (\w+)", recovery), entry["lockedWords"])
                 self.assertEqual(set(words), set(entry["words"] + entry.get("updateWords", []) + extra))
             fixture = (ROOT / "Tests/UISmoke/instances.py").read_text()
             wipe = CONTRACT["exits"]["82"]
@@ -452,11 +455,15 @@ class SwiftSourceTests(unittest.TestCase):
         keys = set(re.findall(r'(?:fields\[|(?:number|date|digest|flag)\()"([\w-]+)"', parser))
         for args in re.findall(r'try disks\((.*?)\)', parser):
             keys.update(quoted(args))
-        # The app also reads the optional lock report ahead of the engine release. What else
-        # comes with `locked` it reads once it shows it. Until then it ignores the key.
         expected = {key for key, item in CONTRACT["state"].items()
-                    if (self.guarded or item["status"] != "guarded") and (item["status"] != "locked" or key in keys)}
-        self.assertEqual(keys, expected | {"held"})
+                    if self.guarded or item["status"] != "guarded"}
+        self.assertEqual(keys, expected)
+        self.assertIn('fields["leftover"]', parser)
+        leftover = CONTRACT["state"]["leftover"]
+        self.assertTrue(leftover["optional"])
+        self.assertCountEqual(leftover["forms"], ["disks-<n>", ".disks-<n>.new"])
+        for form in leftover["forms"]:
+            self.assertIn('name == "' + form.replace("<n>", r"\(number)") + '"', parser)
         self.assertIn('held = try flag("held")', parser)
         if self.guarded:
             self.assertIn('started = try flag("started")', parser)
@@ -468,6 +475,8 @@ class SwiftSourceTests(unittest.TestCase):
         self.assertCountEqual(re.findall(r'\.damaged\(reason: "([\w-]+)"\)', self.files["InstanceText"]),
                               CONTRACT["state"]["reason"]["values"])
         self.assertIn('fields["clone"] != "no"', parser)
+        self.assertCountEqual(re.findall(r'\.damaged\(reason: "([\w-]+)"\)', state),
+                              CONTRACT["state"]["reason"]["lockedValues"])
         for name, item in CONTRACT["state"].items():
             if item.get("type") in ("positive", "unsigned") and name not in ("current", "previous"):
                 minimum = int(item["type"] == "positive")
@@ -479,6 +488,9 @@ class SwiftSourceTests(unittest.TestCase):
         self.assertIn('return "update-confirm \\(current)"', self.files["EngineCommand"])
         self.assertEqual(re.findall(r'reason.hasPrefix\("([^"]+)"\)', state),
                          CONTRACT["commands"]["update-confirm"]["errors"])
+        replies = CONTRACT["commands"]["update-confirm"]["lockedErrors"]
+        confirm = state.split("public enum ConfirmAnswer")[1].split("public struct BootMilestones")[0]
+        self.assertCountEqual(re.findall(r'case "([^"]+)":', confirm), replies)
 
 
 class SimulatorTests(unittest.TestCase):

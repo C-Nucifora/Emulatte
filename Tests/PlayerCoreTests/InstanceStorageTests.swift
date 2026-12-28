@@ -213,7 +213,7 @@ struct InstanceStorageTests {
     _ = try store.setAside(entry.folder)
     let missing = try await bounded { @MainActor in await reader.usage(entry, state: state) }
     #expect(missing == nil)
-    let question = InstanceText.removal(kind: state.kind, usage: missing)
+    let question = InstanceText.removal(state: state, usage: missing)
     #expect(question.contains("Emulatte couldn't measure the space"))
     #expect(question.contains("Trash"))
     #expect(!question.contains("Uses "))
@@ -291,7 +291,7 @@ struct InstanceStorageTests {
       #expect(text.contains(message) && text.contains("Show in Finder"))
       #expect(!text.contains("Trash"))
     }
-    let question = InstanceText.removal(kind: .oldLayout, usage: usage, entry: entry)
+    let question = InstanceText.removal(state: .init(kind: .oldLayout), usage: usage, entry: entry)
     #expect(question.contains(usage.summary) && question.contains("older layout"))
     #expect(question.contains(InstanceRecord.setAsideName))
     #expect(try store.record(of: selected.id).record == selected)
@@ -302,9 +302,9 @@ struct InstanceStorageTests {
       let usage = try #require(InstanceStorage.measure(entry, state: nil))
       for kind in [InstanceState.Kind.damaged(reason: "disks"), .newLayout] {
         let advice = try #require(InstanceText.cannotStart(kind))
-        let measured = InstanceText.removal(kind: kind, usage: usage)
+        let measured = InstanceText.removal(state: .init(kind: kind), usage: usage)
         #expect(measured.contains(advice) && measured.contains(usage.summary))
-        let unknown = InstanceText.removal(kind: kind, usage: nil)
+        let unknown = InstanceText.removal(state: .init(kind: kind), usage: nil)
         #expect(unknown.contains(advice) && unknown.contains("couldn't measure"))
       }
     }
@@ -394,6 +394,28 @@ struct InstanceStorageTests {
       #expect(result.total.allocated == result.data.allocated + result.system.allocated
         + result.kept.allocated + result.other.allocated)
       #expect(throws: PlayerError.self) { try InstanceLock(folder: entry.folder) }
+    }
+  }
+
+  @Test func stagedDisksAndTicketsCountTowardsStorage() throws {
+    try withInstance { entry, current, previous in
+      let names = [".instance.manifest", ".ticket", "instance.manifest.partial", "ticket.partial"]
+      for name in names {
+        for suffix in ["", ".1"] {
+          try Data(repeating: 6, count: 4096).write(to: entry.folder.appending(path: name + suffix))
+        }
+      }
+      for folder in [current, previous] {
+        try Data("ticket".utf8).write(to: folder.appending(path: "ticket"))
+      }
+      let staged = entry.folder.appending(path: ".disks-8.new")
+      try PlayerPaths.privateDirectory(staged)
+      try Data(repeating: 5, count: 4096).write(to: staged.appending(path: "super.img"))
+      let result = try #require(InstanceStorage.measure(entry, state: try pending))
+      #expect(result.disks.keys.sorted() == [2, 7])
+      #expect(result.outsideDisks.apparent >= Int64((names.count * 2 + 1) * 4096))
+      #expect(result.other.apparent >= result.outsideDisks.apparent + 6)
+      #expect(result.kept == result.disks[2]?.total)
     }
   }
 
@@ -501,7 +523,7 @@ struct InstanceStorageTests {
       #expect(usage.data.apparent == 2 << 20)
       print("Old layout: \(separate) bytes separately, \(usage.total.allocated) bytes together")
       let contents = InstanceStore.summary(of: entry.folder)
-      let question = InstanceText.removal(kind: state.kind, usage: usage, contents: contents)
+      let question = InstanceText.removal(state: state, usage: usage, contents: contents)
       #expect(question.contains("disks-7 (") && question.contains("disks-2 ("))
       // No second, inflated sum before or after the sharing note.
       let note = try #require(usage.sharingNote)

@@ -343,10 +343,11 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     var snapshot = try tools.snapshot(
       of: selected.id, known: source?.knownReleases(for: selected.id) ?? [], holding: lock,
       missingDisks: images == nil ? .refuse : (folder == nil ? .ask : .inspect))
+    guard !snapshot.inUse else { throw InstanceStore.engineBusy }
     try tools.checkOrigin(of: selected.id, snapshot.state)
-    if let message = InstanceText.cannotStart(snapshot.state.kind) {
+    if let message = InstanceText.cannotStart(snapshot.state.kind, leftover: snapshot.state.leftover) {
       throw PlayerError(
-        message, damagedInstance: instance,
+        message, damagedInstance: InstanceRecovery(snapshot.state.kind) == nil ? instance : nil,
         offersRemoval: InstanceText.offersRemoval(snapshot.state.kind))
     }
     if let made = snapshot.state.boot,
@@ -373,7 +374,8 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
       install = (images, disk)
       try Task.checkCancellation()
       try lock.directory.check(instance)
-      snapshot = try tools.willInstall(release.map { InstanceRecord.Release($0) }, in: snapshot)
+      snapshot = try tools.willInstall(
+        release.map { InstanceRecord.Release($0) }, in: snapshot, checking: lock.directory)
       recorded(snapshot.record.release)
       if let label = InstanceEngine.label(release?.identity) { first = ["--label", label] }
     }

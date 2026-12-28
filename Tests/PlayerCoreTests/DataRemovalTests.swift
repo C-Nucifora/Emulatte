@@ -545,12 +545,13 @@ struct DataRemovalTests {
     }
   }
 
-  @Test func datedUpdatesNeedConsentForTheExactState() throws {
+  @Test(arguments: [InstanceStateTests.pending(attempts: 0), "state=damaged reason=replaced-disks current=3 previous=1"])
+  func datedUpdatesNeedConsentForTheExactState(_ line: String) throws {
     try home { paths, store, trash in
       let record = try store.create(release: nil)
       let folder = try #require(try store.setAside(store.directory(record.id)))
       let plan = try paths.preview()
-      let pending = try InstanceState(line: InstanceStateTests.pending(attempts: 0))
+      let pending = try InstanceState(line: line)
       let changed = try InstanceState(line: InstanceStateTests.pending(attempts: 1))
       let suite = UUID().uuidString
       let defaults = try #require(testDefaults(suiteName: suite))

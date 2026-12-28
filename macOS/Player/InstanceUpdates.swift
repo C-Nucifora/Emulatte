@@ -9,10 +9,13 @@ import PlayerCore
 @MainActor
 final class InstanceUpdates: ObservableObject {
   /// The instance as the engine last described it. Nil if the settings name none.
-  @Published private(set) var snapshot: InstanceSnapshot?
+  @Published private(set) var snapshot: InstanceSnapshot? {
+    didSet { recheckIfHeld() }
+  }
   @Published private(set) var flow = UpdateFlow()
   /// The last thing the app did about an update.
-  @Published private(set) var notice: String?
+  @Published private var lastNotice: UpdateFlow.Notice?
+  var notice: String? { lastNotice.map(UpdateText.notice) }
   @Published private(set) var identity = IdentityNotice()
   /// Why the engine couldn't say anything about the instance.
   @Published private(set) var problem: String?
@@ -28,11 +31,22 @@ final class InstanceUpdates: ObservableObject {
   private var boot: (plan: RuntimePlan, settings: RuntimeConfiguration)?
   private var connection: (guest: GuestClient, control: EngineControl)?
   @Published private var reading: Task<Void, Never>?
+  private var heldCheck: Task<Void, Never>?
   private var answering: Task<Void, Never>?
   private var confirming: Task<Void, Never>?
 
   init(session: RuntimeManager) {
     self.session = session
+  }
+
+  var inUse: Bool { boot == nil && snapshot?.id == target && snapshot?.inUse == true }
+
+  var recovery: String? {
+    guard session.phase == .stopped, !inUse else { return nil }
+    if problem == nil, let snapshot, snapshot.id == target, let issue = InstanceRecovery(snapshot.state.kind) {
+      return InstanceText.recovery(issue, leftover: snapshot.state.leftover)
+    }
+    return session.exitRecovery.map { InstanceText.recovery($0) }
   }
 
   var isWaiting: Bool { flow.waiting != nil }
@@ -91,7 +105,22 @@ final class InstanceUpdates: ObservableObject {
     }
   }
 
+  // Keep the disk size visible while waiting between checks. A new read,
+  // selection or start cancels the delay along with any outstanding read.
+  private func recheckIfHeld() {
+    heldCheck?.cancel()
+    heldCheck = nil
+    guard inUse else { return }
+    heldCheck = Task { [weak self] in
+      try? await Task.sleep(for: .seconds(5))
+      guard !Task.isCancelled, let self, self.inUse else { return }
+      self.refresh()
+    }
+  }
+
   private func cancelRead() {
+    heldCheck?.cancel()
+    heldCheck = nil
     guard let reading else { return }
     reading.cancel()
     self.reading = nil
@@ -110,7 +139,7 @@ final class InstanceUpdates: ObservableObject {
     if snapshot?.id != target || !settings.isConfigured {
       snapshot = nil
       problem = nil
-      notice = nil
+      lastNotice = nil
       flow = UpdateFlow()
     }
     guard let id = target, settings.isConfigured else { return }
@@ -134,13 +163,14 @@ final class InstanceUpdates: ObservableObject {
     case .failure(let error):
       // The start itself reports this with more to offer. Keep the last answer.
       problem = error.localizedDescription
+      recheckIfHeld()
     }
   }
 
   private func take(_ found: InstanceSnapshot) {
     if snapshot?.id != found.id {
       flow = UpdateFlow()
-      notice = nil
+      lastNotice = nil
     }
     if let id = found.record.returnNotice, id != snapshot?.record.returnNotice,
       found.state.kind == .confirmed
@@ -161,6 +191,7 @@ final class InstanceUpdates: ObservableObject {
     milestones = []
     bootStarted = nil
     identity.engineStarted()
+    lastNotice = lastNotice?.afterStart
     if let found = plan.snapshot {
       soundProbe?.cancel()
       supportsSound = found.engine.contains(OutputLevel.feature)
@@ -284,13 +315,13 @@ final class InstanceUpdates: ObservableObject {
         return
       }
     }
-    notice = nil
+    lastNotice = nil
   }
 
   /// The command that is on offer for as long as an update waits.
   func goBack() {
     guard let record = snapshot?.record, record.id == target, let current = flow.waiting?.current,
-      !session.selectingInstance, !previousTooOld, !flow.isGoingBack, !busy else { return }
+      !inUse, !session.selectingInstance, !previousTooOld, !flow.isGoingBack, !busy else { return }
     let id = record.id
     let alert = NSAlert()
     alert.alertStyle = .warning
@@ -298,7 +329,7 @@ final class InstanceUpdates: ObservableObject {
     alert.informativeText = UpdateText.goBackWarning
     alert.addActions(destructive: "Go Back")
     NSApp.activate()
-    guard alert.runModal() == .alertFirstButtonReturn, !busy, target == id,
+    guard alert.runModal() == .alertFirstButtonReturn, !busy, !inUse, target == id,
       snapshot?.id == id, flow.waiting?.current == current else { return }
     perform(flow.handle(.goBack))
   }
@@ -310,6 +341,8 @@ final class InstanceUpdates: ObservableObject {
         if let id = snapshot?.id, target == id { session.start() }
       case .stop:
         if let id = snapshot?.id, boot?.plan.selection?.id == id { session.endForUpdate() }
+      case .stopForReplacement:
+        if let id = snapshot?.id, boot?.plan.selection?.id == id { session.endForReplacement() }
       case .revert(let automatic): revert(automatic: automatic)
       case .confirm(let attempt): confirm(attempt)
       case .confirmAgain(let attempt):
@@ -317,7 +350,7 @@ final class InstanceUpdates: ObservableObject {
           try? await Task.sleep(for: UpdateFlow.confirmRetry)
           guard let self, let status = self.flow.waiting?.confirm else { return }
           switch status {
-          case .notSaved, .cannotConnect: self.confirm(attempt)
+          case .notSaved, .cannotConnect, .waitingForStart: self.confirm(attempt)
           default: break
           }
         }
@@ -326,10 +359,10 @@ final class InstanceUpdates: ObservableObject {
       case .tell(.confirmNotSaved):
         // The current stage already explains the retry. A separate notice
         // would outlive the retry if the next reply went missing.
-        notice = nil
+        lastNotice = nil
         session.onShowLibrary?()
       case .tell(let told):
-        notice = UpdateText.notice(told)
+        lastNotice = told
         switch told {
         case .confirmed, .startedAgain: break
         // The person has to read these, also with the library closed.
@@ -363,7 +396,7 @@ final class InstanceUpdates: ObservableObject {
         answer = .confirmed
       } catch let error as EngineError {
         log?.recordConnectionFailure(error)
-        answer = ConfirmAnswer(.failure(error))
+        answer = ConfirmAnswer(.failure(error), features: plan.snapshot?.engine ?? [])
       } catch {
         // Cancellation ends the wait. The engine's exit checks what it saved.
         return
@@ -397,7 +430,7 @@ final class InstanceUpdates: ObservableObject {
       case .failure(let error):
         let actions = self.flow.handle(.reverted(EngineRefusal(status: -1), state: nil))
         if let failure = error as? PlayerError {
-          self.notice = failure.message
+          self.lastNotice = .revertFailed(failure.message)
           self.session.onShowLibrary?()
         } else {
           self.perform(actions)
@@ -419,7 +452,7 @@ final class InstanceUpdates: ObservableObject {
     session.onShowLibrary?()
     NSApp.activate()
     let index = alert.runUpdateModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
-    guard !busy, target == id, snapshot?.id == id, flow.waiting?.current == current,
+    guard !busy, !inUse, target == id, snapshot?.id == id, flow.waiting?.current == current,
       flow.question == question else { return }
     let choice = choices.indices.contains(index) ? choices[index] : .later
     perform(flow.handle(.chose(choice)))

@@ -189,6 +189,160 @@ struct InstanceEngineTests {
     #expect(try calls(folder) == ["update \(folder.path) --instance \(folder.path) --avb-key \(folder.path)"])
   }
 
+  @Test func renameDoesNotNeedAWorkingEngine() throws {
+    let (engine, folder) = try engine("""
+      case "$1" in
+        --features) echo 'instance-state instance-held' ;;
+        state) exit 1 ;;
+      esac
+      """)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = InstanceStore(support: folder.appending(path: "Support"))
+    _ = try store.create(release: nil)
+    let entry = try #require(store.entries().first)
+    let tools = try InstanceTools(binary: engine.binary, boot: .developer, store: store)
+    try store.rename(entry, to: "Work", tools: tools)
+    #expect(try calls(folder).contains("state --instance \(entry.folder.path)"))
+    #expect(try InstanceRecord.read(in: entry.folder)?.name == "Work")
+  }
+
+  @Test(arguments: ["replaced-disks", "leftover-disks"])
+  func removalRecognisesDamageOnlyWithTheMatchingEngine(reason: String) throws {
+    let (engine, folder) = try engine(
+      """
+      case "$1" in
+        --features) echo "instance-state $(cat "$folder/words")" ;;
+        state) cat "$folder/state" ;;
+      esac
+      """)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = InstanceStore(support: folder.appending(path: "Support"))
+    _ = try store.create(release: nil)
+    let entry = try #require(store.entries().first)
+    let state = folder.appending(path: "state")
+    let line = "state=damaged reason=\(reason)"
+    try Data(line.utf8).write(to: state)
+    func tools(_ words: String) throws -> InstanceTools {
+      try Data(words.utf8).write(to: folder.appending(path: "words"))
+      return try InstanceTools(binary: engine.binary, boot: .developer, store: store)
+    }
+    for words in ["", "instance-held", "instance-adopt"] {
+      // Engines that predate instance-held can already identify a restored copy.
+      if reason == "replaced-disks", words == "instance-adopt" {
+        #expect(try tools(words).checkRemoval(entry).kind == .damaged(reason: reason))
+      } else {
+        let failure = #expect(throws: PlayerError.self) { try tools(words).checkRemoval(entry) }
+        #expect(failure?.message == InstanceText.cannotCheckRemoval)
+      }
+    }
+    let current = try tools("instance-held instance-adopt")
+    #expect(try current.checkRemoval(entry).kind == .damaged(reason: reason))
+    if reason == "replaced-disks" {
+      try Data((line + " current=3").utf8).write(to: state)
+      let single = try current.checkRemoval(entry)
+      #expect(single.current?.number == 3)
+      try Data((line + " current=3 previous=1").utf8).write(to: state)
+      #expect(throws: PlayerError.self) { try current.checkRemoval(entry) }
+      #expect(throws: PlayerError.self) {
+        try store.remove(entry, state: { try engine.state(of: entry.folder) }) { _ in
+          Issue.record("Moved both versions of a replaced instance")
+          return nil
+        }
+      }
+    }
+    try Data((line + " held=yes").utf8).write(to: state)
+    let busy = #expect(throws: PlayerError.self) { try current.remove(entry) }
+    #expect(busy?.message == InstanceStore.engineBusy.message)
+    try Data("state=damaged reason=future".utf8).write(to: state)
+    #expect(throws: PlayerError.self) { try current.checkRemoval(entry) }
+    #expect(entry.stillPresent())
+  }
+
+  @Test func aHeldFolderCannotBeChangedEvenAfterTheDialogOpens() throws {
+    let (engine, folder) = try engine(
+      """
+      case "$1" in
+        --features) echo 'instance-state verified-boot updates-in-place instance-held' ;;
+        state) echo '\(InstanceStateTests.pending(attempts: 1)) held=yes' ;;
+      esac
+      """)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = InstanceStore(support: folder.appending(path: "Support"))
+    let record = try store.create(release: nil)
+    let entry = try #require(store.entries().first)
+    let tools = try InstanceTools(binary: engine.binary, boot: .release(Data([1])), store: store)
+    #expect(try tools.snapshot(of: record.id).inUse)
+    let selected = try tools.validateSelection(
+      entry, boot: .green(key: InstanceStateTests.key), canChooseKey: true, downloaded: nil)
+    #expect(selected.isHeld(by: tools.features))
+    let lock = try InstanceLock(folder: entry.folder)
+    let running = try tools.snapshot(of: record.id, holding: lock, runningHere: true)
+    lock.unlock()
+    #expect(!running.inUse)
+    #expect(try tools.snapshot(of: record.id, holding: lock, runningHere: true).inUse)
+    let rename = #expect(throws: PlayerError.self) { try store.rename(entry, to: "Work", tools: tools) }
+    #expect(rename?.message == InstanceText.inUse)
+    let original = try InstanceFolder(entry.folder)
+    let aside = #expect(throws: PlayerError.self) { try tools.setAside(entry.folder, checking: original) }
+    #expect(aside?.message == InstanceText.inUse)
+    #expect(throws: PlayerError.self) { try tools.checkRemoval(entry) }
+    let next = TestRelease.make(2)
+    let release = ImageRelease(
+      version: "2", sequence: 2, identity: next.identity, hashes: [:], android: next.android,
+      minimumReplaceableSequence: 1)
+    #expect(throws: PlayerError.self) { try tools.selectForFirstStart(release, of: record.id) }
+    for name in InstanceEngine.systemImages {
+      try Data([1]).write(to: folder.appending(path: name))
+    }
+    let update = #expect(throws: PlayerError.self) {
+      try tools.update(record.id, images: folder, release: release)
+    }
+    #expect(update?.message == UpdateDecision.Refusal.inUse.explanation)
+    let failure = #expect(throws: PlayerError.self) {
+      try tools.revert(record.id, automatic: false, current: 2)
+    }
+    #expect(failure?.message == UpdateDecision.Refusal.inUse.explanation)
+    #expect(try calls(folder).allSatisfy { !$0.hasPrefix("update ") })
+    #expect(try InstanceRecord.read(in: entry.folder) == record)
+  }
+
+  @Test func aHoldDuringSetupNeverReplacesTheFirstReleaseOrPromptsForStorage() throws {
+    let (engine, folder) = try engine("""
+      case "$1" in
+        --features) echo 'instance-state instance-held' ;;
+        state) cat "$folder/state" ;;
+      esac
+      """)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = InstanceStore(support: folder.appending(path: "Support"))
+    let record = try store.create(release: TestRelease.make(1))
+    let entry = try #require(store.entries().first)
+    let tools = try InstanceTools(binary: engine.binary, boot: .developer, store: store)
+    let state = folder.appending(path: "state")
+    let lock = try InstanceLock(folder: entry.folder)
+    try Data("state=none held=no".utf8).write(to: state)
+    let idle = try tools.snapshot(of: record.id, holding: lock)
+    try Data("state=none held=yes".utf8).write(to: state)
+    for action in [InstanceTools.MissingDisks.ask, .refuse, .inspect] {
+      let busy = try tools.snapshot(of: record.id, holding: lock, missingDisks: action)
+      #expect(busy.inUse)
+      #expect(busy.record == record)
+    }
+    let failure = #expect(throws: PlayerError.self) {
+      try tools.willInstall(TestRelease.make(2), in: idle, checking: lock.directory)
+    }
+    #expect(failure?.message == InstanceText.inUse)
+    lock.unlock()
+    #expect(throws: PlayerError.self) {
+      try tools.validateSelection(entry, boot: .orange, canChooseKey: true, downloaded: record.release)
+    }
+    try Data("state=confirmed current=1 boot=orange held=yes".utf8).write(to: state)
+    #expect(try tools.snapshot(of: record.id).record == record)
+    #expect(try InstanceRecord.read(in: entry.folder) == record)
+    try Data("state=confirmed current=1 boot=orange held=no".utf8).write(to: state)
+    #expect(try tools.snapshot(of: record.id).record.release == nil)
+  }
+
   @Test func automaticRevertsRecheckTheDisksAndNeverFallBack() throws {
     for (features, state, commands) in [
       ("", "started=no", 0), ("guarded-revert", "", 0), ("guarded-revert", "started=yes", 0),

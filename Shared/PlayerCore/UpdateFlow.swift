@@ -12,6 +12,8 @@ public struct UpdateFlow: Equatable, Sendable {
   /// The wait before retrying a confirm that could not be sent or saved.
   public static let confirmRetry = Duration.seconds(5)
 
+  private static let confirmPatience = Duration.seconds(60)
+
   /// An update that waits.
   public struct Waiting: Equatable, Sendable {
     fileprivate let disks: InstanceState.Disks
@@ -41,6 +43,8 @@ public struct UpdateFlow: Equatable, Sendable {
     case notSent
     case cannotConnect
     case sent
+    case waitingForStart(since: ContinuousClock.Instant)
+    case cannotConfirm
     /// The request may have succeeded. Only a state read can resolve it this boot.
     case unanswered
     /// The engine could not write its manifest. The app keeps trying.
@@ -75,6 +79,10 @@ public struct UpdateFlow: Equatable, Sendable {
     case startedAgain
     case connectionFailed(String)
     case confirmNotSaved(reason: String)
+    case replaced
+    case revertFailed(String)
+
+    package var afterStart: Self? { self == .replaced ? nil : self }
   }
 
   public enum Action: Equatable, Sendable {
@@ -82,6 +90,7 @@ public struct UpdateFlow: Equatable, Sendable {
     case start
     /// End the engine to go back.
     case stop
+    case stopForReplacement
     /// Run `update --revert`, read `state`, then send `reverted`. `automatic`
     /// says that the app decided it, because the new release failed its check.
     case revert(automatic: Bool)
@@ -95,7 +104,7 @@ public struct UpdateFlow: Equatable, Sendable {
   }
 
   public enum Stop: Equatable, Sendable {
-    case requested, quit, goBack
+    case requested, quit, goBack, replaced
     case failure(String)
   }
 
@@ -124,9 +133,11 @@ public struct UpdateFlow: Equatable, Sendable {
 
   public private(set) var waiting: Waiting?
   private var boot: UUID?
+  private var retriedData = false
+  private var replaced = false
   public var running: Bool { boot != nil }
   public var attempt: Attempt? {
-    guard let boot, !isGoingBack, let waiting, let expected = waiting.expected else { return nil }
+    guard let boot, !replaced, !isGoingBack, let waiting, let expected = waiting.expected else { return nil }
     return Attempt(boot: boot, disks: waiting.disks, expected: expected)
   }
   public private(set) var question: Question?
@@ -140,12 +151,12 @@ public struct UpdateFlow: Equatable, Sendable {
   /// True from the moment the app decides to go back until `--revert` has ended.
   public var isGoingBack: Bool { goingBack != nil }
 
-  public mutating func handle(_ event: Event) -> [Action] {
+  public mutating func handle(_ event: Event, now: ContinuousClock.Instant = .now) -> [Action] {
     switch event {
     case .read(let snapshot):
       // A read started before Go Back can finish during the stop. Keep the
       // pending disks until the exit checks which release to restart.
-      if running && isGoingBack { return [] }
+      if running && (isGoingBack || replaced) { return [] }
       let recovered =
         running && waiting?.confirm == .unanswered
         && snapshot.state.kind == .confirmed && snapshot.state.current == waiting?.disks
@@ -156,6 +167,8 @@ public struct UpdateFlow: Equatable, Sendable {
 
     case .started(let token):
       boot = token
+      retriedData = false
+      replaced = false
       question = nil
       waiting?.milestones = []
       waiting?.otherAnswer = nil
@@ -169,7 +182,7 @@ public struct UpdateFlow: Equatable, Sendable {
     case .answered(let fingerprint, let request):
       guard request == attempt, let update = waiting else { return [] }
       switch update.confirm {
-      case .sent, .notSaved, .unanswered, .cannotConnect, .refused: return []
+      case .sent, .waitingForStart, .cannotConfirm, .notSaved, .unanswered, .cannotConnect, .refused: return []
       case .notSent: break
       }
       guard request.expected == fingerprint else {
@@ -183,8 +196,8 @@ public struct UpdateFlow: Equatable, Sendable {
     case .confirm(let answer, let request):
       guard request == attempt, let update = waiting else { return [] }
       switch update.confirm {
-      case .sent, .notSaved, .cannotConnect: break
-      case .notSent, .refused, .unanswered: return []
+      case .sent, .waitingForStart, .notSaved, .cannotConnect: break
+      case .notSent, .cannotConfirm, .refused, .unanswered: return []
       }
       switch answer {
       case .confirmed:
@@ -197,6 +210,23 @@ public struct UpdateFlow: Equatable, Sendable {
         waiting?.confirm = .notSaved(reason: reason, tries: tries)
         let again = Action.confirmAgain(request)
         return tries == 1 ? [.tell(.confirmNotSaved(reason: reason)), again] : [again]
+      case .notStarted:
+        if case .waitingForStart = update.confirm { return [.confirmAgain(request)] }
+        waiting?.confirm = .waitingForStart(since: now)
+        return [.confirmAgain(request)]
+      case .noDataMilestone:
+        // The matching guest already answered. Give the engine one retry
+        // to catch up. An image that never signals data keeps both copies.
+        guard !retriedData else {
+          waiting?.confirm = .cannotConfirm
+          return []
+        }
+        retriedData = true
+        waiting?.confirm = .waitingForStart(since: now)
+        return [.confirmAgain(request)]
+      case .replaced:
+        replaced = true
+        return [.stopForReplacement]
       case .cannotConnect:
         waiting?.confirm = .cannotConnect
         return [.confirmAgain(request)]
@@ -213,6 +243,10 @@ public struct UpdateFlow: Equatable, Sendable {
 
     case .exited(let refusal, let stop, let androidRan, let state):
       boot = nil
+      if replaced || stop == .replaced {
+        self = UpdateFlow()
+        return [.tell(.replaced), .readState]
+      }
       if case .byHand(restart: true) = goingBack, let state, state.kind == .confirmed,
         let update = waiting, state.current == update.disks
       {
@@ -226,6 +260,10 @@ public struct UpdateFlow: Equatable, Sendable {
         return [.readState]
       }
       if let state { follow(state, expected: waiting?.expected) }
+      if InstanceRecovery(refusal) != nil {
+        goingBack = nil
+        return []
+      }
       guard let update = waiting else {
         goingBack = nil
         return []
@@ -233,7 +271,7 @@ public struct UpdateFlow: Equatable, Sendable {
       // Go Back can be chosen while a connection failure is already stopping Android.
       if case .byHand = goingBack { return [.revert(automatic: false)] }
       switch stop {
-      case .requested, .quit, .goBack: return []
+      case .requested, .quit, .goBack, .replaced: return []
       case .failure, nil: break
       }
       // A lost connection may be the first sign of an engine refusal.
@@ -266,7 +304,7 @@ public struct UpdateFlow: Equatable, Sendable {
       }
 
     case .goBack:
-      guard waiting?.previousTooOld == false, goingBack == nil else { return [] }
+      guard !replaced, waiting?.previousTooOld == false, goingBack == nil else { return [] }
       question = nil
       goingBack = .byHand(restart: running)
       return running ? [.stop] : [.revert(automatic: false)]
@@ -381,19 +419,24 @@ extension UpdateFlow {
     /// The service answered with another fingerprint than the new release's.
     case otherRelease(String)
     case confirming
+    case stillConfirming
+    case cannotConfirm
     case unanswered
     case notSaved(reason: String)
     case goingBack
   }
 
   /// `sinceStart` is the time since `milestone start`, if it came.
-  public func stage(sinceStart: Duration?) -> Stage? {
+  public func stage(sinceStart: Duration?, now: ContinuousClock.Instant = .now) -> Stage? {
     guard let update = waiting else { return nil }
     if isGoingBack { return .goingBack }
     if update.expected == nil { return .unidentified }
     guard running else { return .stopped }
     switch update.confirm {
     case .sent: return .confirming
+    case .waitingForStart(let since):
+      return now - since >= Self.confirmPatience ? .stillConfirming : .confirming
+    case .cannotConfirm: return .cannotConfirm
     case .unanswered, .cannotConnect, .refused: return .unanswered
     case .notSaved(let reason, _): return .notSaved(reason: reason)
     case .notSent: break
@@ -443,6 +486,8 @@ public enum UpdateText {
     case .otherRelease:
       "Android reported a different version than the update expected. Emulatte has kept both versions. Restart Android. \(RuntimeLabels.report)"
     case .confirming: "Finishing the update."
+    case .stillConfirming: InstanceText.stillConfirming
+    case .cannotConfirm: InstanceText.missingData
     case .unanswered:
       "Emulatte couldn't tell whether Android finished updating. If this message stays, stop Android and start it again."
     case .notSaved:
@@ -479,7 +524,9 @@ public enum UpdateText {
 
   public static func notice(_ notice: UpdateFlow.Notice) -> String {
     switch notice {
-    case .confirmed: return "Android is up to date. The previous version is gone."
+    case .replaced:
+      return InstanceText.stoppedForReplacement
+    case .confirmed: return "Android is up to date. You can no longer go back."
     case .wentBack(true, let word):
       return "The new Android version failed its check, so Emulatte went back to the previous version. Your apps and data are as they were before the update. Wait for a newer release.\(engineWord(word))"
     case .wentBack(false, _):
@@ -489,15 +536,16 @@ public enum UpdateText {
     case .unknownFailure:
       return "Emulatte couldn’t verify the Android update. It kept both versions. \(RuntimeLabels.retryStart)"
     case .cannotGoBack(let refusal):
+      if let issue = InstanceRecovery(refusal) { return InstanceText.recovery(issue) }
       if refusal.imageFailure == "rollback" { return previousTooOld }
       return "Emulatte couldn't go back to the previous version. \(explain(revert: refusal)) The update is still waiting, and nothing was erased."
     case .tooLate:
-      return "The update had already finished, so the previous version is gone. Android stays on the new version."
+      return "The update had already finished. You can no longer go back. Android stays on the new version."
     case .ownMistake(let refusal):
       let advice = BootFailure.message(refusal, wasRunning: false)
         ?? InstanceText.refusedStart(refusal) ?? RuntimeLabels.retryStart
       return "The update is still waiting. \(advice)"
-    case .connectionFailed(let message): return message
+    case .connectionFailed(let message), .revertFailed(let message): return message
     case .startedAgain:
       return "The new Android version stopped by itself. Emulatte is starting it once more."
     case .confirmNotSaved(let reason):
@@ -507,6 +555,7 @@ public enum UpdateText {
 
   /// Why `update` did not make the update. The state is as it was before.
   public static func explain(update refusal: EngineRefusal) -> String {
+    if let issue = InstanceRecovery(refusal) { return InstanceText.recovery(issue) }
     switch (refusal.status, refusal.word) {
     case (78, "no-key"):
       return RuntimeLabels.cannotVerify
