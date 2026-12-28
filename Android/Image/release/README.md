@@ -464,6 +464,51 @@ A match identifies the binaries in this image. We still need to rebuild
 them from [source](../../../Docs/Licences.md#kernel-and-modules) and prepare
 the source and notices for distribution.
 
+### Rebuild the stock bootloader
+
+The [offline rebuild](rebuild_uboot.py) checks the ARM64 U-Boot that Android
+ships inside `com.android.virt`. It uses the same binary hash as
+[`kernel.py`](#check-the-kernel-and-modules). It leaves the Android images
+alone. Keep the [licence review](../../../ThirdParty/Android/Boot.md#boot-configuration-needs-a-licence-review)
+open even if both checks pass.
+
+On x86-64 Linux, use Bash, GNU Make, a host C development environment,
+Python 3.10 or later, Perl, Flex, Bison, bc, xxd, the device tree compiler,
+curl and GNU tar. Start in the Emulatte checkout. Set `WORK` to a new
+absolute path without spaces, outside any Git checkout. The four exports
+and the build occupied about 3 GiB on Ubuntu 22.04.
+
+```bash
+set -euo pipefail
+mkdir "$WORK"
+ci=https://ci.android.com/builds/submitted/16106771/u-boot_crosvm_aarch64/1/raw
+curl -fLsS "$ci/manifest_16106771.xml" -o "$WORK/manifest.xml"
+fetch_bootloader_source() {
+    mkdir -p "$WORK/$1"
+    curl -fLsS "https://android.googlesource.com/platform/$2.tar.gz" |
+        tar -xz -C "$WORK/$1"
+}
+fetch_bootloader_source u-boot external/u-boot/+archive/9d63f7b17f6915f6fccf9f7941df675449466b27
+fetch_bootloader_source bootable/libbootloader/libxbc bootable/libbootloader/+archive/e51122a59fb87ff25079cfd0980b49a6b4f78649/libxbc
+fetch_bootloader_source external/dtc/libfdt external/dtc/+archive/6ab7e35a241f6b1513c4701c66fe479ab040eafb/libfdt
+fetch_bootloader_source clang prebuilts/clang/host/linux-x86/+archive/d0df21740e19a86de8e0b82b07f1d506af64093a/clang-r596125
+python3 -B Android/Image/release/rebuild_uboot.py "$WORK"
+```
+
+The script checks the manifest and each exported tree, including executable
+bits and symlinks, before running the compiler or build scripts. Gitiles
+leaves the unused mbedTLS framework submodule empty. The U-Boot hash covers
+that export. Use the source directories as shown so the relative links to
+`libxbc` and `libfdt` work.
+
+The script runs Make with the [Android configuration fragments](https://android.googlesource.com/platform/external/u-boot/+/9d63f7b17f6915f6fccf9f7941df675449466b27/BUILD.bazel#15).
+It requires a new `out` directory and checks the expanded configuration
+before compilation. In the 29 December 2026 rebuild, all 769,192 bytes of
+`out/u-boot.bin` and the complete [System.map](https://ci.android.com/builds/submitted/16106771/u-boot_crosvm_aarch64/1/raw/System.map)
+matched Android CI. The unstripped ELF differed in debug information.
+Keep `out/.config`, `out/u-boot.map` and the object command files for the
+source review. The link map identifies the object behind each symbol.
+
 ### Find nested VM components in a signed image
 
 On the Linux builder, run this on a trusted release folder. Use the work

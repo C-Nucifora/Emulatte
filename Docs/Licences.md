@@ -229,11 +229,12 @@ On 28 December 2026 the [offline comparison](../Android/Image/release/README.md#
 | [Crash dump Image](https://ci.android.com/builds/submitted/14882719/kernel_crashdump_aarch64/1/raw/multiple.intoto.jsonl) | `045ecd68cd1e3272464621d3d95d72ffb76323a0ebf2a51fdf39909ea43dc5ec` |
 | [u-boot.bin](https://ci.android.com/builds/submitted/16106771/u-boot_crosvm_aarch64/1/raw/multiple.intoto.jsonl) | `0c667c876f822bc6effbec47d6b10489b8654f45364402450077134614095080` |
 
-The [U-Boot build](../ThirdParty/Android/Boot.md#boot-configuration-needs-a-licence-review)
-needs a licensing decision before distribution. Android marks the prebuilt
-GPL-2.0-only. Its symbol map and build rules show that it includes the
-Apache-2.0 boot configuration library. Supplying the notices alone does
-not settle whether we can distribute the combination.
+The [standalone rebuild](../Android/Image/release/README.md#rebuild-the-stock-bootloader)
+matched the complete U-Boot binary and symbol map. Its link map places
+both boot configuration functions in `libxbc/libxbc.o`. Android marks the
+prebuilt GPL-2.0-only and the library Apache-2.0. Resolve the
+[licence question](../ThirdParty/Android/Boot.md#boot-configuration-needs-a-licence-review)
+before distribution.
 
 Android initialises the framework even when the phone cannot start a VM.
 The [source comparison](../Android/Image/reduced-virt.md) keeps the framework
