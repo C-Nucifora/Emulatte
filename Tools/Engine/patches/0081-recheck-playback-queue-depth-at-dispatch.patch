@@ -1,0 +1,329 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Mon, 28 Dec 2026 17:14:41 +1000
+Subject: [PATCH] recheck playback queue depth at dispatch
+
+---
+ engine/hvf/vmm/src/virtio/sound.rs | 207 ++++++++++++++++++++++++++---
+ 1 file changed, 185 insertions(+), 22 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/virtio/sound.rs b/engine/hvf/vmm/src/virtio/sound.rs
+index d26af5f3edd28ff15edd0b5d738af2ad8dc87575..b03040969a89000c76b71db8bbd40fd5a6b9da10 100644
+--- a/engine/hvf/vmm/src/virtio/sound.rs
++++ b/engine/hvf/vmm/src/virtio/sound.rs
+@@ -16,7 +16,7 @@
+ //! broken sound.) Each start begins with LEAD_IN of silence on the Mac, the
+ //! slack against the clock and Core Audio drifting apart; capture keeps as
+ //! much recorded ahead of its clock (`record_period`). A queue that ran dry (a late tick, a slow start) starts
+-//! its next period LEAD_IN after its playhead (`enqueue`): AudioQueue's
++//! its next period LEAD_IN after its playhead (`drive_output`): AudioQueue's
+ //! timeline goes on while it is empty, and a period enqueued plainly would
+ //! be due in the past, dropped unheard; with 20 ms periods every period
+ //! after one hiccup was, and Android played on in silence.
+@@ -327,8 +327,10 @@ struct Audio {
+     // Guest PCM reserved for output and not yet returned for reuse.
+     in_flight: u32,
+     idle: Vec<BufferRef>,
+-    /// Every buffer of the queue; those not idle are queued.
++    /// Every buffer in the pool, including the lead-in.
+     total: usize,
++    /// Buffers reserved by Play jobs that the worker has yet to dispatch.
++    reserved: usize,
+     /// When the queue last handed a buffer back, started or resumed.
+     heard: Instant,
+     /// The callbacks' user data; lives as long as the queue.
+@@ -340,7 +342,7 @@ impl Audio {
+         self.queued() != 0 && self.heard.elapsed() >= STALL_LIMIT
+     }
+ 
+-    /// Buffers queued on the Mac (lead-in included).
++    /// Buffers reserved for the worker or still with Core Audio.
+     fn queued(&self) -> usize {
+         self.total.saturating_sub(self.idle.len())
+     }
+@@ -350,7 +352,7 @@ impl Audio {
+             id, queue: None, output: None, level: Default::default(), ramp: Default::default(),
+             created: Instant::now(), installed: Instant::now(),
+             failed: false, in_flight: 0,
+-            idle: Vec::new(), total: 0, heard: Instant::now(), _tag: tag,
++            idle: Vec::new(), total: 0, reserved: 0, heard: Instant::now(), _tag: tag,
+         }
+     }
+ }
+@@ -933,10 +935,10 @@ impl Audio {
+             }
+             return Submission::Opening;
+         };
+-        if self.queued() >= params.max_queued_periods() {
++        let queued = self.queued();
++        if queued >= params.max_queued_periods() {
+             return Submission::Full;
+         }
+-        let dry = self.queued() == 0;
+         let Some(buffer) = self.idle.pop() else { return Submission::Full };
+         unsafe {
+             if pcm.len() > (*buffer.0).capacity as usize {
+@@ -951,11 +953,12 @@ impl Audio {
+         }
+         // Buffer ownership passes to the worker, then to Core Audio until
+         // the callback. At most the allocated buffer pool can be outstanding.
+-        if output.send(OutputJob::Play(buffer, dry)).is_err() {
++        if output.send(OutputJob::Play(buffer)).is_err() {
+             self.idle.push(buffer);
+             return Submission::Error;
+         }
+-        if dry {
++        self.reserved += 1;
++        if queued == 0 {
+             self.heard = Instant::now();
+         }
+         self.in_flight = self.in_flight.saturating_add(pcm.len() as u32);
+@@ -1200,7 +1203,7 @@ fn open_speaker(state: Arc<Mutex<State>>, id: u64, params: Params, tag: Arc<Tag>
+ 
+ #[derive(Clone, Copy)]
+ enum OutputJob {
+-    Play(BufferRef, bool),
++    Play(BufferRef),
+     Pause(bool),
+     Drained,
+ }
+@@ -1243,12 +1246,18 @@ fn drive_output(tag: &Tag, receiver: Option<mpsc::Receiver<OutputJob>>, rate: u3
+     let mut failed = false;
+     for job in receiver.into_iter().flatten() {
+         let Some(state) = tag.state.upgrade() else { break };
+-        if !state.lock().unwrap().streams[PLAYBACK].current_output(tag.id) {
+-            break;
++        let mut guard = state.lock().unwrap();
++        let Some(audio) = guard.streams[PLAYBACK].audio.as_mut().filter(|a| a.id == tag.id) else { break };
++        // The last callback can arrive while this job waits. If every
++        // outstanding buffer is still with the worker, Core Audio is dry.
++        let dry = audio.queued() == audio.reserved;
++        if matches!(job, OutputJob::Play(_)) {
++            audio.reserved -= 1;
+         }
+         // No device lock while the system can block or call us back.
++        drop(guard);
+         let status = match job {
+-            OutputJob::Play(buffer, dry) => {
++            OutputJob::Play(buffer) => {
+                 let start = if dry {
+                     let now = output.playhead();
+                     if !state.lock().unwrap().streams[PLAYBACK].current_output(tag.id) {
+@@ -1270,7 +1279,7 @@ fn drive_output(tag: &Tag, receiver: Option<mpsc::Receiver<OutputJob>>, rate: u3
+         let entry = &mut guard.streams[PLAYBACK];
+         let Some(audio) = entry.audio.as_mut().filter(|a| a.id == tag.id) else { break };
+         match job {
+-            OutputJob::Play(buffer, _) if status != 0 => {
++            OutputJob::Play(buffer) if status != 0 => {
+                 failed = true;
+                 audio.in_flight = audio.in_flight.saturating_sub(unsafe { (*buffer.0).size });
+                 audio.idle.push(buffer);
+@@ -1901,7 +1910,7 @@ mod tests {
+                 assert_eq!(returned(&active), (0..=tick as u16).collect::<Vec<_>>());
+                 assert_eq!(stream.stats.dropped, 0);
+             }
+-            let OutputJob::Play(sent, _) = receiver.try_recv().unwrap() else { panic!("missing period") };
++            let OutputJob::Play(sent) = receiver.try_recv().unwrap() else { panic!("missing period") };
+             assert_eq!(sent.0, slot.0);
+             if tick < 4 {
+                 assert_eq!(samples, [0; 16]);
+@@ -2039,6 +2048,160 @@ mod tests {
+         sound.reset();
+     }
+ 
++    mod scheduling {
++        use super::*;
++
++        enum LeadIn { BeforeReservation, BeforeDispatch, StillQueued }
++        enum Feed { Live, Opening, Paused }
++        enum FirstBuffer { Queued, Returned, Rejected }
++
++        struct Device<'a> {
++            tag: &'a Tag,
++            first: FirstBuffer,
++            queries: usize,
++            starts: Vec<Option<f64>>,
++            pauses: Vec<bool>,
++        }
++
++        impl Output for Device<'_> {
++            fn playhead(&mut self) -> Option<f64> {
++                assert!(self.tag.state.upgrade().unwrap().try_lock().is_ok());
++                self.queries += 1;
++                Some(self.queries as f64 * 48_000.0)
++            }
++
++            fn submit(&mut self, buffer: BufferRef, start: Option<f64>) -> i32 {
++                assert!(self.tag.state.upgrade().unwrap().try_lock().is_ok());
++                self.starts.push(start);
++                if self.starts.len() == 1 {
++                    match self.first {
++                        FirstBuffer::Rejected => return -1,
++                        FirstBuffer::Returned => {
++                            let user = std::ptr::from_ref(self.tag).cast_mut().cast();
++                            played(user, std::ptr::null_mut(), buffer.0);
++                        }
++                        FirstBuffer::Queued => {}
++                    }
++                }
++                0
++            }
++
++            fn pause(&mut self, paused: bool) {
++                assert!(self.tag.state.upgrade().unwrap().try_lock().is_ok());
++                self.pauses.push(paused);
++            }
++            fn dispose(&mut self) {}
++        }
++
++        // Two periods wait for the worker. Only the last lead-in buffer is still out.
++        fn dispatch(lead: LeadIn, feed: Feed, first: FirstBuffer) -> (usize, Vec<Option<f64>>) {
++            let params = Params { buffer_bytes: 15360, period_bytes: 3840, rate: 48000, channels: 2 };
++            let gate = crate::pause::Gate::new();
++            let sound = Sound::with_gate(&gate);
++            let state = &sound.state;
++            let backlog = !matches!(feed, Feed::Live);
++            let paused = matches!(feed, Feed::Paused);
++            if paused { gate.pause(Duration::from_secs(1)).unwrap(); }
++            let tag = {
++                let mut guard = state.lock().unwrap();
++                let stream = &mut guard.streams[PLAYBACK];
++                stream.params = Some(params);
++                stream.started = true;
++                stream.startup = Some(Box::default());
++                new_output(state, stream)
++            };
++            let send_periods = || {
++                let mut guard = state.lock().unwrap();
++                for _ in 0..2 {
++                    pump(&mut guard.streams[PLAYBACK], params, Some(&[0; 3840]));
++                }
++            };
++            let mut samples = [[0u8; 3840]; 3];
++            let mut buffers = samples.each_mut().map(|pcm| {
++                let mut b: AudioQueueBuffer = unsafe { std::mem::zeroed() };
++                b.capacity = params.period_bytes;
++                b.data = pcm.as_mut_ptr().cast();
++                b
++            });
++            let [last, a, b] = &mut buffers;
++            last.size = params.period_bytes;
++            last.user_data = LEAD_IN_BUFFER;
++            let mut return_lead = || played(Arc::as_ptr(&tag) as *mut c_void, std::ptr::null_mut(), last);
++            // Installation reserves the opening backlog. A live tick reserves its own buffer.
++            let early = matches!(lead, LeadIn::BeforeReservation);
++            if backlog {
++                send_periods();
++                if early { return_lead() }
++            }
++            let jobs = install_output(state, tag.id, params, None, vec![BufferRef(a), BufferRef(b)], 3);
++            if paused {
++                assert_eq!(state.lock().unwrap().streams[PLAYBACK].backlog.bytes, 7680);
++                gate.resume().unwrap();
++                pump(&mut state.lock().unwrap().streams[PLAYBACK], params, None);
++            }
++            if !backlog {
++                if early { return_lead() }
++                send_periods();
++            }
++            if matches!(lead, LeadIn::BeforeDispatch) { return_lead() }
++            // Disconnect the sender so the worker exits after draining its jobs.
++            state.lock().unwrap().streams[PLAYBACK].audio.as_mut().unwrap().output = None;
++            let mut device = Device { tag: &tag, first, queries: 0, starts: Vec::new(), pauses: Vec::new() };
++            drive_output(&tag, jobs, params.rate, &mut device);
++            assert_eq!(device.pauses, if paused { &[true, false][..] } else { &[] });
++            let mut guard = state.lock().unwrap();
++            let stream = &mut guard.streams[PLAYBACK];
++            let failed = matches!(device.first, FirstBuffer::Rejected);
++            let returned = matches!(device.first, FirstBuffer::Returned);
++            assert_eq!(stream.stats.dropped, u64::from(failed));
++            assert_eq!(stream.stats.played, u64::from(returned));
++            assert_eq!(stream.audio.take().unwrap().in_flight, if failed || returned { 3840 } else { 7680 });
++            let startup = stream.startup.as_ref().unwrap();
++            assert_eq!(startup.enqueue_errors, u64::from(failed));
++            assert_eq!(startup.drained.is_some(), backlog && !failed);
++            (device.queries, device.starts)
++        }
++
++        // Each query advances the playhead one second. Add 30 ms at 48 kHz.
++        const START: Option<f64> = Some(49_440.0);
++        const RESTART: Option<f64> = Some(97_440.0);
++
++        #[test]
++        fn the_last_lead_in_returns_before_reservation() {
++            assert_eq!(dispatch(LeadIn::BeforeReservation, Feed::Live, FirstBuffer::Queued), (1, vec![START, None]));
++        }
++
++        #[test]
++        fn the_last_lead_in_returns_between_reservation_and_dispatch() {
++            assert_eq!(dispatch(LeadIn::BeforeDispatch, Feed::Live, FirstBuffer::Queued), (1, vec![START, None]));
++        }
++
++        #[test]
++        fn the_first_saved_period_gets_the_lead_in() {
++            assert_eq!(dispatch(LeadIn::BeforeDispatch, Feed::Opening, FirstBuffer::Queued), (1, vec![START, None]));
++        }
++
++        #[test]
++        fn pause_and_resume_preserve_the_saved_periods() {
++            assert_eq!(dispatch(LeadIn::BeforeDispatch, Feed::Paused, FirstBuffer::Queued), (1, vec![START, None]));
++        }
++
++        #[test]
++        fn an_outstanding_lead_in_needs_no_new_start() {
++            assert_eq!(dispatch(LeadIn::StillQueued, Feed::Live, FirstBuffer::Queued), (0, vec![None, None]));
++        }
++
++        #[test]
++        fn a_rejected_first_period_leaves_the_queue_dry() {
++            assert_eq!(dispatch(LeadIn::BeforeReservation, Feed::Opening, FirstBuffer::Rejected), (2, vec![START, RESTART]));
++        }
++
++        #[test]
++        fn a_callback_inside_submit_leaves_the_queue_dry() {
++            assert_eq!(dispatch(LeadIn::BeforeReservation, Feed::Live, FirstBuffer::Returned), (2, vec![START, RESTART]));
++        }
++    }
++
+     #[derive(Default)]
+     struct TestOutput<'a> {
+         on_time: Option<Box<dyn FnMut() + 'a>>,
+@@ -2070,14 +2233,14 @@ mod tests {
+         sound.open_output = |_, _, _, _| {};
+         sound.prepare_playback(RECORDING);
+         let tag = sound.state.lock().unwrap().streams[PLAYBACK].audio.as_ref().unwrap()._tag.clone().unwrap();
+-        let receiver = install_output(&sound.state, tag.id, RECORDING, None, vec![], 0);
++        let mut data = [0u8; 16];
++        let mut buffer: AudioQueueBuffer = unsafe { std::mem::zeroed() };
++        buffer.capacity = 16;
++        buffer.data = data.as_mut_ptr().cast();
++        let receiver = install_output(&sound.state, tag.id, RECORDING, None, vec![BufferRef(&mut buffer)], 1);
++        pump(&mut sound.state.lock().unwrap().streams[PLAYBACK], RECORDING, Some(&[0; 16]));
+         let (entered, wait) = mpsc::channel();
+         let (done, resume) = mpsc::channel();
+-        {
+-            let guard = sound.state.lock().unwrap();
+-            let sender = guard.streams[PLAYBACK].audio.as_ref().unwrap().output.as_ref().unwrap();
+-            sender.send(OutputJob::Play(BufferRef(std::ptr::null_mut()), true)).unwrap();
+-        }
+         let mut fake = TestOutput {
+             on_time: Some(Box::new(move || {
+                 entered.send(()).unwrap();
+@@ -2105,7 +2268,7 @@ mod tests {
+         {
+             let guard = sound.state.lock().unwrap();
+             let sender = guard.streams[PLAYBACK].audio.as_ref().unwrap().output.as_ref().unwrap();
+-            sender.send(OutputJob::Play(BufferRef(std::ptr::null_mut()), false)).unwrap();
++            sender.send(OutputJob::Play(BufferRef(std::ptr::null_mut()))).unwrap();
+         }
+         sound.reset();
+         let mut fake = TestOutput::default();
+@@ -2267,7 +2430,7 @@ mod tests {
+         let receiver = install_output(state, tag.id, params, None, idle, 6).unwrap();
+         let mut played_ids = Vec::new();
+         for (tick, arrival) in arrivals.into_iter().chain([None; 36]).enumerate() {
+-            if let Some(OutputJob::Play(buffer, _)) = receiver.try_iter().find(|job| matches!(job, OutputJob::Play(..))) {
++            if let Some(OutputJob::Play(buffer)) = receiver.try_iter().find(|job| matches!(job, OutputJob::Play(..))) {
+                 let value = unsafe { (*buffer.0).data.cast::<u32>().read_unaligned() };
+                 played_ids.push(u32::from_le(value));
+                 played(Arc::as_ptr(&tag) as *mut c_void, std::ptr::null_mut(), buffer.0);

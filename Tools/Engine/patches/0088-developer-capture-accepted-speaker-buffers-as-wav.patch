@@ -10,7 +10,7 @@ Subject: [PATCH] developer capture accepted speaker buffers as wav
  create mode 100644 engine/hvf/vmm/src/virtio/sound/wav.rs
 
 diff --git a/engine/hvf/vmm/src/virtio/sound.rs b/engine/hvf/vmm/src/virtio/sound.rs
-index d26af5f3edd28ff15edd0b5d738af2ad8dc87575..5d8fdc01defb1f468ac1cbc37f05690ee5212fbf 100644
+index b03040969a89000c76b71db8bbd40fd5a6b9da10..23466a276bbd5d852d26389fbd3db4c96837a260 100644
 --- a/engine/hvf/vmm/src/virtio/sound.rs
 +++ b/engine/hvf/vmm/src/virtio/sound.rs
 @@ -38,6 +38,7 @@
@@ -21,7 +21,7 @@ index d26af5f3edd28ff15edd0b5d738af2ad8dc87575..5d8fdc01defb1f468ac1cbc37f05690e
  
  use playback::{Action, Backlog, Recovery, Submission};
  
-@@ -450,6 +451,7 @@ pub struct Sound {
+@@ -452,6 +453,7 @@ pub struct Sound {
  
  impl Sound {
      pub fn new() -> Sound {
@@ -29,7 +29,7 @@ index d26af5f3edd28ff15edd0b5d738af2ad8dc87575..5d8fdc01defb1f468ac1cbc37f05690e
          Self::with_gate(&crate::pause::GATE)
      }
  
-@@ -973,14 +975,20 @@ trait Output {
+@@ -976,14 +978,20 @@ trait Output {
  }
  
  struct CoreOutput {
@@ -52,7 +52,7 @@ index d26af5f3edd28ff15edd0b5d738af2ad8dc87575..5d8fdc01defb1f468ac1cbc37f05690e
      }
  }
  
-@@ -992,13 +1000,24 @@ impl Output for CoreOutput {
+@@ -995,13 +1003,24 @@ impl Output for CoreOutput {
      }
  
      fn submit(&mut self, buffer: BufferRef, start: Option<f64>) -> i32 {
@@ -79,7 +79,7 @@ index d26af5f3edd28ff15edd0b5d738af2ad8dc87575..5d8fdc01defb1f468ac1cbc37f05690e
      }
  
      fn pause(&mut self, paused: bool) {
-@@ -1133,6 +1152,7 @@ fn open_speaker(state: Arc<Mutex<State>>, id: u64, params: Params, tag: Arc<Tag>
+@@ -1136,6 +1155,7 @@ fn open_speaker(state: Arc<Mutex<State>>, id: u64, params: Params, tag: Arc<Tag>
                  unsafe { AudioQueueSetParameter(queue.0, QUEUE_VOLUME, 0.0) };
              }
              let total = buffers.len();
@@ -87,7 +87,7 @@ index d26af5f3edd28ff15edd0b5d738af2ad8dc87575..5d8fdc01defb1f468ac1cbc37f05690e
              for _ in 0..params.lead_in_periods() {
                  if !state.lock().unwrap().streams[PLAYBACK].current_output(id) {
                      unsafe { AudioQueueDispose(queue.0, 1) };
-@@ -1143,7 +1163,7 @@ fn open_speaker(state: Arc<Mutex<State>>, id: u64, params: Params, tag: Arc<Tag>
+@@ -1146,7 +1166,7 @@ fn open_speaker(state: Arc<Mutex<State>>, id: u64, params: Params, tag: Arc<Tag>
                      std::ptr::write_bytes((*buffer.0).data as *mut u8, 0, params.period_bytes as usize);
                      (*buffer.0).size = params.period_bytes;
                      (*buffer.0).user_data = LEAD_IN_BUFFER;
@@ -96,7 +96,7 @@ index d26af5f3edd28ff15edd0b5d738af2ad8dc87575..5d8fdc01defb1f468ac1cbc37f05690e
                          (*buffer.0).user_data = std::ptr::null_mut();
                          buffers.push(buffer);
                      }
-@@ -1179,7 +1199,7 @@ fn open_speaker(state: Arc<Mutex<State>>, id: u64, params: Params, tag: Arc<Tag>
+@@ -1182,7 +1202,7 @@ fn open_speaker(state: Arc<Mutex<State>>, id: u64, params: Params, tag: Arc<Tag>
              Ok((queue, buffers, total)) => {
                  let receiver = install_output(&state, id, params, opening, buffers, total);
                  drop(state);
@@ -105,7 +105,7 @@ index d26af5f3edd28ff15edd0b5d738af2ad8dc87575..5d8fdc01defb1f468ac1cbc37f05690e
              }
              Err(status) => {
                  let mut guard = state.lock().unwrap();
-@@ -2113,6 +2133,36 @@ mod tests {
+@@ -2276,6 +2296,36 @@ mod tests {
          assert_eq!((fake.submissions, fake.disposals), (0, 1));
      }
  
@@ -142,7 +142,7 @@ index d26af5f3edd28ff15edd0b5d738af2ad8dc87575..5d8fdc01defb1f468ac1cbc37f05690e
      #[test]
      fn an_uninstalled_output_stops_then_disposes_its_queue() {
          #[derive(Default)]
-@@ -2131,7 +2181,8 @@ mod tests {
+@@ -2294,7 +2344,8 @@ mod tests {
          }
  
          let mut fake = FakeQueue::default();
@@ -152,7 +152,7 @@ index d26af5f3edd28ff15edd0b5d738af2ad8dc87575..5d8fdc01defb1f468ac1cbc37f05690e
          let tag = Tag { state: Weak::new(), stream: PLAYBACK, id: 1 };
          drive_output(&tag, None, RECORDING.rate, &mut output);
          assert_eq!(fake.calls, [("stop", 1), ("dispose", 1)]);
-@@ -2416,7 +2467,7 @@ mod tests {
+@@ -2579,7 +2630,7 @@ mod tests {
          // A tone, one period per period, as the clock hands it over.
          let mut phase = 0f64;
          let mut heard = 0f32;
