@@ -686,6 +686,181 @@ class CasesTest(unittest.TestCase):
         rows = self.run_cases("lists")
         self.assertEqual([r["new"] for r in rows if r.get("event") == "marks"], [0, 1000] * 2)
 
+    def panel_fixture(self, change=None):
+        package = lab_cases.PACKAGE
+        self.sim.app = dict(package=package, activity=package + ".LabActivity", label="Lab")
+
+        def tree(peer):
+            # IDs belong to this watch. Start without focus so both actions must reach it.
+            if not peer.sequence:
+                self.focus = None
+            first = 10 * len(self.sim.launches)
+            nodes = [
+                dict(role="window", children=list(range(first + 1, first + 5))),
+                dict(role="text", value="Lab native 0"),
+                dict(role="textField", password=True, value="••••"),
+                dict(role="button", label="Reveal", actions=["click"]),
+                dict(role="textField", value="user0@example.test"),
+            ]
+            for i, node in enumerate(nodes):
+                node.update(id=first + i, bounds=[0, i, 200, i + 1], focused=first + i == self.focus)
+                node.setdefault("children", [])
+            peer.sequence += 1
+            frame = dict(event="snapshot", seq=peer.sequence, focus=self.focus,
+                         roots=[first], nodes=nodes, truncated=False)
+            if change:
+                change(len(self.sim.launches), frame)
+            peer.reply(frame)
+
+        self.sim.tree = tree
+        self.output = io.StringIO()
+
+    def panel_reopen(self):
+        with redirect_stdout(self.output), patch("subprocess.Popen", side_effect=AssertionError):
+            lab.main(["--runtime", str(self.root), "--adb", "test", "cases", "panel-reopen",
+                      "--allow-accessibility"])
+
+    def test_panel_reopen_uses_the_launcher_and_two_fresh_watches(self):
+        self.assertNotIn("panel-reopen", lab_cases.CASES)
+        plan = self.preview("panel-reopen")
+        for command in ("force-stop", "am kill", "am start", "locksettings", "reboot", "setprop"):
+            self.assertNotIn(command, plan)
+        self.panel_fixture()
+        self.panel_reopen()
+        self.assertEqual([shlex.split(line) for line in plan.splitlines() if line.startswith("adb ")],
+                         self.invocations)
+        self.assertEqual([cmd for cmd in self.sim.commands if cmd.startswith("display ")],
+                         ["display 1 720 1280 60", "display 1 off"] * 2)
+        # Closing the last app window leaves the manager's grant alive.
+        self.assertEqual(self.sim.operations.count("a11y.connect"), 1)
+        self.assertEqual(self.sim.operations.count("a11y.watch"), 2)
+        self.assertEqual(self.sim.operations.count("a11y.action"), 4)
+        self.assertFalse(self.sim.screens or self.sim.watchers["a11y.connect"])
+        rows = [json.loads(line) for line in self.output.getvalue().splitlines()]
+        self.assertEqual([row["event"] for row in rows], ["panel-fields", "panel-fields", "complete"])
+        for row in rows:
+            self.assertTrue(all(type(v) in (int, bool) for k, v in row.items() if k not in ("event", "case")))
+        self.assertEqual([row["display"] for row in rows[:2]], self.sim.launches)
+        self.assertNotEqual(*self.sim.launches)
+        for i, row in enumerate(rows[:2], 1):
+            self.assertIs(row["reopened"], i == 2)
+            self.assertEqual((row["password"], row["ordinary"], row["focus"]),
+                             (10 * i + 2, 10 * i + 4, 10 * i + 4))
+            self.assertTrue(row["password_masked"] and row["ordinary_readable"])
+            self.assertFalse(row["initial_ordinary_masked"] or row["ordinary_masked"])
+            self.assertEqual((row["app_pid"], row["guest_pid"]), (123, 1586))
+
+    def test_panel_reopen_allows_a_temporary_mask_during_password_focus(self):
+        def initial(panel, frame):
+            if frame["seq"] == 1:
+                password = frame["nodes"][2]
+                password["focused"] = True
+                frame["focus"] = password["id"]
+                frame["nodes"][-1].update(password=True, value="••••")
+
+        self.panel_fixture(initial)
+        self.panel_reopen()
+        before, after, done = map(json.loads, self.output.getvalue().splitlines())
+        for row in (before, after):
+            self.assertTrue(row["initial_ordinary_masked"] and not row["ordinary_masked"])
+        self.assertEqual(done["event"], "complete")
+        self.assertEqual(self.sim.operations.count("a11y.action"), 2)
+
+    def test_panel_reopen_reports_recovery_and_persistent_masking(self):
+        def mask(panel, frame):
+            if panel == 1 or frame["seq"] == 1 or persistent:
+                frame["nodes"][-1].update(password=True, value="••••")
+
+        for persistent in (False, True):
+            with self.subTest(persistent=persistent):
+                self.sim.launches.clear()
+                self.panel_fixture(mask)
+                with self.assertRaisesRegex(ValueError, "ordinary field"):
+                    self.panel_reopen()
+                before, after = map(json.loads, self.output.getvalue().splitlines())
+                self.assertTrue(before["ordinary_masked"] and after["initial_ordinary_masked"])
+                self.assertIs(after["ordinary_masked"], persistent)
+                self.assertIs(after["ordinary_readable"], not persistent)
+                self.assertFalse(self.sim.screens or self.sim.watchers["a11y.connect"])
+
+    def test_panel_reopen_rejects_a_changed_process(self):
+        for package in (lab_cases.PACKAGE, lab_limits.GUEST):
+            def restarted(args, command, *parts):
+                if parts[:2] == ("pidof", package) and len(self.sim.launches) == 2:
+                    return "765"
+                return self.adb(args, command, *parts)
+
+            with self.subTest(package=package), patch("lab_cases.adb", restarted):
+                self.sim.launches.clear()
+                self.panel_fixture()
+                with self.assertRaisesRegex(ValueError, "process"):
+                    self.panel_reopen()
+                self.assertNotIn("complete", self.output.getvalue())
+                self.assertFalse(self.sim.screens or self.sim.watchers["a11y.connect"])
+
+    def test_panel_reopen_fails_closed_without_printing_the_tree(self):
+        def damage(panel, frame):
+            if problem == "ambiguous" and frame["seq"] == 3:
+                frame["nodes"][2]["focused"] = True
+                return
+            if panel == 2 and frame["seq"] == 1:
+                if problem == "cut":
+                    frame["truncated"] = True
+                elif problem == "unmasked":
+                    frame["nodes"][2].pop("password")
+                elif problem == "missing":
+                    frame["nodes"][-1].pop("value")
+                else:
+                    frame["nodes"][1]["help"] = "LabOnly729"
+
+        for problem in ("cut", "unmasked", "exposed", "missing", "ambiguous"):
+            with self.subTest(problem=problem):
+                self.sim.launches.clear()
+                self.panel_fixture(damage)
+                with self.assertRaises(ValueError) as caught:
+                    self.panel_reopen()
+                report = self.output.getvalue() + str(caught.exception)
+                for text in ('"complete"', "LabOnly729", "example.test", "••", "Lab native"):
+                    self.assertNotIn(text, report)
+                self.assertFalse(self.sim.screens or self.sim.watchers["a11y.connect"])
+
+    def test_panel_reopen_needs_consent_before_creating_a_panel(self):
+        self.panel_fixture()
+        with self.assertRaisesRegex(ValueError, "allow-accessibility"):
+            lab.main(["--runtime", str(self.root), "--adb", "test", "cases", "panel-reopen"])
+        self.sim.faults.add("revoked")
+        with self.assertRaisesRegex(ValueError, "revoked"):
+            self.panel_reopen()
+        self.assertEqual(self.sim.generation, 0)
+        self.assertNotIn("a11y.connect", self.sim.operations)
+
+    def test_panel_reopen_refuses_a_reused_display_id(self):
+        command = self.sim.command
+
+        def reuse(line):
+            if self.sim.launches and line.startswith("display 1 720 "):
+                self.sim.generation -= 1
+            return command(line)
+
+        self.panel_fixture()
+        with patch.object(self.sim, "command", reuse), self.assertRaisesRegex(ValueError, "reused"):
+            self.panel_reopen()
+        self.assertEqual(len(self.sim.launches), 1)
+        self.assertFalse(self.sim.screens)
+
+    def test_panel_reopen_leaves_a_replacement_panel_alone(self):
+        def replace(panel, frame):
+            if panel == 2 and frame["seq"] == 3:
+                self.sim.screens[1].display += 1
+
+        self.panel_fixture(replace)
+        with self.assertRaisesRegex(ValueError, "Display ID or port changed"):
+            self.panel_reopen()
+        self.assertEqual(self.sim.commands.count("display 1 off"), 1)
+        self.assertNotEqual(self.sim.screens[1].display, self.sim.launches[-1])
+        self.assertFalse(self.sim.watchers["a11y.connect"])
+        self.assertNotIn('"complete"', self.output.getvalue())
+
     def test_android_switch_revokes_until_explicit_approval(self):
         self.assertIn("settings delete secure enabled_accessibility_services", self.preview("service-off"))
         rows = self.run_cases("service-off")

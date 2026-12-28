@@ -84,22 +84,35 @@ def preview(args):
 
     selected = CASES if args.case == "all" else (args.case,)
     print("# Offline preview. Angle brackets stand for runtime values.")
-    print("# One-time installation from the bundle is separate from cases.")
-    print("# Check SHA256SUMS and the source commit. Run displays to check the engine and build.")
-    for parts in (("shell", "getprop", "ro.debuggable"), ("shell", "getprop", "ro.build.type"),
-                  ("shell", "getprop", "ro.build.fingerprint"), ("shell", "am", "get-current-user"),
-                  ("shell", "locksettings", "verify", "--user", "0"),
-                  ("install", "-t", "-g", "EmulatteLab.apk"),
-                  ("install", "-r", "--allow-persistent", "EmulatteGuestService-lab.apk"),
-                  ("reboot",), ("wait-for-device",), ("shell", "getprop", "sys.boot_completed")):
-        print("#", shlex.join(["adb", "-s", args.adb, *parts]))
-    print("# Repeat the boot check every second until 1. Begin cases.")
+    if args.case != "panel-reopen":
+        print("# One-time installation from the bundle is separate from cases.")
+        print("# Check SHA256SUMS and the source commit. Run displays to check the engine and build.")
+        for parts in (("shell", "getprop", "ro.debuggable"), ("shell", "getprop", "ro.build.type"),
+                      ("shell", "getprop", "ro.build.fingerprint"), ("shell", "am", "get-current-user"),
+                      ("shell", "locksettings", "verify", "--user", "0"),
+                      ("install", "-t", "-g", "EmulatteLab.apk"),
+                      ("install", "-r", "--allow-persistent", "EmulatteGuestService-lab.apk"),
+                      ("reboot",), ("wait-for-device",), ("shell", "getprop", "sys.boot_completed")):
+            print("#", shlex.join(["adb", "-s", args.adb, *parts]))
+        print("# Repeat the boot check every second until 1. Begin cases.")
     print("# Check private engine sockets, developer features, image type and adb fingerprint.")
     for prop in ("ro.debuggable", "ro.build.type", "ro.build.fingerprint"):
         shell("getprop", prop)
     shell("pm", "path", PACKAGE)
     print("# Refuse revoked accessibility consent.")
     shell("am", "get-current-user")
+    if args.case == "panel-reopen":
+        print("# Case panel-reopen. Start awake and unlocked. Reuse one free port.")
+        print("# Keep one accessibility grant open across both panels.")
+        for _ in range(2):
+            print("# Create a 720x1280 panel at 60 Hz. Use the guest launcher for the native lab form.")
+            print("# Open a fresh watch. Check both fields before moving focus, then focus the")
+            print("# password and the ordinary field. Sample after one second and close the watch.")
+            shell("pidof", PACKAGE, "||", "true")
+            shell("pidof", SERVICE)
+            print("# Remove this panel by port and display ID.")
+        print("# Close the grant. Require new display IDs, unchanged process IDs and readable ordinary fields.")
+        return
     if set(selected) & {"lock", "swipe", "install-locked", "install-lock-pending"}:
         print("# Stop if user 0 already has a credential.")
         shell("locksettings", "verify", "--user", "0")

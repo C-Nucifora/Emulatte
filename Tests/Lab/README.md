@@ -742,6 +742,38 @@ If a supported browser is absent or blocked by onboarding, the report marks
 the browser unavailable. It never accepts first-run terms. Log approval
 checks remain [separate](../Acceptance/README.md#log-request-and-retry-checks).
 
+## Check an ordinary field after closing the app panel
+
+Run `panel-reopen` separately from `all` on the awake, unlocked disposable
+guest above. Install the lab APK first and leave the app closed. The check
+needs only accessibility permission. Add `--dry-run` for an offline preview.
+
+```sh
+python3 -B "$SOURCE/Tests/Acceptance/lab.py" --runtime "$RUNTIME" --adb "$SERIAL" \
+  cases panel-reopen --allow-accessibility
+```
+
+The guest launcher opens the native form. The runner checks the two fields,
+focuses the synthetic password, then focuses the ordinary field for one
+second. It closes the watch and removes the panel. Android normally
+[removes the task](../../Android/Image/keyboard/README.md#closing-an-app-window)
+when the panel closes. The runner keeps the [manager's accessibility
+grant](../../Runtime/Accessibility/README.md#ownership) open and repeats
+the check on the same port with a new display ID and a fresh watch. It
+never types, reveals a password or stops a process. It uses adb only for
+preflight and process IDs. The `fields` and `forms` cases also cover
+Compose and WebView, which need launch extras.
+
+Compare the two `panel-fields` rows. `initial_ordinary_masked` is the flag
+before the runner moves focus on each panel. A temporary mask while the
+password has focus can clear. After the move, expect `password_masked` and
+`ordinary_readable` true and `ordinary_masked` false. If the latter is true
+on the first panel, check whether it clears on the second. Either settled
+mask fails the case after both samples. A changed fixture or guest service
+PID makes the comparison inconclusive. Node IDs belong to each watch.
+The report omits field contents. This checks the guest accessibility stream
+without running VoiceOver.
+
 ## What the lock case demonstrates
 
 The runner passes a random eight-digit PIN to a raw adb shell on stdin. The

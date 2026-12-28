@@ -37,7 +37,7 @@ class DisplayManager:
     def screens(self):
         return displays(self.guest.call("displays"))
 
-    def change(self, args):
+    def change(self, args, *, report=True):
         with self.guest.request("displays.watch") as (sock, stream):
             initial = displays(receive(stream)).get(args.port)
             create = args.command == "create"
@@ -55,13 +55,14 @@ class DisplayManager:
                     left = deadline - time.monotonic()
                     if left <= 0:
                         raise TimeoutError(f"Waiting for {args.command} on port {args.port}, "
-                                           f"last display={screen}")
+                                           f"last display={screen if report else bool(screen)}")
                     if create == (screen is not None):
                         # Density and rotation can settle between the event and the list.
                         # Keep the first identity. Never take over a replacement panel.
                         current = self.screens().get(args.port)
                         if current == screen:
-                            emit(port=args.port, display=screen)
+                            if report:
+                                emit(port=args.port, display=screen)
                             return screen
                         if current is not None:
                             expected = created if create else args.display
@@ -80,15 +81,18 @@ class DisplayManager:
                     panel = displays(self.guest.call("displays")).get(args.port)
                     if panel and panel["id"] == created:
                         self.change(argparse.Namespace(command="remove", port=args.port,
-                                                       display=panel["id"], timeout=args.timeout))
+                                                       display=panel["id"], timeout=args.timeout),
+                                    report=report)
                 raise
 
-    def panel(self, stack, port):
+    def panel(self, stack, port, *, report=True):
         """Create a fixture panel and register its removal before any other guest calls."""
         screen = self.change(argparse.Namespace(command="create", port=port, width=720,
-                                                height=1280, hz=60, timeout=self.args.timeout))
+                                                height=1280, hz=60, timeout=self.args.timeout),
+                             report=report)
         stack.callback(self.change, argparse.Namespace(command="remove", port=port,
-                                                       display=screen["id"], timeout=self.args.timeout))
+                                                       display=screen["id"], timeout=self.args.timeout),
+                       report=report)
         return screen["id"]
 
 
@@ -193,7 +197,7 @@ def parse_args(argv):
                        help="print the steps and adb commands without contacting an engine or device")
     cases.add_argument("case", choices=("all", *CASES, "swipe", "service-off", "install-locked",
                                         "install-lock-pending", "tree", "limits", "mac-commit", "browser",
-                                        "installer-appop", "controls", *WINDOW_CASES),
+                                        "installer-appop", "controls", "panel-reopen", *WINDOW_CASES),
                        nargs="?", default="all")
     cases.add_argument("--probe", type=Path, help="bundled EmulatteProbe.apk for the install lock cases")
     cases.add_argument("--controls-probe", type=Path, help="GameControlsProbe executable on the Mac")

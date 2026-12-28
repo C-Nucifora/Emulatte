@@ -11,6 +11,8 @@ import threading
 import time
 import uuid
 
+from accessibility import session, watch as open_watch
+from device_common import SERVICE
 from lab_timing import events, since
 from lab_watch import Watch
 from launch import adb
@@ -401,6 +403,40 @@ class Cases:
         for phase, (masked, total) in self.totals.items():
             self.emit(event="forms", phase=phase, masked=masked, fields=total, forms=50)
 
+    def panel_fields(self, watch):
+        self.context = dict(fixture="native")
+        password, ordinary = self.form(watch, title="Lab native 0")
+
+        def sample(target=None):
+            with watch.changed:
+                if watch.error:
+                    raise watch.error
+                nodes = watch.nodes
+                require(not watch.cut and not watch.locks and fields(nodes) == [password, ordinary]
+                        and named(nodes, "Lab native 0") and named(nodes, "Reveal"),
+                        "Expected the same complete native form")
+                secret, plain = nodes[password], nodes[ordinary]
+                require(not secret.get("truncated") and not plain.get("truncated")
+                        and secret["bounds"][1] < plain["bounds"][1], "Ambiguous fixture fields")
+                if target is not None:
+                    focused = [n["id"] for n in (secret, plain) if n.get("focused")]
+                    require(watch.focus == target and focused == [target], "Ambiguous field focus")
+                # validate_snapshot already rejects non-bullets on a password node.
+                require(secret.get("password") is True and secret.get("value"),
+                        "Synthetic password lost its mask")
+                masked = bool(plain.get("password"))
+                readable = plain.get("value") == "user0@example.test"
+                require(masked or readable, "Expected the fixture's ordinary field")
+                return dict(seq=watch.seq, focus=watch.focus, password_masked=True,
+                            ordinary_masked=masked, ordinary_readable=readable)
+
+        initial = sample()
+        watch.timing.focus(password)
+        sample(password)
+        watch.timing.focus(ordinary, settle=1)
+        return dict(password=password, ordinary=ordinary,
+                    initial_ordinary_masked=initial["ordinary_masked"], **sample(ordinary))
+
     def lists(self):
         for kind in ("compose-list", "web-list"):
             self.launch("blank")
@@ -456,6 +492,57 @@ class Cases:
             self.lists()
 
 
+class PanelWatch(Watch):
+    """Only the manager owns the accessibility session. Each panel gets its own reader."""
+
+    def __init__(self, cases, grant):
+        options = Namespace(command="watch", once=False, timeout=cases.args.timeout)
+        super().__init__(cases.lab.guest, options, cases.record)
+        self.grant = grant
+
+    def connect(self, stack):
+        return open_watch(stack, self.guest, self.args.display, self.grant)
+
+
+def panel_reopen(lab, args, emit, port):
+    def check(event, **row):
+        # Cases.record checks every snapshot, including frames before the form settles.
+        require(event != "clear-text", "Synthetic password reached the accessibility stream")
+        require(event != "locked", "Android locked during the panel check")
+
+    cases = Cases(lab, args, check)
+    previous = processes = None
+    masked = False
+    grant = str(uuid.uuid4())
+    with ExitStack() as cleanup, ExitStack() as manager:
+        session(manager, lab.guest, grant, lab.guest.call("a11y.status"))
+        for reopened in (False, True):
+            watch = PanelWatch(cases, grant)
+            if not reopened:
+                cleanup.callback(watch.wait_closed)
+            with ExitStack() as panel:
+                display = lab.panel(panel, port, report=False)
+                require(display > 0 and display != previous, "Invalid or reused app display ID")
+                previous = display
+                watch.args.display = display
+                # The normal launcher opens the native form. The fixture launch flags clear the task.
+                lab.guest.launch(display=display, package=PACKAGE, activity=PACKAGE + ".LabActivity")
+                with watch.live(panel):
+                    observed = cases.panel_fields(watch)
+                app = adb(args, "shell", "pidof", PACKAGE, "||", "true")
+                guest = adb(args, "shell", "pidof", SERVICE)
+                require(all(re.fullmatch(r"[1-9][0-9]*", pid) for pid in (app, guest)),
+                        "Expected one fixture process and one guest service process")
+                require(not reopened or processes == (app, guest), "A process changed across panel removal")
+                processes = app, guest
+                emit(event="panel-fields", port=port, display=display, reopened=reopened,
+                     app_pid=int(app), guest_pid=int(guest), **observed)
+                masked |= observed["ordinary_masked"]
+    # Always measure both sides so a failure on the first panel can show recovery.
+    require(not masked, "An ordinary field stayed masked after focus moved")
+    emit(event="complete", case=args.case)
+
+
 def run_cases(lab, args, emit):
     require(args.adb and args.allow_accessibility,
             "Use --adb SERIAL and confirm with --allow-accessibility")
@@ -470,11 +557,14 @@ def run_cases(lab, args, emit):
     if args.case in ("all", "lock", "swipe", "install-locked", "install-lock-pending"):
         require(adb(args, "shell", "locksettings", "verify", "--user", "0")
                 == "Lock credential verified successfully", "Start with no lock credential")
-    adb(args, "shell", "input", "keyevent", "KEYCODE_WAKEUP")
-    adb(args, "shell", "wm", "dismiss-keyguard")
+    if args.case != "panel-reopen":
+        adb(args, "shell", "input", "keyevent", "KEYCODE_WAKEUP")
+        adb(args, "shell", "wm", "dismiss-keyguard")
     panels = lab.screens()
     port = next((n for n in range(1, 16) if n not in panels), None)
     require(port, "No available app panel")
+    if args.case == "panel-reopen":
+        return panel_reopen(lab, args, emit, port)
     with ExitStack() as stack:
         args.port, args.display = port, lab.panel(stack, port)
         previous = adb(args, "shell", "getprop", "log.tag.EmulatteLab")
