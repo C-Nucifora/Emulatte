@@ -1,9 +1,9 @@
 # Compare Android with and without nested VMs
 
 Keep the full Android Virtualization Framework (AVF) in normal builds.
-This experiment uses AOSP's smaller `com.android.virt` for the player
-only. It leaves the Mac hypervisor, the CI repack and the microG product
-alone. Neither source build has booted here yet.
+This experiment uses AOSP's smaller `com.android.virt` only for
+`aosp_player_cf_arm64`. The Mac hypervisor, CI repack and other products
+stay unchanged. Neither source build has booted here yet.
 
 ## What changes
 
