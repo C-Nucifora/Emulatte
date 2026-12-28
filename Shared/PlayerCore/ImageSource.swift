@@ -148,7 +148,11 @@ public struct ImageSource: Sendable {
       case .upToDate: return Check()
       case .firstInstall:
         if instance.record.release == InstanceRecord.Release(release) {
-          if try installed(verifyingSystemImages: true) == release { return Check() }
+          do {
+            if try installed(verifyingSystemImages: true) == release { return Check() }
+          } catch ImageStoreError.updateRequired {
+            // The preview already checked this app against the offered manifest.
+          }
           kind = .repair
         } else {
           kind = .install(leavesInstance: false)

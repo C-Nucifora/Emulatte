@@ -94,16 +94,29 @@ struct RecordTests {
     }
   }
 
-  @Test func recordNeedsAPinnedKeyButNoAppVersion() async throws {
+  @Test func anOlderAppCanIdentifyInstalledImagesButCannotUseThem() async throws {
     let fixture = try Fixture()
     let server = try fixture.make()
-    let release = try await fixture.store(server).install(from: base)
+    let store = fixture.store(server)
+    let release = try await store.install(from: base)
     let older = ImageStore(
       root: fixture.storeRoot, keys: [fixture.key.publicKey], appVersion: "1.0", transport: server)
     #expect(try older.installed() == release)
+    #expect(throws: ImageStoreError.updateRequired("1.2")) {
+      try older.installed(verifyingSystemImages: true)
+    }
+    #expect(throws: ImageStoreError.updateRequired("1.2")) {
+      try older.withInstalledImages(for: release) { _ in Issue.record("Used incompatible images") }
+    }
+    #expect(try store.withInstalledImages(for: release) { $0 } == store.images)
+
+    // An untrusted record cannot tell even an older app to update.
     let rotated = ImageStore(
-      root: fixture.storeRoot, keys: [P256.Signing.PrivateKey().publicKey], appVersion: "1.2",
+      root: fixture.storeRoot, keys: [P256.Signing.PrivateKey().publicKey], appVersion: "1.0",
       transport: server)
     #expect(throws: ImageStoreError.untrustedRecord) { try rotated.installed() }
+    #expect(throws: ImageStoreError.untrustedRecord) {
+      try rotated.installed(verifyingSystemImages: true)
+    }
   }
 }

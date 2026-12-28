@@ -69,7 +69,7 @@ struct Manifest: Sendable {
   let release: ImageRelease
   let images: [Image]
 
-  /// Pass no app version for images that are already installed.
+  /// Omit the app version only to identify a previously installed release.
   init(bytes: Data, signature: Data, keys: [P256.Signing.PublicKey], appVersion: String?) throws {
     guard bytes.count <= Self.maxBytes, signature.count <= Self.maxSignature else {
       throw ImageStoreError.tooLarge

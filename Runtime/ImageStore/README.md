@@ -51,9 +51,10 @@ A signed manifest can still offer an update or identify a pending release.
 An instance that has yet to start may need another download. The minimum sequence
 and rollback index in the signed app still apply.
 
-The default check reads only the signed record. Before a first start the app
-calls `installed(verifyingSystemImages: true)`. It checks the size and hash of
-each of the eight system images against that record. A missing or changed file
+An older app can still identify an installed release. Before a first start,
+`installed(verifyingSystemImages: true)` checks the signed `minimumAppVersion`
+and throws `updateRequired` if the app is too old. It then checks the size and
+hash of all eight system images against the record. A missing or changed file
 requires another download. The engine creates its own data disks. The package's
 `userdata.img` is not one of the eight.
 

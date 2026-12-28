@@ -24,10 +24,11 @@ private struct Signing: SignatureChecking {
 @MainActor
 struct ImageSourceTests {
   private func source(
-    _ fixture: Fixture, _ server: Server, minimum: Int = 1, index: Int = 1, androidKey: String? = nil
+    _ fixture: Fixture, _ server: Server, minimum: Int = 1, index: Int = 1, androidKey: String? = nil,
+    appVersion: String = "1.2.0"
   ) throws -> ImageSource {
     let info: [String: Any] = [
-      "CFBundleShortVersionString": "1.2.0",
+      "CFBundleShortVersionString": appVersion,
       "EmulatteImageManifestURL": base.appending(path: "manifest.json").absoluteString,
       "EmulatteImagePublicKeys": [
         P256.Signing.PrivateKey().publicKey.pemRepresentation, fixture.key.publicKey.pemRepresentation,
@@ -635,6 +636,50 @@ struct ImageSourceTests {
     #expect(error?.message.contains("Download Android again") == true)
     #expect(error?.message.contains(RuntimeLabels.page) == true)
     #expect(source.knownReleases.isEmpty)
+  }
+
+  @Test func firstBootChecksTheAppVersionAgainAfterDownload() async throws {
+    let fixture = try Fixture()
+    var server = try fixture.make(2)
+    let current = try source(fixture, server)
+    let settings = try await install(current)
+    let selection = try #require(settings.selection)
+    let before = try snapshot(current, selection)
+    let release = try #require(try current.installed())
+
+    server.requests = Requests()
+    let older = try source(fixture, server, appVersion: "1.1.99")
+    #expect(older.knownReleases == [InstanceRecord.Release(release)])
+    let error = #expect(throws: ImageStoreError.self) {
+      try ImageSource.release(of: older.images, source: older, support: older.support)
+    }
+    #expect(error == .updateRequired("1.2"))
+    #expect(error?.localizedDescription.contains("version 1.2") == true)
+    #expect(await server.requests.all.isEmpty)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: before.folder.path) == ["Instance.json"])
+    await #expect(throws: ImageStoreError.updateRequired("1.2")) {
+      try await older.check(instance: before)
+    }
+
+    // The publisher now allows the older app to use the same images.
+    let bytes = try #require(server.files["manifest.json"])
+    var manifest = try #require(try JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+    manifest["minimumAppVersion"] = "1.1"
+    let updated = try JSONSerialization.data(withJSONObject: manifest)
+    server.files["manifest.json"] = updated
+    server.files["manifest.json.sig"] = try fixture.signature(updated)
+
+    // The saved sequence still rules out a downgrade.
+    let previous = try source(fixture, fixture.renumber(server, to: 1), appVersion: "1.1.99")
+    await #expect(throws: ImageStoreError.downgrade) { try await previous.check(instance: before) }
+
+    let compatible = try source(fixture, server, appVersion: "1.1.99")
+    let offer = try #require(try await compatible.check(instance: before).offer)
+    #expect(offer.kind == .repair)
+    let (_, sink) = AsyncStream.makeStream(of: ImageProgress.self)
+    _ = try await compatible.install(offer, storageGB: settings.storageGB, progress: sink)
+    #expect(try InstanceRecord.read(in: before.folder) == before.record)
+    #expect(try ImageSource.release(of: older.images, source: older, support: older.support) == release)
   }
 
   @Test func aChangedSystemImageNeedsRepairBeforeFirstBoot() async throws {

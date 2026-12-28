@@ -119,9 +119,9 @@ struct Storage {
     }
   }
 
-  func installed(keys: [P256.Signing.PublicKey], verifyingSystemImages: Bool = false) throws
-    -> Manifest?
-  {
+  func installed(
+    keys: [P256.Signing.PublicKey], verifyingSystemImagesFor appVersion: String? = nil
+  ) throws -> Manifest? {
     var info = stat()
     if lstat(current.path, &info) != 0 {
       if errno == ENOENT { return nil }
@@ -138,12 +138,13 @@ struct Storage {
     let manifest: Manifest
     do {
       manifest = try Manifest(
-        bytes: record.manifest, signature: record.signature, keys: keys, appVersion: nil
+        bytes: record.manifest, signature: record.signature, keys: keys, appVersion: appVersion
       )
-    } catch is ImageStoreError {
+    } catch let error as ImageStoreError {
+      if case .updateRequired = error { throw error }
       throw ImageStoreError.untrustedRecord
     }
-    if verifyingSystemImages {
+    if appVersion != nil {
       // The engine creates the data disks. Only the eight system images
       // in this package will be copied into the instance.
       for image in manifest.images where image.name != "userdata.img" {

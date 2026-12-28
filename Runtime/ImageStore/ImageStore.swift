@@ -63,12 +63,12 @@ public struct ImageStore: Sendable {
     self.transport = transport
   }
 
-  /// Checking the signed record alone is enough to identify a release. Before
-  /// its first boot, also check the files that have sat in the store since setup.
+  /// An older app can still identify a release from its signed record.
+  /// Before copying its images, check the app version and verify the system files.
   public func installed(verifyingSystemImages: Bool = false) throws(ImageStoreError) -> ImageRelease? {
     do {
-      return try storage.installed(keys: keys, verifyingSystemImages: verifyingSystemImages)?
-        .release
+      return try storage.installed(
+        keys: keys, verifyingSystemImagesFor: verifyingSystemImages ? appVersion : nil)?.release
     } catch { throw Self.failure(error) }
   }
 
