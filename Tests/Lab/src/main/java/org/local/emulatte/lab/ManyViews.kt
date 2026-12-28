@@ -21,7 +21,7 @@ private val TEXT = "語".repeat(144)
  * A button, a field and as many text views as the guest reads, all on screen. The line at the top
  * changes ten times a second for two seconds of every three, so the guest also gets quiet moments.
  */
-fun manyViews(context: Context, animated: Boolean, grouped: Boolean) = LinearLayout(context).apply {
+fun manyViews(context: Context, animated: Boolean, grouped: Boolean, mixed: Boolean) = LinearLayout(context).apply {
     orientation = LinearLayout.VERTICAL
     fitsSystemWindows = true
     var clicks = 0
@@ -36,7 +36,7 @@ fun manyViews(context: Context, animated: Boolean, grouped: Boolean) = LinearLay
         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         isSingleLine = true
     })
-    addView(VirtualViews(context, grouped), LinearLayout.LayoutParams(-1, 0, 1f))
+    addView(VirtualViews(context, grouped, mixed), LinearLayout.LayoutParams(-1, 0, 1f))
     if (animated) {
         var tick = 0
         line.post(object : Runnable {
@@ -49,13 +49,13 @@ fun manyViews(context: Context, animated: Boolean, grouped: Boolean) = LinearLay
 }
 
 /** One view that describes thousands. Real ones would not fit in this app fifteen times over. */
-private class VirtualViews(context: Context, grouped: Boolean) : View(context) {
+private class VirtualViews(context: Context, grouped: Boolean, mixed: Boolean) : View(context) {
     init {
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
     }
 
     private val provider = object : AccessibilityNodeProvider() {
-        private val ids = VirtualIds(grouped, HOST_VIEW_ID)
+        private val ids = VirtualIds(grouped, mixed, HOST_VIEW_ID)
 
         override fun createAccessibilityNodeInfo(id: Int): AccessibilityNodeInfo? {
             val children = ids.children(id) ?: return null
@@ -86,7 +86,7 @@ private class VirtualViews(context: Context, grouped: Boolean) : View(context) {
                     // The guest reads each layout but promotes its children into the snapshot.
                     className = LinearLayout::class.java.name
                     for (child in children) addChild(host, child)
-                    setBoundsInScreen(Rect(at[0], top(children.first()), at[0] + host.width,
+                    setBoundsInScreen(Rect(at[0], top(ids.firstLeaf(id)), at[0] + host.width,
                         top(children.last()) + rowHeight))
                 }
             }

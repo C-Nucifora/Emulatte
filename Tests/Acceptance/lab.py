@@ -201,8 +201,11 @@ def parse_args(argv):
                        nargs="?", default="all")
     cases.add_argument("--probe", type=Path, help="bundled EmulatteProbe.apk for the install lock cases")
     cases.add_argument("--controls-probe", type=Path, help="GameControlsProbe executable on the Mac")
-    cases.add_argument("--grouped-views", action="store_true",
+    views = cases.add_mutually_exclusive_group()
+    views.add_argument("--grouped-views", action="store_const", dest="view_layout", const="grouped",
                        help="group the 2,400 text views in mac-commit under 50 layout nodes")
+    views.add_argument("--mixed-views", action="store_const", dest="view_layout", const="mixed",
+                       help="mix nested and flat siblings in the mac-commit text views")
     cases.add_argument("--burst", choices=("window", "manager"),
                        help="in mac-commit, type ten letters on one connection through 5702 or 5701")
     accessibility_option(cases)
@@ -217,8 +220,8 @@ def parse_args(argv):
     log = commands.add_parser("log")
     log.add_argument("--check", choices=("completed", "interrupted"))
     args = parser.parse_args(argv)
-    if getattr(args, "grouped_views", False) and args.case != "mac-commit":
-        parser.error("--grouped-views requires cases mac-commit")
+    if getattr(args, "view_layout", None) and args.case != "mac-commit":
+        parser.error(f"--{args.view_layout}-views requires cases mac-commit")
     if getattr(args, "burst", None) and args.case != "mac-commit":
         parser.error("--burst requires cases mac-commit")
     needs_engine = not getattr(args, "dry_run", False) and getattr(args, "case", None) != "installer-appop"

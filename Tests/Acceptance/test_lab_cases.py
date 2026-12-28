@@ -154,7 +154,7 @@ class CasesTest(unittest.TestCase):
                 add("text", "large screen")
             read = "freshRead" if panel.count % 2 else "cachedRead"
             self.trace.extend(f"{peer.display} {row}" for row in (
-                f"{read} {100 * (panel.count + 1)}", f"viewsRead {2455 if panel.grouped else 2404}",
+                f"{read} {100 * (panel.count + 1)}", f"viewsRead {panel.views_read}",
                 "nodesSent 2403",
                 f"heapKB {80_000 if panel.count == 3 else 10_000}"))
             self.trace.append("99 cachedRead 9000")
@@ -321,7 +321,8 @@ class CasesTest(unittest.TestCase):
                         panel.editor = panel.display == display
                         if panel.editor:
                             self.views[display] = panel
-                            panel.grouped = parts[-3:] == ("--ez", "grouped", "true")
+                            panel.views_read = {("--ez", "grouped", "true"): 2455,
+                                                ("--ez", "mixedViews", "true"): 2453}.get(parts[-3:], 2404)
                             panel.count, panel.focus = 0, 3
                             panel.package, panel.text = lab_cases.PACKAGE, ""
                 if self.kind == "blank":
@@ -1114,19 +1115,48 @@ class CasesTest(unittest.TestCase):
         for row in (one, many):
             self.assertTrue(row["groupedViews"])
             self.assertEqual(row["viewsRead"]["largest"], 2455)
-        self.assertTrue(all(panel.grouped for panel in self.views.values()))
+        self.assertTrue(all(panel.views_read == 2455 for panel in self.views.values()))
+
+    def test_mixed_views_have_distinct_layout_counts(self):
+        self.assertNotIn("--ez mixedViews", self.preview("mac-commit"))
+        plan = self.preview("mac-commit", "--mixed-views")
+        self.assertEqual(plan.count("--ez mixedViews true"), 2)
+        self.assertNotIn("--ez grouped", plan)
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.preview("mac-commit", "--grouped-views", "--mixed-views")
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.preview("limits", "--mixed-views")
+        rows = [r for r in self.mac_commits("--mixed-views") if r.get("event") == "mac-commit"]
+        self.assertEqual([r["windows"] for r in rows], [1, 15])
+        for row in rows:
+            self.assertTrue(row["mixedViews"])
+            self.assertNotIn("groupedViews", row)
+            self.assertEqual(row["viewsRead"]["largest"], 2453)
+        self.assertTrue(all(panel.views_read == 2453 for panel in self.views.values()))
 
     def test_grouped_views_rejects_a_flat_fixture_on_even_one_panel(self):
         start = lab_limits.launch_command
 
         def old_fixture(display, *args, **options):
             if len(self.sim.screens) > 1 and display == self.sim.screens[1].display:
-                options.pop("grouped", None)
+                options.pop("layout", None)
             return start(display, *args, **options)
 
         with patch.object(lab_limits, "launch_command", old_fixture):
             with self.assertRaisesRegex(ValueError, "2,455 views"):
                 self.mac_commits("--grouped-views")
+
+    def test_mixed_views_rejects_a_grouped_fixture(self):
+        start = lab_limits.launch_command
+
+        def grouped_fixture(display, *args, **options):
+            if len(self.sim.screens) > 1 and display == self.sim.screens[1].display:
+                options["layout"] = "grouped"
+            return start(display, *args, **options)
+
+        with patch.object(lab_limits, "launch_command", grouped_fixture):
+            with self.assertRaisesRegex(ValueError, "2,453 views"):
+                self.mac_commits("--mixed-views")
 
     def test_mac_commit_measures_one_window_and_fifteen(self):
         self.assertNotIn("mac-commit", self.preview())

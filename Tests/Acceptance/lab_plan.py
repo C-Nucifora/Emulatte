@@ -215,7 +215,7 @@ def preview(args):
             for count in (1, WINDOWS):
                 print(f"# Measure {count} window(s). Create the missing panels.")
                 print("# Start this on each panel. Stream this service's counters between two markers.")
-                launch("views", animated=True, grouped=args.grouped_views)
+                launch("views", animated=True, layout=args.view_layout)
                 shell("pidof", GUEST)
                 adb(*TRACE)
                 shell("log", "-p", "i", "-t", "EmulatteMeasure", "<start>")
