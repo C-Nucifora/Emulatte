@@ -508,6 +508,28 @@ class LabFeatures(Scratch):
         with self.assertRaisesRegex(ValueError, "EmulatteLab.*classes2.dex"):
             self.check()
 
+    def test_capture_permissions_absent_from_development_manifest(self):
+        self.write("Android/GuestService/vdm/AndroidManifest.xml", "<manifest/>")
+        clean = self.badging
+        with patch.object(audit, "__file__", self.work / "Android/Image/release/audit.py"):
+            self.check()
+            for name in ("CAPTURE_VIDEO_OUTPUT", "CAPTURE_SECURE_VIDEO_OUTPUT",
+                         "RECORD_SENSITIVE_CONTENT", "ADD_MIRROR_DISPLAY"):
+                for tag in ("uses-permission", "uses-permission-sdk-23"):
+                    with self.subTest(name=name, tag=tag):
+                        self.badging = f"{tag}: name='android.permission.{name}'\n"
+                        with self.assertRaisesRegex(ValueError, "vdm permissions.*" + name):
+                            self.check()
+                self.badging = clean
+                with self.subTest(name=name, tag="privapp-permissions"):
+                    grant = self.write("fs/product/etc/permissions/capture.xml", f"""
+                        <permissions><privapp-permissions package="org.local.emulatte.guest">
+                            <permission name="android.permission.{name}"/>
+                        </privapp-permissions></permissions>""")
+                    with self.assertRaisesRegex(ValueError, "grants.*" + name):
+                        self.check()
+                    grant.unlink()
+
     def test_vdm_gpu_rule_without_feature(self):
         self.policy.write_text("(allow player_guest_app gpu_device (chr_file (open read write ioctl)))\n")
         with self.assertRaisesRegex(ValueError, "vdm.*gpu_device"):
