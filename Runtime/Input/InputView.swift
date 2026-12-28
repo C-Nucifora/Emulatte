@@ -49,6 +49,10 @@ public final class InputView: NSView, NSMenuItemValidation {
     didSet { gamepad.redirect = onGamepadReport }
   }
 
+  package func resetGamepad(mappedTriggerRelease: Double?) {
+    gamepad.reset(mappedTriggerRelease: mappedTriggerRelease)
+  }
+
   /// A click inside the retained picture while the new layout is pending.
   package var onClickWithoutLayout: (() -> Void)?
   public var onKeyboardFocusNeeded: (() -> Void)?

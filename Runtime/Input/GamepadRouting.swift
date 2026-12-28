@@ -1,0 +1,64 @@
+import EngineClient
+
+/// A controller reports its whole state, even when only one stick moved.
+/// A button held across a handover belongs to neither side until released.
+@MainActor
+final class GamepadRouting {
+  private let redirect: (GamepadReport) -> Bool
+  private let post: (GamepadReport) -> Void
+  private var last: GamepadReport?
+  private var held = GamepadReport()
+  private var mappedTriggerRelease: Double?
+
+  init(
+    mappedTriggerRelease: Double?, redirect: @escaping (GamepadReport) -> Bool,
+    post: @escaping (GamepadReport) -> Void
+  ) {
+    self.mappedTriggerRelease = mappedTriggerRelease
+    self.redirect = redirect
+    self.post = post
+    // The engine keeps the last report of a process that was killed.
+    send(GamepadReport())
+  }
+
+  func select(_ report: GamepadReport) {
+    held = report
+    send(report)
+  }
+
+  /// The old mapping has already lifted its fingers. Release raw input now,
+  /// even if the controller never sends another change.
+  func reset(holding report: GamepadReport, mappedTriggerRelease: Double?) {
+    // Switching a keyboard-only layout leaves Android's controller alone.
+    guard self.mappedTriggerRelease != nil || mappedTriggerRelease != nil else { return }
+    self.mappedTriggerRelease = mappedTriggerRelease
+    held = report
+    sendToGuest(GamepadReport())
+  }
+
+  func send(_ sample: GamepadReport) {
+    var report = sample
+    held.buttons.formIntersection(sample.buttons)
+    report.buttons.subtract(held.buttons)
+    if sample.hatX != held.hatX { held.hatX = 0 }
+    if sample.hatY != held.hatY { held.hatY = 0 }
+    if held.hatX != 0 { report.hatX = 0 }
+    if held.hatY != 0 { report.hatY = 0 }
+    if !pulled(sample.leftTrigger) { held.leftTrigger = 0 }
+    if !pulled(sample.rightTrigger) { held.rightTrigger = 0 }
+    if pulled(held.leftTrigger) { report.leftTrigger = 0 }
+    if pulled(held.rightTrigger) { report.rightTrigger = 0 }
+    sendToGuest(redirect(report) ? GamepadReport() : report)
+  }
+
+  private func pulled(_ value: Float) -> Bool {
+    if let mappedTriggerRelease { return Double(value) >= mappedTriggerRelease }
+    return value > 0
+  }
+
+  private func sendToGuest(_ report: GamepadReport) {
+    guard report != last else { return }
+    last = report
+    post(report)
+  }
+}

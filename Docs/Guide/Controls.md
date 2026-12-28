@@ -62,6 +62,8 @@ For a touch game, select a tap in the editor and choose **Add Other > Controller
 
 When an enabled layout uses the controller, the game gets the actions you assigned. Switch game controls off to use the game's own controller support again.
 
+If you switch windows or layouts while holding a button, trigger or D-pad direction, release it and press it again to use it in the new window or layout. You can still move the sticks.
+
 ## Shake the phone
 
 Choose **Game > Shake** to send one shake. If the command is dimmed, finish placing controls and check **Game > Enable Game Controls**. Some versions of Emulatte don't support motion.

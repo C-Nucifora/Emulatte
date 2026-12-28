@@ -1,6 +1,8 @@
+import EngineClient
 import Testing
 
 @testable import GameControls
+@testable import PlayerInput
 
 /// Keeps what the engine would see: the set of contacts at each send.
 @MainActor
@@ -447,5 +449,114 @@ struct SessionTests {
     #expect(!session.usesController)
     #expect(!session.handle(pressed, at: 0))
     #expect(sink.down.isEmpty)
+  }
+
+  @Test(arguments: [true, false])
+  func switchingControllerOwnersDoesNotTransferPresses(backtick: Bool) throws {
+    let toggleA = ButtonControl(at: point(0.5, 0.5), bindings: [.controller(.a)])
+    let session = try makeSession([
+      Control(id: "a", label: "A", kind: .toggle(toggleA)),
+      tapButton("fire", 0.8, 0.5, .trigger(.left)),
+    ])
+    session.setEnabled(false)
+    var guest: [GamepadReport] = []
+    var pad = GamepadReport()
+    let routing = GamepadRouting(
+      mappedTriggerRelease: nil,
+      redirect: { report in
+        guard session.usesController else { return false }
+        let state = ControllerState(
+          buttons: report.buttons.contains(.a) ? [.a] : [], leftTrigger: Double(report.leftTrigger))
+        return session.handle(state, at: 0)
+      }, post: { guest.append($0) })
+    session.onControllerReset = { [weak routing] in
+      routing?.reset(holding: pad, mappedTriggerRelease: $0)
+    }
+    func toggle() {
+      if backtick {
+        #expect(press(session, session.toggleKey))
+        #expect(lift(session, session.toggleKey))
+      } else {
+        session.toggleEnabled()
+      }
+    }
+    routing.select(pad)
+    pad.buttons = [.a]
+    pad.leftTrigger = 1
+    routing.send(pad)
+    toggle()
+    #expect(guest == [GamepadReport(), pad, GamepadReport()])
+    pad.leftX = 0.5
+    pad.leftTrigger = 0.4
+    routing.send(pad)
+    pad.leftTrigger = 1
+    routing.send(pad)
+    #expect(sink.sent.isEmpty)
+
+    pad.leftTrigger = 0.2
+    routing.send(pad)
+    pad.leftTrigger = 1
+    routing.send(pad)
+    #expect(sink.down.count == 1)
+    pad.buttons = []
+    routing.send(pad)
+    pad.buttons = [.a]
+    routing.send(pad)
+    #expect(sink.down.count == 2)
+    toggle()
+    #expect(sink.down.isEmpty)
+    pad.leftX = 1
+    routing.send(pad)
+    var expected = GamepadReport()
+    expected.leftX = 1
+    #expect(guest.last == expected)
+    routing.send(GamepadReport())
+    routing.send(pad)
+    #expect(guest.last == pad)
+
+    // A layout with no controller bindings never takes it away from Android.
+    try session.load(ControlProfile(name: "Keys", controls: [tapButton("a", 0.5, 0.5, .key(0))]))
+    toggle()
+    #expect(guest.last == pad)
+  }
+
+  enum Reset: CaseIterable { case focus, resize, layout }
+
+  @Test(arguments: Reset.allCases)
+  func holdingAThroughActivationOrResetCannotStartAMacro(_ reset: Reset) throws {
+    let macro = MacroControl(
+      bindings: [.controller(.a)], steps: [.tap(at: point(0.5, 0.5), duration: 1)])
+    let session = try makeSession([Control(id: "a", label: "A", kind: .macro(macro))])
+    var pad = GamepadReport()
+    pad.buttons = [.a]
+    let routing = GamepadRouting(
+      mappedTriggerRelease: ControlEngine.triggerRelease,
+      redirect: { report in
+        session.handle(ControllerState(buttons: report.buttons.contains(.a) ? [.a] : []), at: 0)
+      }, post: { #expect($0 == GamepadReport()) })
+    session.onControllerReset = { [weak routing] in
+      routing?.reset(holding: pad, mappedTriggerRelease: $0)
+    }
+    routing.select(pad)
+    pad.rightX = 0.5
+    routing.send(pad)
+    #expect(sink.sent.isEmpty)
+    routing.send(GamepadReport())
+    routing.send(pad)
+    #expect(session.isPlayingMacro)
+    session.setDisplaySize(width: 1000, height: 500)
+    #expect(session.isPlayingMacro)
+    switch reset {
+    case .focus: session.focusLost()
+    case .resize: session.setDisplaySize(width: 500, height: 1000)
+    case .layout: try session.load(session.profile)
+    }
+    pad.rightX = 1
+    routing.send(pad)
+    #expect(!session.isPlayingMacro)
+    #expect(sink.down.isEmpty)
+    routing.send(GamepadReport())
+    routing.send(pad)
+    #expect(session.isPlayingMacro)
   }
 }

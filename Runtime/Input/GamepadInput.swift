@@ -9,6 +9,7 @@ public final class GamepadInput {
   private static weak var current: GamepadSession?
   private let control: EngineControl
   private var session: GamepadSession?
+  private var mappedTriggerRelease: Double?
   private var stopped = false
   /// Gets each report before the guest does. When it answers true the guest
   /// sees a controller at rest instead. Set by the game controls.
@@ -28,11 +29,18 @@ public final class GamepadInput {
     guard !stopped else { return }
     if let session, session === Self.current { return }
     Self.current?.stop()
-    let session = GamepadSession(control: control) { [weak self] in
-      self?.redirect?($0) ?? false
-    }
+    let routing = GamepadRouting(
+      mappedTriggerRelease: mappedTriggerRelease,
+      redirect: { [weak self] in self?.redirect?($0) ?? false },
+      post: { [control] in control.post(.gamepad($0)) })
+    let session = GamepadSession(routing: routing)
     self.session = session
     Self.current = session
+  }
+
+  func reset(mappedTriggerRelease: Double?) {
+    self.mappedTriggerRelease = mappedTriggerRelease
+    session?.reset(mappedTriggerRelease: mappedTriggerRelease)
   }
 
   /// Release input before closing the engine connection. Later clicks are ignored.
@@ -49,15 +57,12 @@ public final class GamepadInput {
 /// Each activation gets fresh callbacks. A late callback cannot reach a new session.
 @MainActor
 private final class GamepadSession {
-  private let control: EngineControl
-  private let redirect: (GamepadReport) -> Bool
+  private let routing: GamepadRouting
   private var observers: [NSObjectProtocol] = []
   private var gamepad: GCExtendedGamepad?
-  private var last: GamepadReport?
 
-  init(control: EngineControl, redirect: @escaping (GamepadReport) -> Bool) {
-    self.control = control
-    self.redirect = redirect
+  init(routing: GamepadRouting) {
+    self.routing = routing
     let changes: [Notification.Name] = [
       .GCControllerDidConnect, .GCControllerDidDisconnect, .GCControllerDidBecomeCurrent,
     ]
@@ -70,9 +75,14 @@ private final class GamepadSession {
         MainActor.assumeIsolated { self?.selectController(excluding: removed) }
       }
     }
-    // The engine keeps the last report of a process that was killed.
-    send(GamepadReport())
     selectController()
+  }
+
+  func reset(mappedTriggerRelease: Double?) {
+    guard !observers.isEmpty else { return }
+    routing.reset(
+      holding: gamepad.map(GamepadReport.init) ?? GamepadReport(),
+      mappedTriggerRelease: mappedTriggerRelease)
   }
 
   func stop() {
@@ -98,23 +108,15 @@ private final class GamepadSession {
     // GameController delivers changes on the main queue by default.
     next.valueChangedHandler = { [weak self] pad, _ in
       guard let self, self.gamepad === pad else { return }
-      self.send(GamepadReport(pad))
+      self.routing.send(GamepadReport(pad))
     }
-    send(GamepadReport(next))
+    routing.select(GamepadReport(next))
   }
 
   private func releaseGamepad() {
     gamepad?.valueChangedHandler = nil
     gamepad = nil
-    send(GamepadReport())
-  }
-
-  private func send(_ report: GamepadReport) {
-    // The game controls hear of every change. The guest only hears of those that reach it.
-    let report = redirect(report) ? GamepadReport() : report
-    guard report != last else { return }
-    last = report
-    control.post(.gamepad(report))
+    routing.send(GamepadReport())
   }
 }
 

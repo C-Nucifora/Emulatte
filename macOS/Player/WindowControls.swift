@@ -117,6 +117,7 @@ final class WindowControls {
     input.releasePointerContact = { [weak session] in session?.releasePointerContact() }
     input.gameKeys = { [weak events] in events?.usedKeys ?? [] }
     input.onGamepadReport = { [weak self] in self?.controller($0) ?? false }
+    session.onControllerReset = { [weak input] in input?.resetGamepad(mappedTriggerRelease: $0) }
     self.session = session
     self.events = events
     watchEvents()
@@ -240,7 +241,8 @@ final class WindowControls {
 
   private func controller(_ report: GamepadReport) -> Bool {
     guard let session, let events, session.usesController else { return false }
-    _ = events.controller(ControllerState(report))
+    // A press while a menu or the editor has input must not play on return.
+    if !events.controller(ControllerState(report)) { session.resetController() }
     return true
   }
 }

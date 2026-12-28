@@ -83,6 +83,11 @@ public final class ControlsSession {
   public private(set) var isEnabled = true
   /// Called after anything that may have changed capture, ticking or enabling.
   public var onChange: (() -> Void)?
+  /// Recheck held buttons when the mapping forgets its presses. The trigger
+  /// release threshold is nil while Android owns the controller.
+  package var onControllerReset: ((_ mappedTriggerRelease: Double?) -> Void)? {
+    didSet { resetController() }
+  }
   public private(set) weak var sink: (any ControlsSink)?
 
   public weak var motionSink: (any MotionSink)?
@@ -147,6 +152,10 @@ public final class ControlsSession {
 
   // MARK: - State
 
+  package func resetController() {
+    onControllerReset?(usesController ? ControlEngine.triggerRelease : nil)
+  }
+
   /// Lifts everything and replaces the profile. An invalid profile changes
   /// nothing.
   public func load(_ profile: ControlProfile) throws(ProfileError) {
@@ -154,6 +163,7 @@ public final class ControlsSession {
     let updates = try engine.load(profile)
     if wasMoving { motionSink?.setMotion(nil) }
     deliver(updates, width: engine.width, height: engine.height)
+    resetController()
     onChange?()
   }
 
@@ -165,6 +175,7 @@ public final class ControlsSession {
     let wasMoving = engine.motion.isActive
     deliver(engine.setDisplaySize(width: width, height: height), width: old.width, height: old.height)
     if wasMoving && !engine.motion.isActive { motionSink?.setMotion(nil) }
+    if old != (engine.width, engine.height) { resetController() }
     onChange?()
   }
 
@@ -176,6 +187,7 @@ public final class ControlsSession {
       // The window's own finger is still down.
       if isPointerReserved { run(.reserveContacts(1), at: 0) }
     }
+    resetController()
     onChange?()
   }
 
@@ -188,6 +200,7 @@ public final class ControlsSession {
     takenKeys = []
     isPointerReserved = false
     run(.focusLost, at: 0)
+    resetController()
   }
 
   /// Called by the window before it disconnects the engine.

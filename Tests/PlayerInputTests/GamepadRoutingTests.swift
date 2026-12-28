@@ -1,0 +1,99 @@
+import EngineClient
+import Testing
+
+@testable import PlayerInput
+
+@MainActor
+struct GamepadRoutingTests {
+  @Test func eachHeldButtonAndDirectionWaitsForItsOwnRelease() {
+    var guest: [GamepadReport] = []
+    let routing = GamepadRouting(
+      mappedTriggerRelease: nil, redirect: { _ in false }, post: { guest.append($0) })
+    var pad = GamepadReport()
+    pad.buttons = [.a, .leftStick]
+    pad.hatX = -1
+    pad.hatY = 1
+    pad.leftTrigger = 0.8
+    pad.rightTrigger = 1
+    pad.leftX = 0.5
+    routing.select(pad)
+    var expected = GamepadReport()
+    expected.leftX = 0.5
+    #expect(guest == [GamepadReport(), expected])
+
+    pad.buttons = [.leftStick, .b]
+    pad.hatX = 1
+    pad.leftTrigger = 0
+    pad.rightTrigger = 0.1
+    pad.rightY = -0.25
+    routing.send(pad)
+    expected.buttons = [.b]
+    expected.hatX = 1
+    expected.rightY = -0.25
+    #expect(guest.last == expected)
+
+    pad.buttons.insert(.a)
+    pad.leftTrigger = 0.1
+    routing.send(pad)
+    expected.buttons.insert(.a)
+    expected.leftTrigger = 0.1
+    #expect(guest.last == expected)
+    routing.send(GamepadReport())
+    #expect(guest.last == GamepadReport())
+  }
+
+  @Test func aPressDuringEditingMustEndBeforeTheMappingCanUseIt() {
+    var reports: [GamepadReport] = []
+    let routing = GamepadRouting(
+      mappedTriggerRelease: 0.3,
+      redirect: {
+        reports.append($0)
+        return true
+      }, post: { #expect($0 == GamepadReport()) })
+    var pad = GamepadReport()
+    routing.select(pad)
+    pad.buttons = [.a]
+    pad.rightTrigger = 1
+    routing.reset(holding: pad, mappedTriggerRelease: 0.3)
+    pad.rightTrigger = 0.3
+    routing.send(pad)
+    pad.rightTrigger = 1
+    routing.send(pad)
+    #expect(reports.last == GamepadReport())
+
+    pad.rightTrigger = Float(0.3).nextDown
+    routing.send(pad)
+    pad.rightTrigger = 1
+    routing.send(pad)
+    #expect(reports.last?.rightTrigger == 1)
+    #expect(reports.last?.buttons.isEmpty == true)
+  }
+
+  @Test func replacementControllerStartsWithItsOwnHeldButtons() {
+    var reports: [GamepadReport] = []
+    var guest: [GamepadReport] = []
+    let routing = GamepadRouting(
+      mappedTriggerRelease: nil,
+      redirect: {
+        reports.append($0)
+        return true
+      },
+      post: { guest.append($0) })
+    var pad = GamepadReport()
+    pad.buttons = [.a]
+    routing.select(pad)
+    pad.buttons.insert(.b)
+    routing.send(pad)
+    #expect(reports.last?.buttons == [.b])
+    routing.send(GamepadReport())
+    #expect(reports.last == GamepadReport())
+
+    pad.buttons = [.b]
+    routing.select(pad)
+    #expect(reports.last == GamepadReport())
+    pad.buttons.insert(.a)
+    routing.send(pad)
+    #expect(reports.last?.buttons == [.a])
+    #expect(guest == [GamepadReport()])
+  }
+}
