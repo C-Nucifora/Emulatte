@@ -48,11 +48,7 @@ private final class Recording: ImageTransport {
 
 @Suite("Hostile HTTPS server")
 struct HostileServerTests {
-  // About 8 s, and 35 s with one thread for Swift tasks. Only the stall has a short timeout, 2 s.
-  // Slow connecting or slow headers end in that same timeout, and the server closes only after
-  // 30 s, so load would have to delay the timeout by 28 s. The other routes keep the app's 60 s.
-  @Test(.timeLimit(.minutes(2))) func repliesStayBounded() async throws {
-    let fixture = try Fixture()
+  private func startServer(in fixture: Fixture) throws -> (Process, Int, Data) {
     try fixture.run([
       "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "tls.pem", "-out",
       "cert.pem", "-subj", "/CN=localhost", "-days", "2", "-addext",
@@ -67,10 +63,44 @@ struct HostileServerTests {
     process.currentDirectoryURL = fixture.root
     process.standardOutput = output
     try process.run()
-    defer { process.terminate() }
     let line = String(decoding: output.fileHandleForReading.availableData, as: UTF8.self)
-    let port = try #require(Int(line.trimmingCharacters(in: .whitespacesAndNewlines)))
+    guard let port = Int(line.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+      if process.isRunning { process.terminate() }
+      throw ImageStoreError.download
+    }
+    return (process, port, certificate)
+  }
 
+  @Test func interruptedInstallResumesOverHTTPS() async throws {
+    let fixture = try Fixture()
+    _ = try fixture.make()
+    let (process, port, certificate) = try startServer(in: fixture)
+    defer { process.terminate() }
+    let session = URLSession(
+      configuration: ImageSession.configuration, delegate: TrustTestServer(certificate),
+      delegateQueue: nil)
+    defer { session.invalidateAndCancel() }
+    let url = try #require(URL(string: "https://127.0.0.1:\(port)/package/"))
+    let store = ImageStore(
+      root: fixture.storeRoot, keys: [fixture.key.publicKey], appVersion: "1.2.0",
+      transport: ImageSession(session))
+    let offer = try await store.release(at: url)
+    let installed = try await store.install(from: url, expecting: offer)
+    #expect(installed == offer)
+    try fixture.check(store, sequence: 1)
+    // A successful full restart would also produce the right images. Check the wire.
+    let reply = try String(contentsOf: fixture.root.appending(path: "resumed"), encoding: .utf8)
+    let offset = try #require(Int(reply))
+    #expect(offset > 0 && offset <= 512 << 10)
+  }
+
+  // About 8 s, and 35 s with one thread for Swift tasks. Only the stall has a short timeout, 2 s.
+  // Slow connecting or slow headers end in that same timeout, and the server closes only after
+  // 30 s, so load would have to delay the timeout by 28 s. The other routes keep the app's 60 s.
+  @Test(.timeLimit(.minutes(2))) func repliesStayBounded() async throws {
+    let fixture = try Fixture()
+    let (process, port, certificate) = try startServer(in: fixture)
+    defer { process.terminate() }
     let session = URLSession(
       configuration: ImageSession.configuration, delegate: TrustTestServer(certificate),
       delegateQueue: nil)
@@ -116,7 +146,8 @@ struct HostileServerTests {
   }
 
   private static let server = """
-    import gzip, http.server, ssl, sys, time
+    import gzip, http.server, re, ssl, time
+    from pathlib import Path
 
     # Made before the server listens, so that no request waits for it.
     compressed = gzip.compress(bytes(64 << 20))
@@ -130,7 +161,29 @@ struct HostileServerTests {
                 self.send_response(status)
                 for name, value in headers: self.send_header(name, value)
                 self.end_headers()
-            if route == "cookie":
+            if route == "package":
+                name = self.path[len("/package/"):]
+                if not re.fullmatch("manifest[.]json([.]sig)?|chunks/[0-9a-f]{64}[.]xz", name):
+                    return self.send_error(404)
+                data = (Path("package-1") / name).read_bytes()
+                if len(data) <= 512 << 10:
+                    reply(200, ("Content-Length", str(len(data))))
+                    self.wfile.write(data)
+                elif "Range" not in self.headers:
+                    # Close the connection halfway through the large super.img chunk.
+                    reply(200, ("Content-Length", str(len(data))))
+                    self.wfile.write(data[:512 << 10])
+                    self.close_connection = True
+                else:
+                    match = re.fullmatch("bytes=([0-9]+)-", self.headers["Range"])
+                    if not match or not 0 < int(match[1]) <= 512 << 10:
+                        return self.send_error(416)
+                    start = int(match[1])
+                    Path("resumed").write_text(str(start))
+                    reply(206, ("Content-Range", f"bytes {start}-{len(data)-1}/{len(data)}"),
+                          ("Content-Length", str(len(data)-start)))
+                    self.wfile.write(data[start:])
+            elif route == "cookie":
                 seen = (self.headers.get("Cookie") or "none").encode()
                 reply(200, ("Set-Cookie", "id=1; Max-Age=9999"), ("Content-Length", str(len(seen))))
                 self.wfile.write(seen)
