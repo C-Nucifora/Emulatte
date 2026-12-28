@@ -22,9 +22,11 @@ Android sends display IDs, sizes, orientation and density to place windows. Emul
 
 All instances share the `EMU_display_<n>` display names, the `Avo` input device and camera names, the `cutf_cvm` hardware name and the modem's IMEI.
 
-An engine with [instance-identity](../Tools/Engine/README.md#what-android-can-tell-one-instance-by) derives the Android serial number, three network card addresses and a Wi-Fi address prefix from a random seed. Older engines shared those values across instances. Privileged apps, adb and key attestation can see the serial number.
+An engine with [instance-identity](../Tools/Engine/README.md#what-android-can-tell-one-instance-by) derives the Android serial number, three network card addresses and a Wi-Fi address prefix from a random seed. Privileged apps, adb and key attestation can see the serial number.
 
-The instance's `identity` file stores 32 random bytes as 64 hexadecimal digits and a newline. This seed is separate from the instance UUID and the release identifier in `Instance.json`. Updates and rollbacks keep the seed.
+Older engines shared the same serial number and addresses across instances. When an older instance first gets a seed, those values change without resetting Android.
+
+The instance's `identity` file stores 32 random bytes as 64 hexadecimal digits and a newline. Other programs running as your Mac user can read it. The seed is separate from the instance UUID and the release identifier in `Instance.json`. Updates and rollbacks keep the seed.
 
 If Emulatte asks about a moved, restored or copied folder, choose **Open as Original** to keep the seed when you no longer use the original elsewhere. Choose **Open as Copy** if you still use the original. With `instance-identity`, the copy gets a new seed on its next start. It still has the original's Android ID, keys, accounts and app data. **Cancel** leaves the folder alone. To start fresh, choose **Set Up Another Android…**.
 

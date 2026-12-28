@@ -23,6 +23,9 @@ the selected URI and never opens a Mac path. The web page uses no network
 resources. WebView loads it from APK assets. The browser uses the same page
 served on loopback by the runner.
 
+[Check instance identifiers](instance-identity.md) without starting Android
+or installing either APK.
+
 ## Check the guest limits
 
 [Guest limits](guest-limits.md) has the manual checks. They break the loop that
