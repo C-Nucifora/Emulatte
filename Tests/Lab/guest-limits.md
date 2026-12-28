@@ -482,8 +482,10 @@ Repeat the run if the reader loses a marker or the service restarts.
 | `cuts` | Display, sequence and size of every truncated frame, even during startup |
 | `active` | The display receiving clicks and keys, with its own `budgetWait` and `readGap`. The same fields outside `active` cover all displays |
 | `cachedRead`, `freshRead` | Milliseconds for one read, with and without Android's cache, over all windows |
-| `click_ms` | From a click on the Mac until its result arrives |
-| `typing_ms` | The same for a letter, with the time that `adb` takes to type it |
+| `click_ms` | From a click on the Mac until a snapshot shows the next count |
+| `focus_ms` | From requesting focus on an unfocused field until a new snapshot shows focus on that field with its value unchanged |
+| `already_focused` | Number of requests where the field already had focus. These contribute no timing sample |
+| `typing_ms` | From starting `adb` input until a snapshot shows the expected text in the field |
 | `heap_kb` | Largest sample from the trace at each read and `dumpsys meminfo` after each letter. A peak between samples can still escape |
 
 | Result | What to do |
@@ -491,7 +493,7 @@ Repeat the run if the reader loses a marker or the service restarts.
 | `long-link-opened` is there | Pass. The link near the start of a long text works |
 | `cuts` is empty and each of `min_nodes` is above 2,400 | Pass. Otherwise report the minima, cuts and final sizes. A complete last screen can hide a short one |
 | `click_ms` or `typing_ms` has a median above 2,000 with one window | Report it. A click can wait for three reads |
-| Larger `click_ms` or `typing_ms` with 15 windows | Write them down. They include the time that this one Python program takes to parse 15 streams, so they overstate the guest's delay. `cachedRead` and `freshRead` are the guest's own times |
+| Larger `click_ms`, `focus_ms` or `typing_ms` with 15 windows | Write them down. They include the time that this one Python program takes to parse 15 streams, so they overstate the guest's delay. `cachedRead` and `freshRead` are the guest's own times |
 | `heap_kb` above three quarters of the heap, 147,456 or 196,608 | Report it before the limit lands |
 | A memory error, or the service died | Stop and report it |
 
@@ -500,7 +502,15 @@ The gap includes writing, resting, waiting for changes, admission and reading.
 The wait excludes rest and the read itself. Subtracting medians cannot isolate
 the other costs. A read already queued when a click arrives can delay its result.
 
-The runner focuses the field again after each click, before timing the letter.
+`limits` and `mac-commit` run ten trials with one window and ten with 15.
+Each `_ms` field reports the sample count, median and largest time. The runner
+asks Android to select the window after every click, even when the field
+already has focus. The guest can skip identical snapshots. If the field
+already had focus in all ten trials, `focus_ms` is null. Otherwise the
+sample count plus `already_focused` must equal ten. The runner ignores
+snapshots decoded before the request when timing a change of focus.
+Timing for the letter starts after the focus check.
+
 If `heapKB` is null, check the traced APK and trace setting. If `cachedRead` or
 `freshRead` is null, no such read happened. Run it again. A cached read can
 still miss Android's cache if another window clears it.
@@ -514,16 +524,17 @@ python3 -B "$SOURCE/Tests/Acceptance/lab.py" --runtime "$RUNTIME" --adb "$SERIAL
   cases mac-commit --allow-accessibility | tee "$LAB/mac-commit.jsonl"
 ```
 
-Compare the two `mac-commit` rows with `limits` at one and 15 windows. Check
-the same counts, cuts and heap samples. After each click the runner refocuses
-the field and checks the lab editor through `text.attach`. Each `commit_ms`
-sample starts when the runner sends a letter and ends when a complete
-accessibility snapshot shows the expected value in that same focused field.
-The runner ignores snapshots it decoded before sending the letter. It also
-checks the matching `applied` reply and rejects a change of editor. Android
-can acknowledge a letter it dropped. A late acknowledgement adds no time to
-the sample. The ten samples exclude attachment, Mac keyboard handling and
-screen rendering.
+Compare `click_ms` and `focus_ms` with `limits` at one and 15 windows. Check
+the same counts, cuts and heap samples. For `mac-commit` the focus snapshot
+must be complete. The runner then checks the lab editor through `text.attach`.
+
+Two timers start when the runner sends the letter. `commit_ms` ends when a
+new, complete accessibility snapshot shows the expected text in the same
+focused field. `applied_ms` ends when the runner receives the matching
+`applied` reply. Either can arrive first. A late reply adds no time to
+`commit_ms`. Android can acknowledge a letter it dropped, so the runner
+requires both observations and rejects a change of editor. Neither timer
+includes attachment, Mac keyboard handling or screen rendering.
 
 Every display must report a higher animation counter during each half of the
 run. A frozen window fails the case even if the guest keeps reading it.

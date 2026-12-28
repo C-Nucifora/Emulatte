@@ -1,9 +1,11 @@
 """Measure the largest screens in one window and in fifteen, and press a link in a long text."""
 
 from argparse import Namespace
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as WorkerTimeout
 from contextlib import contextmanager, ExitStack, suppress
 import queue
 import re
+import socket
 from statistics import median
 import subprocess
 import threading
@@ -98,10 +100,13 @@ class Screen(Watch):
         self.min_nodes = None
         self.cuts = []
         self.tick = self.tick_ns = 0
+        self.observe_focus = None
 
     def record(self, event, **row):
         if event != "snapshot":
             return
+        if self.observe_focus is not None:
+            self.observe_focus()
         count = len(row["nodes"])
         self.snapshots += 1
         if self.min_nodes is None and not count and not row["truncated"]:
@@ -150,7 +155,50 @@ def wait_ms(screen, act, predicate, expected):
     return round((time.monotonic() - start) * 1000)
 
 
+def focus_ms(screen, field, n):
+    """Ask for keyboard focus even if Android already shows it on this display."""
+    observed = None
+
+    def focused():
+        nonlocal observed
+        require(not screen.locks, "Android locked during focus")
+        node = screen.nodes.get(field, {})
+        if (screen.focus != field or not node.get("focused") or node.get("role") != role
+                or node.get("password") or node.get("truncated") or node.get("value", "") != "a" * (n - 1)
+                or (screen.args.case == "mac-commit" and screen.cut)):
+            return False
+        if already:
+            return True  # The guest can suppress an unchanged frame.
+        if screen.seq <= before or screen.snapshot_ns <= start:
+            return False
+        if observed is None:
+            observed = screen.snapshot_ns
+        return True
+
+    with screen.changed:
+        node = screen.nodes.get(field, {})
+        role = node.get("role")
+        require(role in FIELDS and not node.get("password") and not node.get("truncated")
+                and node.get("value", "") == "a" * (n - 1) and not screen.locks,
+                "Unexpected lab field before focus")
+        already = screen.focus == field and node.get("focused")
+        before = screen.seq
+        start = time.monotonic_ns()
+        # The action reply can lag behind several animation frames.
+        screen.observe_focus = focused
+    try:
+        screen.command(dict(node=field, action="focus"))
+        with screen.changed:
+            screen.wait_for(focused, "focus after click")
+            if observed is not None:
+                return round((observed - start) / 1_000_000)
+    finally:
+        with screen.changed:
+            screen.observe_focus = None
+
+
 def commit_ms(screen, field, n):
+    """Time the verified text and the matching reply from the same send."""
     def value():
         node = screen.nodes.get(field, {})
         require(screen.focus == field and node.get("focused") and node.get("role") in FIELDS
@@ -158,23 +206,44 @@ def commit_ms(screen, field, n):
                 "Lost the focused lab field")
         return node.get("value", "")
 
+    def read_reply():
+        start = sent.get()
+        if start is None:  # The send failed.
+            return
+        # Read in parallel but leave the full reply timeout after the screen wait.
+        applied(sock, stream, n, args.display, args.timeout + screen.guest.timeout, same_editor=True)
+        return round((time.monotonic_ns() - start) / 1_000_000)
+
+    def stop_reader():
+        if not reply.done():
+            with suppress(OSError):
+                sock.shutdown(socket.SHUT_RDWR)
+
     # Each click can change the editor. Check the current one before starting the clock.
     with ExitStack() as stack:
         args = screen.args
         sock, stream = fixture_editor(stack, screen.guest, args.port, args.display)
+        worker = stack.enter_context(ThreadPoolExecutor())
+        sent = queue.SimpleQueue()
+        stack.callback(sent.put, None)
         with screen.changed:
             if screen.error:
                 raise screen.error
             require(not screen.cut and value() == "a" * (n - 1), "Unexpected field before commit")
+            reply = worker.submit(read_reply)
+            stack.callback(stop_reader)
             before = screen.seq
             start = time.monotonic_ns()
             send_json(sock, "commit", seq=n, text="a")
+            sent.put(start)
+            # Android also acknowledges dropped operations. Require the text independently.
             screen.wait_for(lambda: screen.seq > before and screen.snapshot_ns > start
                             and not screen.cut and value() == "a" * n, f"commit {n}")
             elapsed = round((time.monotonic_ns() - start) / 1_000_000)
-        # Android also acknowledges dropped operations. A late reply must not extend the timing.
-        applied(sock, stream, n, args.display, screen.guest.timeout, same_editor=True)
-        return elapsed
+        try:
+            return elapsed, reply.result(timeout=screen.guest.timeout)
+        except WorkerTimeout as error:
+            raise TimeoutError(f"Waiting for applied {n}") from error
 
 
 def long_link(cases):
@@ -215,7 +284,7 @@ def live_screens(args, guest, displays):
 
 
 def exercise(args, guest, displays):
-    heap, clicks, typing = [], [], []
+    heap, clicks, focuses, typing = [], [], [], []
     with live_screens(args, guest, displays) as screens:
         first = screens[0]
         for screen in screens:
@@ -223,6 +292,7 @@ def exercise(args, guest, displays):
         mac = args.case == "mac-commit"
         if mac:
             selected, = fields(first.nodes)
+            replies = []
             since = time.monotonic_ns()
         for n in range(1, SAMPLES + 1):
             button = named(first.nodes, f"Count {n - 1}")
@@ -231,11 +301,13 @@ def exercise(args, guest, displays):
             field, = fields(first.nodes)
             if mac:
                 require(field == selected, "The lab field changed after the click")
-            first.command(dict(node=field, action="focus"))
-            first.wait_for(lambda: first.nodes.get(field, {}).get("focused")
-                           and (not mac or (first.focus == field and not first.cut)), "focus after click")
+            focus = focus_ms(first, field, n)
+            if focus is not None:
+                focuses.append(focus)
             if mac:
-                typing.append(commit_ms(first, field, n))
+                elapsed, received = commit_ms(first, field, n)
+                typing.append(elapsed)
+                replies.append(received)
             else:
                 typing.append(wait_ms(
                     first, lambda: adb(args, "shell", "input", "-d", str(first.args.display), "text", "a"),
@@ -252,7 +324,13 @@ def exercise(args, guest, displays):
                             require(screen.tick_ns > since,
                                     f"No animation progress on display {screen.args.display} by sample {n}")
                 since = time.monotonic_ns()
-    return screens, heap, clicks, typing
+    timings = dict(click_ms=spread(clicks), focus_ms=spread(focuses),
+                   already_focused=len(clicks) - len(focuses))
+    if mac:
+        timings.update(commit_ms=spread(typing), applied_ms=spread(replies))
+    else:
+        timings["typing_ms"] = spread(typing)
+    return screens, heap, timings
 
 
 def measure(cases, displays):
@@ -262,7 +340,7 @@ def measure(cases, displays):
         output = adb(cases.args, *launch_command(display, "views", animated=True))
         require("Status: ok" in output, f"Could not start the views on display {display}")
     with measurement(cases.args) as counters:
-        screens, heap, clicks, typing = exercise(cases.args, cases.lab.guest, displays)
+        screens, heap, timings = exercise(cases.args, cases.lab.guest, displays)
     # All readers have joined. "cut" counts truncated final screens.
     # "cuts" lists every truncated frame, even if the next one was complete.
     sizes = [len(screen.nodes) for screen in screens]
@@ -278,9 +356,7 @@ def measure(cases, displays):
                startup_empty=[screen.startup_empty for screen in screens],
                min_nodes=[screen.min_nodes for screen in screens],
                cuts=[item for screen in screens for item in screen.cuts],
-               heap_kb=max(heap), click_ms=spread(clicks),
-               **{"commit_ms" if mac else "typing_ms": spread(typing)},
-               **summary)
+               heap_kb=max(heap), **timings, **summary)
 
 
 def limits(cases):

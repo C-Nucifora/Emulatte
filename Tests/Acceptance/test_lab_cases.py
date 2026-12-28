@@ -54,6 +54,7 @@ class CasesTest(unittest.TestCase):
         self.other_service = False
         self.views = {}
         self.actions = []
+        self.keep_focus = set()
         self.short_screen = False
         self.cut_all = False
         self.commands = []
@@ -208,9 +209,13 @@ class CasesTest(unittest.TestCase):
             if request["action"] == "click":
                 self.assertEqual(request["node"], 2)
                 panel.count += 1
+                if panel.count not in self.keep_focus:
+                    panel.focus = request["node"]
             else:
                 self.assertEqual((request["action"], request["node"]), ("focus", 3))
-            panel.focus = request["node"]
+                if panel.count in self.keep_focus and panel.focus == request["node"]:
+                    return {}  # An identical tree produces no frame.
+                panel.focus = request["node"]
         elif request["action"] == "focus":
             self.focus = request["node"]
             if self.focus == 3 and self.unknown_display is not None:
@@ -784,8 +789,11 @@ class CasesTest(unittest.TestCase):
         self.assertEqual((one["heap_kb"], many["heap_kb"]), (80_000, 80_000))
         self.assertEqual((one["nodes"], len(many["nodes"]), many["cut"]), ([4], 15, 0))
         for report in (one, many):
-            self.assertEqual(report["click_ms"]["count"], lab_limits.SAMPLES)
-            self.assertEqual(report["typing_ms"]["count"], lab_limits.SAMPLES)
+            for key in ("click_ms", "focus_ms", "typing_ms"):
+                self.assertEqual(report[key]["count"], lab_limits.SAMPLES)
+            self.assertEqual(report["already_focused"], 0)
+            self.assertNotIn("commit_ms", report)
+            self.assertNotIn("applied_ms", report)
             # Another display's reads must not count.
             self.assertLessEqual(report["cachedRead"]["largest"], 1_100)
             self.assertLessEqual(report["freshRead"]["largest"], 1_000)
@@ -795,6 +803,98 @@ class CasesTest(unittest.TestCase):
             self.assertEqual(report["active"]["readGap"]["largest"], display * 100)
         self.assertGreater(many["budgetWait"]["largest"], many["active"]["budgetWait"]["largest"])
         self.assertEqual([d["port"] for d in self.sim.displays()], [0])
+
+    def test_limits_excludes_unchanged_focus_but_still_asks_android_to_select_the_window(self):
+        wait_for = lab_limits.Screen.wait_for
+
+        def check_wait(screen, predicate, expected):
+            if expected == "focus after click" and self.views[screen.args.display].count in self.keep_focus:
+                self.assertTrue(predicate(), "No new snapshot is coming")
+            return wait_for(screen, predicate, expected)
+
+        for case, run in (("limits", lambda: self.run_cases("limits")), ("mac-commit", self.mac_commits)):
+            for unchanged in (1, lab_limits.SAMPLES):
+                self.status = "ready"
+                self.keep_focus = set(range(1, unchanged + 1))
+                self.actions.clear()
+                with self.subTest(case=case, unchanged=unchanged), patch.object(lab_limits, "WINDOWS", 1), \
+                        patch.object(lab_limits.Screen, "wait_for", check_wait):
+                    rows = [row for row in run() if row.get("event") == case]
+                    self.assertEqual(len(rows), 2)
+                    self.assertEqual(sum(action == "focus" for _, action, _ in self.actions),
+                                     2 * lab_limits.SAMPLES)
+                    for report in rows:
+                        self.assertEqual(report["already_focused"], unchanged)
+                        if unchanged == lab_limits.SAMPLES:
+                            self.assertIsNone(report["focus_ms"])
+                        else:
+                            self.assertEqual(report["focus_ms"]["count"], lab_limits.SAMPLES - unchanged)
+                        key = "commit_ms" if case == "mac-commit" else "typing_ms"
+                        self.assertEqual(report[key]["count"], lab_limits.SAMPLES)
+
+    def test_limits_times_only_fresh_focus_on_the_requested_field(self):
+        def command(request):
+            self.assertEqual(request, dict(node=3, action="focus"))
+            # The action reply can lag behind the snapshot.
+            clock.monotonic_ns.return_value = 2_000_000_000
+
+        def observe(predicate, timeout):
+            self.assertFalse(predicate())
+            screen.focus = 3
+            field["focused"] = True
+            screen.snapshot_ns = 1_125_000_000
+            self.assertFalse(predicate())  # Same sequence.
+            screen.seq += 1
+            screen.snapshot_ns = 999_000_000
+            self.assertFalse(predicate())  # Decoded before the command.
+            screen.snapshot_ns = 1_125_000_000
+            screen.focus = 4
+            self.assertFalse(predicate())
+            screen.focus = 3
+            field["focused"] = False
+            self.assertFalse(predicate())
+            field["focused"] = True
+            for change in ({"role": "button"}, {"role": "textArea"}, {"password": True},
+                           {"truncated": True}, {"value": "private"}):
+                with patch.dict(field, change):
+                    self.assertFalse(predicate())
+            field["role"] = "textField"
+            screen.cut = True
+            self.assertEqual(bool(predicate()), case == "limits")
+            screen.cut = False
+            return predicate()
+
+        for case in ("limits", "mac-commit"):
+            with self.subTest(case=case), patch("lab_limits.time") as clock:
+                screen = lab_limits.Screen(None, Namespace(timeout=10, case=case), "test", 19)
+                field = dict(id=3, role="textField", focused=False)
+                screen.seq, screen.snapshot_ns, screen.focus, screen.nodes = 1, 900_000_000, None, {3: field}
+                screen.command = command
+                screen.changed.wait_for = observe
+                clock.monotonic_ns.return_value = 1_000_000_000
+                self.assertEqual(lab_limits.focus_ms(screen, 3, 1), 125)
+
+    def test_limits_keeps_the_first_focus_time_if_animation_beats_the_action_reply(self):
+        screen = lab_limits.Screen(None, Namespace(timeout=10, case="mac-commit"), "test", 19)
+        field = dict(id=3, role="textField", focused=False)
+        screen.seq, screen.nodes = 1, {3: field}
+
+        def command(request):
+            with screen.changed:
+                screen.focus = 3
+                field["focused"] = True
+                for observed in (1_125_000_000, 1_375_000_000):
+                    screen.seq += 1
+                    screen.snapshot_ns = observed
+                    screen.emit(event="snapshot", seq=screen.seq, nodes=[field], truncated=False)
+
+        with patch("lab_limits.time") as clock:
+            clock.monotonic_ns.return_value = 1_000_000_000
+            screen.command = command
+            self.assertEqual(lab_limits.focus_ms(screen, 3, 1), 125)
+            screen.command = lambda request: setattr(screen, "locks", 1)
+            with self.assertRaisesRegex(ValueError, "locked"):
+                lab_limits.focus_ms(screen, 3, 1)
 
     def mac_commits(self):
         operation = self.sim.type_operation
@@ -843,8 +943,9 @@ class CasesTest(unittest.TestCase):
             self.assertEqual(report["active"]["display"], first.display)
             self.assertGreater(report["nodesSent"]["count"], sum(report["snapshots"]))
             self.assertNotIn("typing_ms", report)
-            self.assertEqual(report["commit_ms"]["count"], lab_limits.SAMPLES)
-            self.assertEqual(report["click_ms"]["count"], lab_limits.SAMPLES)
+            for key in ("click_ms", "focus_ms", "commit_ms", "applied_ms"):
+                self.assertEqual(report[key]["count"], lab_limits.SAMPLES)
+            self.assertEqual(report["already_focused"], 0)
             self.assertEqual(report["heap_kb"], 80_000)
             self.assertEqual(report["cut"], 0)
             self.assertEqual(len(report["cuts"]), report["windows"])
@@ -971,17 +1072,14 @@ class CasesTest(unittest.TestCase):
         field = dict(id=3, role="textField", bounds=[0, 1, 2, 3], focused=True)
         sock, stream = Mock(), Mock()
 
-        def reply(_):
-            clock.monotonic_ns.return_value = 5_000_000_000
-            return dict(event="applied", seq=1)
-
         def send(*args, **kwargs):
             clock.monotonic_ns.return_value = screen.snapshot_ns = 1_125_000_000
             screen.seq, screen.cut, screen.focus = seq, cut, focus
             screen.nodes = {focus: dict(field, id=focus, value=value)}
 
         with patch("lab_limits.fixture_editor", return_value=(sock, stream)), \
-                patch("lab_limits.send_json", send), patch("lab_window.receive", reply), \
+                patch("lab_limits.send_json", send), \
+                patch("lab_window.receive", return_value=dict(event="applied", seq=1)), \
                 patch("lab_limits.time") as clock:
             # Evaluate each simulated update once, without waiting for a real timeout.
             screen.args.timeout = 0
@@ -997,8 +1095,84 @@ class CasesTest(unittest.TestCase):
                             lab_limits.commit_ms(screen, 3, 1)
                         self.assertNotIn("private", str(error.exception))
                     else:
-                        self.assertEqual(lab_limits.commit_ms(screen, 3, 1), 125)
-                        self.assertEqual(clock.monotonic_ns.return_value, 5_000_000_000)
+                        self.assertEqual(lab_limits.commit_ms(screen, 3, 1), (125, 125))
+
+    def test_mac_commit_times_text_and_applied_in_either_order(self):
+        screen = lab_limits.Screen(Mock(timeout=10), Namespace(timeout=10, port=2), "test", 19)
+        field = dict(id=3, role="textField", bounds=[0, 1, 2, 3], focused=True)
+        caller = threading.current_thread()
+
+        def now():
+            if threading.current_thread() is caller:
+                return 1_125_000_000 if observed.is_set() else 1_000_000_000
+            timed.set()
+            return 1_000_000_000 + reply_ms * 1_000_000
+
+        def receive(stream):
+            reading.set()
+            if reply_ms > 125:
+                self.assertTrue(observed.wait(screen.args.timeout))
+            return dict(event="applied", seq=1)
+
+        def observe(predicate, timeout):
+            self.assertTrue(reading.wait(timeout))
+            if reply_ms < 125:
+                self.assertTrue(timed.wait(timeout))
+            self.assertFalse(predicate())  # Even an acknowledged edit can be dropped.
+            # The original commit timer ends after the runner verifies the decoded frame.
+            screen.seq, screen.snapshot_ns, screen.nodes = 2, 1_120_000_000, {3: dict(field, value="a")}
+            self.assertTrue(predicate())
+            observed.set()
+            return True
+
+        screen.changed.wait_for = observe
+        for reply_ms in (25, 4000):
+            reading, timed, observed = threading.Event(), threading.Event(), threading.Event()
+            screen.seq, screen.focus, screen.nodes = 1, 3, {3: field}
+            with self.subTest(reply_ms=reply_ms), patch("lab_limits.time") as clock, \
+                    patch("lab_limits.fixture_editor", return_value=(Mock(), Mock())), \
+                    patch("lab_limits.send_json"), patch("lab_window.receive", receive):
+                clock.monotonic_ns.side_effect = now
+                self.assertEqual(lab_limits.commit_ms(screen, 3, 1), (125, reply_ms))
+
+    def test_mac_commit_stops_the_reply_reader_on_failure(self):
+        screen = lab_limits.Screen(Mock(timeout=0), Namespace(timeout=10, port=2), "test", 19)
+        field = dict(id=3, role="textField", bounds=[0, 1, 2, 3], focused=True)
+
+        def receive(stream):
+            reading.set()
+            if stopped.wait(screen.args.timeout):
+                finished.set()
+            raise ConnectionError("Reader stopped")
+
+        def observe(predicate, timeout):
+            self.assertTrue(reading.wait(timeout))
+            if confirmed:
+                screen.seq, screen.snapshot_ns = 2, 1_125_000_000
+                screen.nodes = {3: dict(field, value="a")}
+            return predicate()
+
+        screen.changed.wait_for = observe
+        for confirmed, expected in ((False, "commit 1"), (True, "applied 1")):
+            screen.seq, screen.focus, screen.nodes = 1, 3, {3: field}
+            reading, stopped, finished = threading.Event(), threading.Event(), threading.Event()
+            sock = Mock()
+            sock.shutdown.side_effect = lambda how: stopped.set()
+            with self.subTest(confirmed=confirmed), patch("lab_limits.time") as clock, \
+                    patch("lab_limits.fixture_editor", return_value=(sock, Mock())), \
+                    patch("lab_limits.send_json"), patch("lab_window.receive", receive):
+                clock.monotonic_ns.return_value = 1_000_000_000
+                with self.assertRaisesRegex(TimeoutError, "Waiting for " + expected):
+                    lab_limits.commit_ms(screen, 3, 1)
+                self.assertTrue(finished.is_set())
+
+        screen.seq, screen.nodes = 1, {3: field}
+        with patch("lab_limits.fixture_editor", return_value=(Mock(), Mock())), \
+                patch("lab_limits.send_json", side_effect=OSError("send failed")), \
+                patch("lab_limits.applied") as read:
+            with self.assertRaisesRegex(OSError, "send failed"):
+                lab_limits.commit_ms(screen, 3, 1)
+            read.assert_not_called()
 
     def test_limits_reports_only_new_numeric_rows_from_this_service(self):
         args = Namespace(adb="test", display=7, timeout=1)
