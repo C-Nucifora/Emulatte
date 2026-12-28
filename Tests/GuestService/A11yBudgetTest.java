@@ -39,6 +39,7 @@ final class A11yBudgetTest {
         repeatScreen(false);
         repeatScreen(true);
         cacheOverlap();
+        editWhileWaitingForCache();
         reclaimBeforeRetry(false);
         reclaimBeforeRetry(true);
         admission();
@@ -699,6 +700,42 @@ final class A11yBudgetTest {
             check(!next.enter(0, cache, () -> false, CACHED, 0, schedule));
             check(checks[0] == 3 && !schedule.actionPending() && !next.reread());
             check(first.enter(0));
+        }
+        check(budget.available() == A11yBudget.READ);
+    }
+
+    /** A different display holds the cache until after the keyboard confirms a second edit. */
+    private static void editWhileWaitingForCache() throws Exception {
+        A11yBudget budget = new A11yBudget(2 * A11yBudget.READ);
+        A11yBudget.Cache cache = budget.new Cache();
+        A11ySchedule schedule = new A11ySchedule(0);
+        schedule.take(0);
+        schedule.committed(() -> true);
+        CountDownLatch claimed = new CountDownLatch(1);
+        try (A11yBudget.Read edit = budget.new Read(true)) {
+            FutureTask<Boolean> task = new FutureTask<>(() -> edit.enter(0, cache, () -> true,
+                    () -> {
+                        claimed.countDown();
+                        return false;
+                    }, 0, schedule));
+            Thread reader = new Thread(task, "edit waiting for cache");
+            try {
+                synchronized (cache) {
+                    reader.start();
+                    await(claimed);
+                    synchronized (budget) {
+                        check(!task.isDone() && !schedule.actionPending());
+                        schedule.laterCommit(() -> true);
+                    }
+                }
+                check(task.get(5, TimeUnit.SECONDS) && edit.fresh());
+                schedule.startingFresh();
+                schedule.finished(100, 20);
+                check(schedule.next() == Long.MAX_VALUE);
+            } finally {
+                task.cancel(true);
+                reader.join();
+            }
         }
         check(budget.available() == A11yBudget.READ);
     }

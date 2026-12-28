@@ -41,15 +41,23 @@ final class A11yBudget {
         private boolean mReclaiming;
         private long mEpoch;
 
+        void clear(BooleanSupplier clear) {
+            clear(clear, null);
+        }
+
         /**
          * Serialize the local clear with measuring a returned view and handing off its charge.
          * No budget lock is held over the clear. No cache lock is held while asking an app.
          */
-        synchronized void clear(BooleanSupplier clear) {
+        private synchronized void clear(BooleanSupplier clear, A11ySchedule schedule) {
             synchronized (A11yBudget.this) {
                 if (mClosed) {
                     return;
                 }
+            }
+            // Edits confirmed while another display held the cache share this read.
+            if (schedule != null) {
+                schedule.clearingCache();
             }
             // Do not change either the epoch or the debt on false, an exception or an Error.
             if (!clear.getAsBoolean()) {
@@ -411,10 +419,7 @@ final class A11yBudget {
                     }
                 }
                 // Keep our place in line. Recheck after the clear in case another read grew.
-                if (schedule != null) {
-                    schedule.clearingCache();
-                }
-                cache.clear(clear);
+                cache.clear(clear, schedule);
                 mFresh = true;
             }
         }
