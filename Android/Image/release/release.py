@@ -75,7 +75,7 @@ def sign_command(source, output, directory, plan, certificates, payloads, other=
     """Name every key. The signer's -d option skips APEX, NFC and Bluetooth keys."""
     command = ["sign_target_files_apks", "-p", ".", "-o"]
     for old, new in certificates.items():
-        command += ["-k", f"{old}={directory / new}"]
+        command += ["-k", f"{old}={keys.SIGNING_ALIAS / new}"]
     for apex, (certificate, key) in plan.items():
         command += ["-e", f"{apex}={directory / certificates[certificate]}",
                     "--extra_apex_payload_key", f"{apex}={directory / payloads[key]}.pem"]
@@ -170,8 +170,15 @@ def sign(directory, plan, log, other):
                            directory, plan, certificates, payloads, other)
     # mac_permissions.xml keeps a test certificate if the signer cannot find
     # the published one. otatools holds them, so run from there.
-    with log.open("w") as out:
-        result = subprocess.run(command, cwd="ota", stdout=out, stderr=subprocess.STDOUT)
+    # AOSP uses each mapped path as a member name inside otacerts.zip.
+    # Give it a stable relative name without copying the private keys.
+    alias = Path("ota") / keys.SIGNING_ALIAS
+    alias.symlink_to(directory, target_is_directory=True)
+    try:
+        with log.open("w") as out:
+            result = subprocess.run(command, cwd="ota", stdout=out, stderr=subprocess.STDOUT)
+    finally:
+        alias.unlink()
     if result.returncode:
         raise ValueError(f"signing failed. The log names key files but holds no keys: {log}")
     Path("unsigned.zip").unlink()

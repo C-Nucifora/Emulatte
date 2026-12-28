@@ -106,13 +106,62 @@ class Command(Scratch):
         # -d misses APEX keys, nfc and bluetooth, so each mapping is explicit.
         self.assertNotIn("-d", command)
         self.assertEqual(command.count("-k"), 60)
-        self.assertIn(f"{SECURITY}nfc=/k/nfc", command)
-        self.assertIn(f"{SECURITY}testkey=/k/releasekey", command)
+        mappings = {command[i + 1] for i, arg in enumerate(command) if arg == "-k"}
+        self.assertEqual(mappings, {f"{old}=emulatte-keys/{new}" for old, new in certificates.items()})
+        self.assertIn(f"{SECURITY}testkey=emulatte-keys/releasekey", command)
         self.assertIn(f"{apex}=/k/com.android.adbd", command)
         self.assertIn(f"{apex}=/k/com.android.adbd.pem", command)
         for name in ("vbmeta", "boot", "init_boot", "vbmeta_system", "system_other"):
             self.assertEqual(command[command.index(f"--avb_{name}_key") + 1], "/k/avb.pem")
         self.assertEqual(command[-2:], ["in.zip", "out.zip"])
+
+    def test_key_alias_lasts_only_for_the_signer(self):
+        before = Path.cwd()
+        self.addCleanup(os.chdir, before)
+        os.chdir(self.work)
+        folder = self.work / "private name"
+        folder.mkdir()
+        self.write("private name/releasekey.x509.pem", "public")
+        self.write("private name/releasekey.pk8", "private")
+        Path("ota").mkdir()
+        alias = Path("ota/emulatte-keys")
+
+        def run(command, *, cwd, **options):
+            self.assertEqual(cwd, "ota")
+            self.assertTrue(alias.is_symlink())
+            self.assertEqual(alias.resolve(), folder)
+            base = next(value.split("=")[1] for value in command if value.startswith(SECURITY + "testkey="))
+            self.assertEqual((Path(cwd) / (base + ".x509.pem")).read_text(), "public")
+            self.assertEqual((Path(cwd) / (base + ".pk8")).read_text(), "private")
+            if status is None:
+                raise OSError("failed to start")
+            return subprocess.CompletedProcess(command, status)
+
+        for status in (None, 1, 0):
+            with self.subTest(status=status), patch("release.subprocess.run", side_effect=run):
+                unsigned = self.write("unsigned.zip")
+                if status == 0:
+                    release.sign(folder, {}, Path("log"), True)
+                else:
+                    with self.assertRaisesRegex(OSError if status is None else ValueError,
+                                                "failed to start" if status is None else "signing failed"):
+                        release.sign(folder, {}, Path("log"), True)
+                self.assertEqual(unsigned.exists(), status != 0)
+                self.assertFalse(os.path.lexists(alias))
+                self.assertEqual((folder / "releasekey.pk8").read_text(), "private")
+
+    def test_never_replaces_an_existing_key_alias(self):
+        before = Path.cwd()
+        self.addCleanup(os.chdir, before)
+        os.chdir(self.work)
+        self.write("unsigned.zip")
+        Path("ota").mkdir()
+        alias = Path("ota/emulatte-keys")
+        alias.symlink_to("missing")
+        with patch("release.subprocess.run") as run, self.assertRaises(FileExistsError):
+            release.sign(self.work / "keys", {}, Path("log"), True)
+        run.assert_not_called()
+        self.assertEqual(os.readlink(alias), "missing")
 
     def test_arguments(self):
         base = [str(self.work), "--keys", str(self.work)]

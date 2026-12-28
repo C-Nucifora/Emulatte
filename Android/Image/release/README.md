@@ -149,6 +149,7 @@ The [AOSP guide](https://source.android.com/docs/core/ota/sign_builds) suggests 
 - The signer has no option for `vbmeta_system_dlkm` and `vbmeta_vendor_dlkm`. It leaves them on the AVB test key and reports success. The tool puts our key in `misc_info.txt` first.
 - It accepts `--avb_system_other_key` and then leaves `system_other` unsigned, because the stock `misc_info.txt` has no entry to update. The tool adds one.
 - It replaces certificates in `mac_permissions.xml` only if it finds the published ones by relative path. Otherwise it skips them without an error. Run it from the unpacked `otatools`.
+- The [signer](https://android.googlesource.com/platform/build/+/db2af4273fbe327f4d082f92e42193fbbedc3d1b/tools/releasetools/sign_target_files_apks.py#1431) uses the certificate paths as filenames inside `otacerts.zip`. A temporary link named `emulatte-keys` keeps the build machine's directory names out of both copies. The signing log and target files can still contain private paths.
 - It skips APEXes marked `PRESIGNED`. The CTS shim APEX is one, and the public test key signed the privileged app inside it. The tool removes it.
 - APEXes that share a name need one payload key, or `apexd` installs none of them. That applies to the two composers, three KeyMint, two Gatekeeper and three camera APEXes.
 

@@ -13,6 +13,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 AVB = "avb.pem"
+SIGNING_ALIAS = Path("emulatte-keys")
 # AOSP's own signing guide names the replacement for testkey this way.
 RENAMED = {"testkey": "releasekey"}
 
