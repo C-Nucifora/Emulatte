@@ -3,5 +3,6 @@
         android:allowBackup="false" android:label="Emulatte pacing game"
         android:appCategory="game" android:testOnly="true">
         <activity android:name="org.local.emulatte.lab.PacingActivity" android:exported="true"/>
+        <activity android:name="org.local.emulatte.lab.ControlsActivity" android:exported="true"/>
     </application>
 </manifest>
