@@ -57,6 +57,14 @@ def storage_visible(layout):
     return True
 
 
+def choose_storage(wait, tool, pid, read):
+    # The 64 GB picker and both notes are already in view. Scrolling again
+    # can move past them before Accessibility reports the new menu value.
+    with obs.pressed(tool, "storage128", pid):
+        obs.observe(wait, "128 GB with storage advice and available space",
+                    lambda: read(128), storage_visible)
+
+
 def check_stopped(support):
     check(not os.path.lexists(support / "Session.json"), "Unexpected Android session")
     for name in ("engine.log", "disks-*", ".disks-*.new"):
@@ -179,16 +187,16 @@ def walk(child, driver, probe, launch, support, package, source, installed):
         return ("Android test" in texts and BAD_SIGNATURE not in texts and DOWNLOAD_FAILED not in texts
                 and tool("button-state", pid, "Download Android") == "enabled")
 
-    def storage(gb):
-        def read():
-            return json.loads(obs.invoke(probe, os.environ, pid, "storage", "choice", gb, reads=reads))
+    def read_storage(gb):
+        return json.loads(obs.invoke(probe, os.environ, pid, "storage", "choice", gb, reads=reads))
 
+    def find_storage(gb):
         # A grouped form can create rows only as they scroll into view. Leave
         # the picker in view for the next press, including on small screens.
         for step in range(11):
             position = step / 10
             obs.invoke(probe, os.environ, pid, position)
-            row = obs.observe(wait, f"Storage scroll to {position}", read,
+            row = obs.observe(wait, f"Storage scroll to {position}", lambda: read_storage(gb),
                               lambda layout: abs(layout["scroll"][0] - position) < 0.01)
             if storage_visible(row):
                 print(f"{gb} GB with storage advice and available space")
@@ -207,16 +215,15 @@ def walk(child, driver, probe, launch, support, package, source, installed):
         message = BAD_SIGNATURE if launch == "install" else CHECK_FAILED
         wait(f"Setup offers a folder and disables download. {message}", lambda: setup(message))
     if launch == "first":
-        storage(64)
+        find_storage(64)
         # A launch from the runner's shell can leave the window in the
         # background. Bring only the verified library forward before opening
         # its menu, as a click in the window would.
         tool("hid", "focus", pid)
         wait("The library is the active window", lambda: tool("hid", "focused", pid) == "yes")
-        with obs.pressed(tool, "storage128", pid):
-            storage(128)
+        choose_storage(wait, tool, pid, read_storage)
     elif launch == "relaunch":
-        storage(128)
+        find_storage(128)
     elif launch == "install":
         check_empty(support)
         source.write_bytes((package / "manifest.json").read_bytes())

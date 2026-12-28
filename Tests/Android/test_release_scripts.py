@@ -686,7 +686,7 @@ class VerifyTests(ScriptCase):
 
 
 class PackagedSetupTests(unittest.TestCase):
-    """Exercise the mounted app's download fixture without a Mac or a signing key."""
+    """Exercise packaged setup without a Mac or a signing key."""
 
     def setUp(self):
         with patch.object(sys, "path", [str(ROOT / "Tests/UISmoke"), *sys.path]):
@@ -706,6 +706,43 @@ class PackagedSetupTests(unittest.TestCase):
                                     for entry in files)
         self.cached = self.support / "TestImageStore/Chunks" / self.boot.name
         self.interrupt = packaged_setup.interrupt_download
+        self.choose_storage = packaged_setup.choose_storage
+
+    storage = {"pane": [0, 0, 400, 400], "picker": [300, 20, 390, 40],
+               "growth": [10, 50, 300, 66], "available": [10, 70, 250, 86]}
+
+    def check_choice(self, *layouts):
+        actions, sizes = [], []
+        rows = iter(layouts)
+
+        def read(gb):
+            sizes.append(gb)
+            return next(rows)
+
+        def wait(description, sample):
+            for _ in layouts:
+                result = sample()
+                if result:
+                    return result
+            raise TimeoutError(description)
+
+        try:
+            self.choose_storage(wait, lambda *args: actions.append(args), 42, read)
+        finally:
+            self.assertEqual(actions, [("storage128", 42)])
+            self.assertEqual(sizes, [128] * len(layouts))
+
+    def test_storage_press_waits_in_place_for_picker_and_notes(self):
+        # The probe omits the picker until the enabled menu reads 128 GB.
+        old = {k: v for k, v in self.storage.items() if k != "picker"}
+        clipped = dict(self.storage, available=[10, 390, 250, 406])
+        self.check_choice(old, clipped, self.storage)
+
+    def test_storage_press_cannot_succeed_on_an_unchanged_or_saved_instance(self):
+        with self.assertRaisesRegex(TimeoutError, "128 GB"):
+            self.check_choice({k: v for k, v in self.storage.items() if k != "picker"})
+        with self.assertRaisesRegex(RuntimeError, "saved data"):
+            self.check_choice(dict(self.storage, data=[10, 100, 200, 116]))
 
     def test_retry_needs_the_first_cached_chunk(self):
         boot, init_boot = self.boot.read_bytes(), self.init_boot.read_bytes()
