@@ -368,6 +368,28 @@ The command succeeds when it can produce a report, even if entries are
 missing. It does not check kernel sources, licence compliance or permission
 to redistribute the image.
 
+### Compare SDK notice paths with the original files
+
+Add `--compare-sdk` to check the signed image against the original target
+files for build 17174557. This mode works offline. It requires the cached
+target files, JDK and OTA tools from `release.py` and checks their hashes.
+
+```sh
+Android/Image/release/notices.py "$RELEASE" --work "$HOME/emulatte-release" --compare-sdk > "$RELEASE.notices.json"
+```
+
+The command compares the SDK paths in the original and installed indexes.
+It checks every APK entry by name and uncompressed bytes except
+`META-INF/MANIFEST.MF` and signature files directly under `META-INF` ending
+in `.SF`, `.RSA`, `.EC` or `.DSA`. JARs, compiled files, native library links
+and their targets must match exactly. The Thread network demo app must be
+absent. A mismatch stops the comparison.
+
+`sdkPayload` gives SHA-256 values for the files and link targets and the
+number of APK entries compared. `targetFilesSha256` identifies the input
+archive. A match tells you which files survived signing. Read the library
+declarations separately.
+
 ### Trace SDK library inputs
 
 Use the [SPDX inventory](https://ci.android.com/builds/submitted/17174557/aosp_cf_arm64_only_phone-userdebug/1/raw/sbom/sbom.spdx.json)

@@ -17,44 +17,15 @@ from zipfile import BadZipFile, ZipFile
 from zlib import error as ZlibError
 
 import compare
+import kernel
 import remix
+import sdk_payload
+from notice_index import SDK, index
 
 ROOTS = {"system": "system/system", "system_ext": "system_ext", "product": "product", "vendor": "vendor"}
 PROGRAMS = ("bin", "lib", "lib64", "app", "priv-app")
-# The 2009 SDK agreement in the notice index of build 17174557.
-SDK = "8eda4f979e4e6ebc26ec47fc5e8cbf9a"
 APEX_NOTICE = "assets/NOTICE.html.gz"
 LGPL = re.compile(rb"\bGNU\s+(?:LESSER|LIBRARY)\s+GENERAL\s+PUBLIC\s+LICENSE\b")
-
-
-def index(raw):
-    """Keep the index readable when upstream licence bodies contain non-XML bytes."""
-    strict = True
-    try:
-        doc = ET.fromstring(raw)
-    except ET.ParseError:
-        # Build 17174557 has form feeds and invalid UTF-8 in licence bodies.
-        # Tolerate these only inside the text, never in a path or content ID.
-        strict = False
-        def readable(match):
-            body = match[2].replace(b"\f", b" ").decode("utf-8", errors="replace")
-            return match[1] + body.encode("utf-8") + b"]]>"
-
-        # The producer may split one body across adjacent CDATA sections.
-        body = rb'(<file-content\b[^>]*>[ \t\r\n]*<!\[CDATA\[)(.*?)\]\]>(?!<!\[CDATA\[)'
-        clean = re.sub(body, readable, raw, flags=re.DOTALL)
-        doc = ET.fromstring(clean)
-    if doc.tag != "licenses" or any(t.tag not in ("file-name", "file-content") for t in doc):
-        raise ValueError("unrecognised notice index")
-    if any(len(t) or not t.get("contentId", "").strip() for t in doc):
-        raise ValueError("nested entry or missing content ID in notice index")
-    paths = {}
-    for item in doc.findall("file-name"):
-        if not item.text or not item.text.startswith("/"):
-            raise ValueError("incomplete file-name in notice index")
-        paths.setdefault(item.text, set()).add(item.attrib["contentId"])
-    bodies = {item.attrib["contentId"] for item in doc.findall("file-content") if (item.text or "").strip()}
-    return strict, paths, bodies
 
 
 def apex_notice(path):
@@ -122,23 +93,37 @@ def main(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("release", type=Path, help="folder holding the nine release images")
     parser.add_argument("--work", type=Path, help="release.py work directory, by default the release's parent")
+    parser.add_argument("--compare-sdk", action="store_true",
+                        help="compare SDK notice paths with cached Android target files offline")
     args = parser.parse_args(argv)
     folder = args.release.resolve(strict=True)
     work = (args.work or folder.parent).resolve(strict=True)
     if work.is_relative_to(compare.HERE.parents[2]):
         parser.error("choose a work directory outside the repository")
-    cache = work / "cache" / f"{remix.DEFAULT_BUILD}-{remix.DEFAULT_TARGET}"
+    build, target = remix.DEFAULT_BUILD, remix.DEFAULT_TARGET
+    cache = work / "cache" / f"{build}-{target}"
+    if args.compare_sdk:
+        kernel.check_images(folder)
+        identity = compare.identity(folder)
+        pins, _, target_file = remix.pins(argparse.Namespace(build=build, target=target, guest_only=False))
+        archive = cache / target_file
+        remix.fetch(archive, *pins[target_file], offline=True)
     with tempfile.TemporaryDirectory(dir=work, prefix="notices-") as tmp:
         os.chdir(tmp)
         os.environ.update(HOME=tmp, TMPDIR=tmp, TZ="UTC")
         with redirect_stdout(sys.stderr):
-            compare.tools(cache)
+            compare.tools(cache, offline=args.compare_sdk)
         compare.verified_boot(folder, Path(tmp))
         fs = Path("fs")
         fs.mkdir()
         for name in ROOTS:
             compare.out("fsck.erofs", f"--extract={fs}/{name}", f"lp/{name}_a.img")
-        report = inventory(fs, compare.identity(folder))
+        report = inventory(fs, identity if args.compare_sdk else compare.identity(folder))
+        if args.compare_sdk:
+            report["sdkPayload"] = sdk_payload.check(fs, archive, report["partitions"])
+            report["targetFilesSha256"] = pins[target_file][0]
+            if compare.identity(folder) != identity:
+                raise ValueError("release images changed during the comparison")
         os.chdir(work)
     print(json.dumps(report, indent=2))
 
@@ -146,5 +131,5 @@ def main(argv):
 if __name__ == "__main__":
     try:
         main(sys.argv[1:])
-    except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
+    except (BadZipFile, EOFError, ZlibError, OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
         sys.exit(f"notices: {error}")

@@ -46,6 +46,24 @@ class NoticeTests(unittest.TestCase):
     def part(self, name="system"):
         return notices.inventory(self.fs, "test")["partitions"][name]
 
+    def test_sdk_comparison_requires_the_pinned_target_files_offline(self):
+        folder = self.fs / "images"
+        for name in notices.kernel.IMAGES:
+            put(folder / name, b"image")
+        build = notices.remix.DEFAULT_BUILD
+        target = notices.remix.DEFAULT_TARGET
+        cache = self.fs / "cache" / f"{build}-{target}"
+        args = [str(folder), "--compare-sdk"]
+        with patch("subprocess.run") as command:
+            with self.assertRaises(FileNotFoundError):
+                notices.main(args)
+            self.assertFalse(cache.exists())
+            archive = f"{target.removesuffix('-userdebug')}-target_files-{build}.zip"
+            put(cache / archive, b"wrong")
+            with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+                notices.main(args)
+            command.assert_not_called()
+
     def test_exact_paths_across_all_five_program_directories(self):
         for folder in notices.PROGRAMS:
             put(self.system / folder / "a/b", b"x")
