@@ -23,6 +23,7 @@ import android.widget.TextView;
 
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ForkJoinPool;
 
 /** One fixed document in a database used only by this check. */
@@ -100,10 +101,19 @@ public final class AppSearchActivity extends Activity {
         var document = new GenericDocument.Builder<>(NAMESPACE, ID, TYPE)
                 .setPropertyString(TOKEN, token).build();
         var request = new PutDocumentsRequest.Builder().addGenericDocuments(document).build();
-        session.put(request, getMainExecutor(), written("store", () -> {
-            saved.edit().putString(TOKEN, token).apply();
-            search(token, false);
-        }));
+        session.put(request, getMainExecutor(), written("store", () ->
+                persist(saved.edit().putString(TOKEN, token), () -> search(token, false))));
+    }
+
+    private void persist(SharedPreferences.Editor edit, Runnable next) {
+        // The test can stop this process as soon as it sees PASS.
+        CompletableFuture.supplyAsync(edit::commit).whenCompleteAsync((written, error) -> {
+            if (error != null || !written) {
+                report("FAIL saving search query");
+            } else {
+                runStep(next);
+            }
+        }, getMainExecutor());
     }
 
     private void delete() {
@@ -137,8 +147,7 @@ public final class AppSearchActivity extends Activity {
 
     private void verify(List<SearchResult> page, String token, boolean deleted) {
         if (deleted && page.isEmpty()) {
-            saved.edit().remove(TOKEN).apply();
-            report("PASS deleted and no matches");
+            persist(saved.edit().remove(TOKEN), () -> report("PASS deleted and no matches"));
         } else if (deleted || page.size() != 1) {
             report("FAIL search returned " + page.size() + " matches");
         } else {

@@ -78,12 +78,14 @@ other lab APKs out of these instances.
    Check for `org.local.emulatte.lab.search` and no requested permissions.
    Install it and open **Emulatte Search Check**.
 2. Click **Store and search**. Expect `PASS found` and note the random token.
-3. Close the app. Choose **Android > Stop Android**, start the same instance
+3. Stop the app immediately after it reports success. Choose
+   **Android > Stop Android**, start the same instance
    and reopen the app. Click **Search saved token** without storing again.
    Expect `PASS found` with the same token. The app saves the query in its
    private preferences and gets the matching document from Android's index.
 4. Click **Delete and verify absence**. Expect `PASS deleted and no matches`.
-   Remove the app when done.
+   Stop and reopen the app. Expect `Store a token to begin.` and a disabled
+   **Search saved token** button. Remove the app when done.
 
 ## Measure a headless Android guest
 
