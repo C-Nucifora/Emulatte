@@ -16,22 +16,12 @@ from zipfile import BadZipFile, ZipFile
 from zlib import error as ZlibError
 
 import compare
-import images
 import remix
 import virtualization
+from compare import IMAGES, check_images
 
 DLKM = ("system_dlkm", "vendor_dlkm")
 RAMDISK = "VENDOR_BOOT/RAMDISK/"
-IMAGES = {f"{part}.img" for part in (*images.CHAINS, "vendor_boot", "super", "vbmeta", "userdata")}
-
-
-def check_images(folder):
-    paths = list(folder.glob("*.img"))
-    if {path.name for path in paths} != IMAGES:
-        raise ValueError("expected the nine release images")
-    for path in paths:
-        if path.is_symlink() or not path.is_file() or not path.stat().st_size:
-            raise ValueError(f"expected a nonempty regular image: {path.name}")
 
 
 def sha256(data):

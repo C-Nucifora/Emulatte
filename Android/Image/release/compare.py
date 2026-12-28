@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stdout
 from pathlib import Path
 
 if __name__ == "__main__":
@@ -28,6 +29,7 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent / "remix")]
 
 import engine
+import images
 import packages
 import remix
 import services
@@ -38,6 +40,7 @@ FSTAB = "fstab.cf.f2fs.hctr2"
 FSTABS = {f"vendor/etc/{FSTAB}", f"ramdisk/first_stage_ramdisk/system/etc/{FSTAB}"}
 MOUNTS = ("/data", "/metadata")
 PARTITIONS = ("system", "system_ext", "product", "vendor", "odm")
+IMAGES = {f"{part}.img" for part in (*images.CHAINS, "vendor_boot", "super", "vbmeta", "userdata")}
 # Android compares these to notice a new system (PackagePartitions.java:130).
 FINGERPRINT = re.compile(r"ro\.(?:\w+\.)?build\.fingerprint")
 # KeyMint binds its keys to these and the OS version (kmr hal env.rs:21, keymint_hal lib.rs:172).
@@ -413,6 +416,15 @@ def facts(release):
             **{name: read(release) for name, read in OTHERS.items()}}
 
 
+def check_images(folder):
+    paths = list(folder.glob("*.img"))
+    if {path.name for path in paths} != IMAGES:
+        raise ValueError("expected the nine release images")
+    for path in paths:
+        if path.is_symlink() or not path.is_file() or not path.stat().st_size:
+            raise ValueError(f"expected a nonempty regular image: {path.name}")
+
+
 def identity(folder):
     """The digest over the images that the packager and the app use to name an image set."""
     lines = [f"{image.name}\0{remix.sha256(image)}\n" for image in sorted(folder.glob("*.img"))]
@@ -453,8 +465,13 @@ def check_facts(release, version, index, keep=()):
         raise ValueError(f"the images call themselves release {release_number(release)}")
     if set(rollback_indexes(release).values()) != {index}:
         raise ValueError("the images carry other rollback indexes")
-    if signed_problems(release):
-        raise ValueError("the images are signed for another Android: " + "; ".join(signed_problems(release)))
+    check_release(release, keep)
+
+
+def check_release(release, keep=()):
+    problems = signed_problems(release)
+    if problems:
+        raise ValueError("the images are signed for another Android: " + "; ".join(problems))
     if debuggable(release) or not secure(release):
         raise ValueError("the images are debuggable")
     left = [name for name in watched_services(release) if name in services.REMOVED and name not in keep]
@@ -709,15 +726,19 @@ def main(argv):
     work = (args.work or folders[-1].parent).resolve(strict=True)
     if work.is_relative_to(HERE.parents[2]):
         parser.error("choose a work directory outside the repository")
+    if single:
+        check_images(folders[0])
     cache = work / "cache" / f"{remix.DEFAULT_BUILD}-{remix.DEFAULT_TARGET}"
     with tempfile.TemporaryDirectory(dir=work, prefix="compare-") as tmp:
         os.chdir(tmp)
         os.environ.update(HOME=tmp, TMPDIR=tmp, TZ="UTC")
-        tools(cache)
-        reader = Reader()
-        releases = [reader.read(folder, Path(str(n))) for n, folder in enumerate(folders)]
+        with redirect_stdout(sys.stderr if single else sys.stdout):
+            tools(cache)
+            reader = Reader()
+            releases = [reader.read(folder, Path(str(n))) for n, folder in enumerate(folders)]
         os.chdir(work)
     if single:
+        check_release(releases[0])
         print(facts_text(releases[0], folders[0]), end="")
         return 0
     print(f"OLD {folders[0].name}\nNEW {folders[1].name}\n")

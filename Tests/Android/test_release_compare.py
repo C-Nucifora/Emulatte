@@ -6,10 +6,12 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "Android/Image/release"), str(ROOT / "Android/Image/remix")]
@@ -214,6 +216,50 @@ class Rules(unittest.TestCase):
 
 
 class Facts(unittest.TestCase):
+    def export(self, release, *, omit=None):
+        stdout = io.StringIO()
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            for part in ("boot", "init_boot", "vendor_boot", "super", "userdata", "vbmeta",
+                         "vbmeta_system", "vbmeta_system_dlkm", "vbmeta_vendor_dlkm"):
+                if part != omit:
+                    (folder / f"{part}.img").write_text(part)
+            previous = Path.cwd()
+            try:
+                with patch.dict(os.environ), contextlib.redirect_stdout(stdout), \
+                        contextlib.redirect_stderr(io.StringIO()), \
+                        patch.object(compare, "tools", side_effect=lambda _: print("Downloading OTA tools")), \
+                        patch.object(compare.Reader, "read", return_value=release):
+                    self.assertEqual(compare.main(["facts", str(folder)]), 0)
+            except ValueError:
+                self.assertEqual(stdout.getvalue(), "")
+                raise
+            finally:
+                os.chdir(previous)
+            return stdout.getvalue(), compare.facts_text(release, folder)
+
+    def test_standalone_facts_print_only_the_release_json(self):
+        output, expected = self.export(made(1))
+        self.assertEqual(output, expected)
+
+    def test_standalone_facts_reject_incomplete_or_nonrelease_images(self):
+        with self.assertRaisesRegex(ValueError, "nine release images"):
+            self.export(made(1), omit="userdata")
+        for service in compare.services.REMOVED:
+            release = made(1)
+            release["services"].append(service)
+            with self.subTest(service=service), self.assertRaisesRegex(ValueError, service):
+                self.export(release)
+        for prop, bad in (("ro.secure", "0"), ("ro.debuggable", "1")):
+            release = made(1)
+            release["props"]["system_ext/etc/build.prop"][prop] = bad
+            with self.subTest(prop=prop), self.assertRaisesRegex(ValueError, "debuggable"):
+                self.export(release)
+        release = made(1)
+        release["signed"]["vendor"] = "2026-10-05"
+        with self.assertRaisesRegex(ValueError, "signed for another Android"):
+            self.export(release)
+
     def test_every_fact(self):
         release = made(3)
         with tempfile.TemporaryDirectory() as directory:

@@ -275,7 +275,16 @@ The tool compares two releases. It cannot see what an app does to its own data, 
 
 ### Facts for the packaging step
 
-`release.py` writes `player-*.facts.json` beside each release. `compare.py facts FOLDER` prints the same thing for any release. All of it is read from the finished images.
+`release.py` writes `player-*.facts.json` beside each release. To recreate
+that JSON from a finished release, run `compare.py facts FOLDER`. Tool
+downloads report progress on standard error.
+
+The standalone command requires all nine images. It checks that Android
+agrees with the signed OS version and patch dates, that debugging is off
+and that the three [host reporting services](#services-that-report-to-the-host)
+are absent. A lab image with the log stream enabled fails this check.
+Use the original build record to confirm the intended release number
+and rollback index. Recreating the JSON does not repeat the full build audit.
 
 | Field | Content |
 | --- | --- |
