@@ -56,6 +56,9 @@ and userdata template hashes, checks the Android 17 product, patch levels,
 debug settings, partitions and rollback indexes, and looks up the installed
 APK and APEX signing entries in [the replacement key list](keys.txt).
 It reads key names from build metadata and needs no private keys.
+The [pinned phone product](https://android.googlesource.com/device/google/cuttlefish/+/2258630a0f683a875b0d84c387e9c4cddd69c406/shared/device.mk#637)
+disables compressed APEX packages. The inspector, signing plan, image
+audit and update comparison reject an installed `.capex` file.
 
 The `policy` section covers the split SELinux policy. For system,
 system_ext and product, the inspector hashes each CIL file followed by

@@ -33,6 +33,7 @@ import images
 import packages
 import remix
 import services
+import target
 
 # avo-vmm passes this as androidboot.fstab_suffix. libfstab reads the vendor
 # partition's copy once it is mounted and the ramdisk's before (fstab.cpp:479).
@@ -221,9 +222,7 @@ class Reader:
 
     def packages(self, fs, work, release):
         apks, release["apexes"], release["composer"] = [], {}, None
-        for path in sorted(fs.rglob("*")):
-            if path.is_symlink() or not path.is_file() or path.suffix not in (".apk", ".apex"):
-                continue
+        for path in target.packages(fs):
             rel = str(path.relative_to(fs))
             if path.suffix == ".apk":
                 apks.append((rel, path))

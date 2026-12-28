@@ -293,10 +293,17 @@ class SourceTarget(unittest.TestCase):
 
     def test_only_installed_packages_and_their_keys_count(self):
         self.files["META/apkcerts.txt"] += 'name="Unused.apk" certificate="PRESIGNED" private_key=""\n'
+        registration = self.files["META/apexkeys.txt"].replace(COMPOSER, "second.apex")
+        self.files["META/apexkeys.txt"] += registration.replace(HARDWARE, "other")
+        self.assertEqual(self.blockers(), "")
+        self.files["VENDOR/apex/second.apex"] = "uncompressed"
+        self.assertIn("second.apex has no replacement", self.blockers())
+
+    def test_compressed_apex_blocks_release_even_with_both_key_mappings(self):
         self.files["VENDOR/apex/second.capex"] = "compressed"
         registration = self.files["META/apexkeys.txt"].replace(COMPOSER, "second.apex")
         self.files["META/apexkeys.txt"] += registration
-        self.assertEqual(self.blockers(), "")
+        self.assertIn("compressed APEX", self.blockers())
         self.files["META/apexkeys.txt"] = self.files["META/apexkeys.txt"].replace(
             registration, registration.replace(HARDWARE, "other"))
         self.write()

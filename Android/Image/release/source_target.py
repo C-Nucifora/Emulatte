@@ -237,6 +237,9 @@ def signing(archive, files, manifest, blockers):
     platform = {"framework-res.apk", *(app["name"] + ".apk" for app in manifest["apps"])}
     overlays, unknown, payload_keys = {}, {}, {}
     for path, name in packages.items():
+        if path.endswith(".capex"):
+            # Keep reporting both key mappings even when the package format is wrong.
+            blockers.append(f"unexpected compressed APEX: {path}")
         apk = name.endswith(".apk")
         row = (apks if apk else apexes).get(name)
         if not row:

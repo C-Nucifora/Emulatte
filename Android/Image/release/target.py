@@ -176,11 +176,17 @@ def register(path, manifest):
 
 
 def packages(tree):
-    """Yield installed APK and APEX paths outside IMAGES."""
+    """Enumerate the same installed packages before signing and on readback."""
     for path in sorted(tree.rglob("*")):
-        if path.suffix in (".apk", ".apex", ".capex") and path.is_file() and not path.is_symlink():
-            if path.relative_to(tree).parts[0] not in ("IMAGES", "META"):
-                yield path
+        if path.suffix not in (".apk", ".apex", ".capex") or path.is_symlink() or not path.is_file():
+            continue
+        relative = path.relative_to(tree)
+        if relative.parts[0] in ("IMAGES", "META"):
+            continue
+        # Cuttlefish shared/device.mk at 2258630a sets PRODUCT_COMPRESSED_APEX := false.
+        if path.suffix == ".capex":
+            raise ValueError(f"unexpected compressed APEX: {relative}")
+        yield path
 
 
 def signing_plan(tree, certificates, payloads):

@@ -123,9 +123,7 @@ def signers(fs, keys):
             public[Path("key.avbpubkey").read_bytes()] = path.name
     payloads = Path("audit/apex")
     result, names, plan = {}, {}, {}
-    for path in sorted(p for p in fs.rglob("*") if p.suffix in (".apk", ".apex") and p.is_file()):
-        if path.is_symlink():
-            continue
+    for path in target.packages(fs):
         rel = str(path.relative_to(fs))
         members = [(rel, path)]
         if path.suffix == ".apex":

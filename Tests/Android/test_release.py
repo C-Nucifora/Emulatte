@@ -17,6 +17,7 @@ IMAGE = ROOT / "Android/Image"
 TOOL = IMAGE / "release"
 sys.path[:0] = [str(TOOL), str(IMAGE / "remix")]
 import audit
+import compare
 import composer
 import keys
 import release
@@ -377,6 +378,17 @@ class Tree(Scratch):
 
 
 class Plan(Scratch):
+    def test_compressed_packages_cannot_drop_out_of_the_audit(self):
+        self.write("IMAGES/ignore.capex")
+        self.write("META/ignore.capex")
+        self.assertEqual(list(target.packages(self.work)), [])
+        self.write("system/apex/unexpected.capex", "compressed")
+        for check in (lambda: list(target.packages(self.work)),
+                      lambda: audit.signers(self.work, self.work / "keys"),
+                      lambda: compare.Reader().packages(self.work, self.work, {})):
+            with self.assertRaisesRegex(ValueError, "compressed APEX: system/apex/unexpected.capex"):
+                check()
+
     def tree(self, certificate="platform"):
         self.write("SYSTEM/app/A/A.apk")
         self.write("VENDOR/apex/b.apex")
