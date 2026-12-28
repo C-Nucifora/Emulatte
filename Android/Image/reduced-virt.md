@@ -1,9 +1,10 @@
 # Compare Android with and without nested VMs
 
 Keep the full Android Virtualization Framework (AVF) in normal builds.
-This experiment uses AOSP's smaller `com.android.virt` only for
-`aosp_player_cf_arm64`. The Mac hypervisor, CI repack and other products
-stay unchanged. Neither source build has booted here yet.
+The optional source patch selects AOSP's smaller `com.android.virt` only for
+`aosp_player_cf_arm64`. The Mac hypervisor, normal CI repack and other
+products stay unchanged. A private repack passed the checks below.
+Both source builds still need testing.
 
 ## What changes
 
@@ -28,7 +29,7 @@ hides Linux Terminal. Apps or stores that check the feature can still
 behave differently. The phone keeps both AppSearch VM properties.
 [AppSearch](https://android.googlesource.com/platform/packages/modules/AppSearch/+/46e27dcdb2b598abb11a32e34d9413167949a754/service/java/com/android/server/appsearch/isolated_storage_service/IsolatedStorageServiceManager.java#275)
 checks for a manager and a supported VM type. Expect local storage in both
-builds. Test it on the guest.
+builds. Verify it on each guest.
 
 The comparison drops the VM tracing port but keeps
 `PRODUCT_FSVERITY_GENERATE_METADATA := true`. The full phone inherits
@@ -58,6 +59,43 @@ contain the AppSearch helper APK, no CompOS module and no `.fsv_meta`
 files. Unlike the phone, its product does not request VM storage for
 AppSearch. Use it as a packaging reference only. Build the comparison
 from the phone sources.
+
+## What booted on the Mac
+
+On 28 December 2026 we tested two private `userdebug` images based on
+the phone build above. The control used Emulatte revision `a1df4f5e`.
+The second used the smaller Automotive AVF module from the same build.
+We removed CompOS, the AVF feature declaration, the isolated compilation
+setting and the VM tracing port. Both AppSearch properties stayed enabled.
+Both images used development keys and reported an orange verified boot state.
+
+Removing the CompOS server JAR changed the class loader context for
+other services. We dropped 47 precompiled files and their integrity
+metadata, then regenerated the two signed build manifests and checked
+the 185 remaining file and metadata pairs. A source build should compile
+the affected services against the new class path. Compare its output
+directly. These repacks cannot predict startup time for a release.
+
+Each image booted with a fresh data disk. The reduced guest lost one
+advertised feature (`android.software.virtualization_framework`), one
+active APEX (`com.android.compos`) and the CompOS server JAR. Both
+reported zero supported hypervisor modes. On each guest the
+[AppSearch fixture](../../Tests/Lab/README.md#check-appsearch) saved
+and read a record. After an immediate app stop and a cold boot on the
+same disk, it read the record again without recreating it. It then deleted
+the record, found no matches and relaunched with no saved query. The runner
+installed the APK directly. Emulatte's installer still needs a separate check.
+
+On the reduced guest we also ran
+`NoMicrodroidTest#testVirtualMachineManagerLookupReturnsNull` from
+`CtsMicrodroidDisabledTestCases.apk` in the
+[CTS 17.2 R1 ARM package](https://dl.google.com/dl/android/cts/android-cts-17.2_r1-linux_x86-arm.zip).
+The [CTS tag](https://android.googlesource.com/platform/packages/modules/Virtualization/+/refs/tags/android-cts-17.2_r1)
+matches the phone's AVF revision. AndroidJUnitRunner reported one test,
+start status `1`, pass status `0` and final instrumentation code `-1`.
+Check those per-test statuses when repeating it. An assumption skip
+(`-4`) can also produce an `OK` summary. This one test establishes that
+the VM manager lookup returned null. Full CTS and upgrades remain untested.
 
 ## Build two separate targets
 
