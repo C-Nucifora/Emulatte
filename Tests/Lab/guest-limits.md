@@ -541,6 +541,32 @@ run. A frozen window fails the case even if the guest keeps reading it.
 `nodesSent` counts snapshots prepared before the guest suppresses duplicates
 and writes to the socket. Compare it with the received `snapshots` counts.
 
+### Focus and text on 28 December 2026
+
+On an M3 Pro, four fresh Android 17 guests ran the same `mac-commit` case.
+Each had four virtual CPUs, 4 GiB of memory and a 192 MiB heap growth limit.
+Each ran ten trials with one 720 × 1280 window, then ten with 15 windows.
+The first and last guests used `f1e4b986`, which gives a fresh focus request
+priority. The middle two used `fc46485e`. Each row gives the median of 20
+observations in milliseconds.
+
+| Windows | Guest | Click seen | Focus seen | Text seen | Applied reply | Click, focus and text combined |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | Before | 559 | 1,013.5 | 587 | 13.5 | 2,188.5 |
+| 1 | After | 567.5 | 625 | 587 | 10.5 | 1,793 |
+| 15 | Before | 2,536.5 | 7,874.5 | 2,676 | 17.5 | 12,156 |
+| 15 | After | 2,890 | 3,298 | 3,294 | 26 | 10,433.5 |
+
+The last column adds the three observation times within each trial before
+taking the median. It excludes setup, attachment and the overlapping reply.
+Focus appeared sooner at both window counts. With 15 windows, clicks and
+text took longer to appear. These timings include reading the accessibility
+trees. They cannot tell us when a physical key press would appear on screen.
+
+After the initial blank reports, every snapshot contained all 2,404 nodes.
+The animation counter on every display advanced in both halves of each run.
+The independent traces agreed, with no interrupted reads or service restarts.
+
 ## Read the window's tree
 
 Allow 15 minutes. This needs no VoiceOver. The Mac app fetches Android's screen only while
