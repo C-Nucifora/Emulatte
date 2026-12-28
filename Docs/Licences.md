@@ -198,6 +198,8 @@ Use the kernel build's [manifest](https://ci.android.com/builds/submitted/160410
 
 The [generated kernel configuration](https://ci.android.com/builds/submitted/16041044/kernel_aarch64/1/raw/kernel_aarch64_dot_config) has SHA-256 `8ecb5ed3a03159b694332948739c6f8333a7abcd649da770394b9946979d1831`. It matched `META/kernel_configs.txt`, the configuration embedded in `BOOT/kernel` and the one in the finished `boot.img`. We have yet to verify the expanded virtual-device configuration or rebuild the kernel and modules from source.
 
+The module hashes in Android CI's [system](https://ci.android.com/builds/submitted/17174557/aosp_cf_arm64_only_phone-userdebug/1/raw/installed-files-system_dlkm.json), [vendor](https://ci.android.com/builds/submitted/17174557/aosp_cf_arm64_only_phone-userdebug/1/raw/installed-files-vendor_dlkm.json) and [ramdisk](https://ci.android.com/builds/submitted/17174557/aosp_cf_arm64_only_phone-userdebug/1/raw/installed-files-vendor-ramdisk.json) lists also match the build records. The [generic kernel build](https://ci.android.com/builds/submitted/16041044/kernel_aarch64/1/raw/multiple.intoto.jsonl) accounts for 105 system copies and eight in the ramdisk. The [virtual-device build](https://ci.android.com/builds/submitted/16041044/kernel_virt_aarch64/1/raw/multiple.intoto.jsonl) accounts for 44 vendor copies and 12 in the ramdisk. This compares the recorded hashes. We have not verified the signatures on those records.
+
 ### The virtualisation module
 
 `com.android.virt.apex` is AOSP's virtualisation module. It takes 67,112,960 bytes in the original target files and 67,190,784 bytes in the test release after signing. A second module, `com.android.compos.apex` of 5,083,136 bytes, sits in `system_ext`.
@@ -249,8 +251,9 @@ Commits are the first 12 characters of the revision in `manifest_17174557.xml`. 
 | `libfec.so`, `libfec_rs.so`, also in the ramdisk | `external/fec` | `90857deb7973`, 3.0.1 | **LGPL-2.1** | None | Source, Text, Notice, Relink |
 | WebView, `webview.apk` | [Chromium](https://github.com/chromium/chromium/tree/149.0.7827.5) through `external/chromium-webview` | `d623e7b66d22`, Chromium 149.0.7827.5 | BSD-style, with **LGPL-2.1** parts from FFmpeg and Blink. Full third-party list **not established**. | Re-signed | Source, Text, Notice, Relink |
 | Hyphenation data for Armenian, Hungarian, Latvian, Russian and Swedish | `external/hyphenation-patterns` | `487eaf7776fa` | **LGPL** for Armenian and Russian. **LGPL** or **GPL** for Latvian. MPL, **GPL** or **LGPL** for Hungarian. MPL or **LGPL-3.0** for Swedish. | None | Source, Text, Notice |
-| Code inside APEX modules | Several | `manifest_17174557.xml` | **LGPL** texts appear in the notices. Which files they cover is **not established**. | Re-signed | **Not established** |
-| eBPF programs in the tethering and uprobestats modules | Several | `manifest_17174557.xml` | **Not established** | None | **Not established** |
+| `libfuse.so` in `MediaProvider.apk` | `external/libfuse` | `bff1d10a077f` | **LGPL**. Check the version and the separate header terms below. | Library unchanged, APK re-signed | Source, Text, Notice, Relink |
+| Other code inside APEX modules | Several | `manifest_17174557.xml` | **LGPL** texts appear in the notices. Which files they cover is **not established**. | Re-signed | **Not established** |
+| Nine eBPF programs in UprobeStats | `packages/modules/UprobeStats` | `f5f7b57e52aa` | Apache-2.0 headers and `GPL` loader tags | Programs unchanged | **Not established** |
 
 The FFmpeg revision that this Chromium tag pins, `4d96f67ec9ee`, sets its Android arm64 licence to "LGPL version 2.1 or later". The AOSP project for the prebuilt APK declares only a Unicode licence. WebView has no exact path in the partition index. Inside the APK, resource 41561 in the resource pack contains 843 credits. The pack matched the original after signing. We have yet to check those credits against the dependencies of that build.
 
@@ -261,6 +264,26 @@ The eight VNDK copies of `libexif` and `libnl` matched Git objects in the pinned
 Some LGPL code is linked into a program instead of shipping as a shared library, as `libsepol` is in `secilc`. Providing the whole program's source meets Relink.
 
 `zstd`, `libcap` and FreeType offer GPL as one of two choices. We take the other licence.
+
+### MediaProvider and libfuse
+
+In the test release, `com.android.mediaprovider.apex` contains `priv-app/MediaProvider@CP4A.261205.010/MediaProvider.apk`. All five ARM64 libraries in the APK matched the original bytes. The [JNI build rule](https://android.googlesource.com/platform/packages/providers/MediaProvider/+/09e526d23570781660a430bcde6ddabb11c8eb5f/jni/Android.bp#44) names `libfuse` as a shared library. The installed `libfuse_jni.so` lists `libfuse.so` in `DT_NEEDED`. The latter has SHA-256 `1e3d39071f29c2e3c74c3c4d4b55f5d270a1db79068e745e37d1228f6c586ecc`.
+
+The [project licence](https://android.googlesource.com/platform/external/libfuse/+/bff1d10a077f01c4a773e7cf46bf80bd8c7c3d01/LICENSE) specifies LGPL 2.1 for the library and its includes. The [14 C sources](https://android.googlesource.com/platform/external/libfuse/+/bff1d10a077f01c4a773e7cf46bf80bd8c7c3d01/Android.bp#94) say LGPLv2. [`fuse_kernel.h`](https://android.googlesource.com/platform/external/libfuse/+/bff1d10a077f01c4a773e7cf46bf80bd8c7c3d01/include/fuse_kernel.h#1) separately offers a BSD-2-Clause option. Confirm the applicable texts and how a recipient can run a modified library in the signed image.
+
+The APEX notice assigns only the Apache text to the APK. We found no libfuse or Szeredi credit in the module notice, the ten licence and notice entries inside the APK or the four partition indexes. The extra text attached to the module in the system index directs readers to Google's source request page. The LGPL 2.1 text in the partition indexes is attached to libnl and Armenian hyphenation data.
+
+### eBPF programs outside the system directory
+
+The 20 programs below matched the original bytes after signing. Their 15 distinct C sources have Apache-2.0 headers. Each program's notice entry points to the Android Apache text.
+
+| Installed location | Pinned source | Programs | ELF licence field |
+| --- | --- | ---: | --- |
+| `com.android.tethering/etc/bpf/mainline/` | [Connectivity](https://android.googlesource.com/platform/packages/modules/Connectivity/+/0aadd7d299818ab59e0b8e231dd280e5bf214e2e/bpf/progs/Android.bp#149) builds two variants of each of five sources. | 10 | `Apache 2.0` |
+| `/vendor/etc/bpf/filterPowerSupplyEvents.o` | [Health service](https://android.googlesource.com/platform/hardware/interfaces/+/ad6c3f901a7d9bcd7129c59c6b2bd59348c8e356/health/utils/libhealthloop/filterPowerSupplyEvents.c) | 1 | `Apache 2.0` |
+| `com.android.uprobestats/etc/bpf/uprobestats/` | [UprobeStats](https://android.googlesource.com/platform/packages/modules/UprobeStats/+/f5f7b57e52aa4f3515bc8d33a7c40a15e3ba294f/bpf/progs/) | 9 | `GPL` |
+
+The kernel reads the ELF field when it loads a program. The `GPL` field gives no version. Review the UprobeStats sources and included helpers before choosing which terms and source to ship.
 
 ### What a binary distribution of the image has to provide
 
@@ -274,7 +297,7 @@ Keep our own copy of the manifests and sources. A link to Google's servers can s
 
 ### Other terms found in the image
 
-- The indexes refer to the 2009 Android Software Development Kit licence agreement at 36 paths for code from `prebuilts/sdk`. The test image had 29 regular files, six links and one absent path. Section 3.3 limits copying and redistribution except where third-party licences require otherwise. Whether it restricts us is **not established**.
+- The indexes refer to the [10 April 2009 Android SDK agreement](https://android.googlesource.com/platform/prebuilts/sdk/+/a4fe57362cba2d33571a7ade0d96d84ba6d5f6b7/NOTICE#50) at 36 paths. The test image had 29 regular files, six links and one absent path. Section 3.3 restricts redistribution. Section 3.4 says a component with an open-source licence follows that licence alone. Check the components in each shipped file before deciding whether the restriction applies.
 - Some files carry MPL, EPL or CDDL texts, which have their own source terms. Fonts use the SIL Open Font License. These are not traced file by file here.
 - Whether Google's terms allow redistributing a CI build is **not established**. We did not find or read such terms.
 
@@ -321,8 +344,8 @@ The developer script [fetch.py](../Tests/Compatibility/fetch.py) also downloads 
 - Which Rust version the first release will use. Each build records its compiler in `Engine/rust/rustc.txt` alongside the standard library notices.
 - Whether patched gfxstream, MoltenVK and goldfish files need a change notice inside each file. New files have copyright lines. Changed upstream files have no notice of the change.
 - Whether the stock notice of the composer module covers every tree in the composer table.
-- Which files in APEX modules hold LGPL code. MediaProvider's use of libfuse, whose library is LGPL, is one place to look. We did not check it.
-- Licences of the eBPF programs in two APEX modules and of `/vendor/etc/bpf/filterPowerSupplyEvents.o`.
+- The applicable libfuse texts, notices and replacement procedure in MediaProvider, and which other files in APEX modules hold LGPL code.
+- How the UprobeStats programs' GPL loader tags relate to their Apache-2.0 source headers.
 - WebView's full third-party list.
 - Licences of the rest of the userspace in the Microdroid image.
 - Whether the Android SDK agreement or Google's CI build terms limit redistribution.
