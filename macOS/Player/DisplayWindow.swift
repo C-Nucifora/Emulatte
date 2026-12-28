@@ -248,7 +248,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   }
 
   @objc private func spaceChanged(_ notification: Notification? = nil) {
-    if !window.isOnActiveSpace { hiddenReason = .space }
+    if !window.isOnActiveSpace { inputWait.hiddenReason = .space }
   }
 
   @objc private func visibilityChanged(_ notification: Notification? = nil) {
@@ -261,7 +261,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
       surfaces.visibilityChanged(visible)
     }
     defer {
-      if visible != wasVisible { updateMessage(cause: hiddenReason) }
+      if visible != wasVisible { updateMessage(cause: inputWait.hiddenReason) }
     }
     if let subscriptions = WindowEvents.shared.update(self), wasVisible && !visible {
       if !subscriptions.contains(index) { frames.didUnsubscribe() }
@@ -277,7 +277,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
       // The window can still be seen, in Mission Control or as it is uncovered,
       // so it keeps its last picture. The layout may change while nobody
       // watches, so touches wait for the one that comes with the next frame.
-      hiddenReason = controls.editorIsFrontmost ? .editor : .uncover
+      inputWait.hiddenReason = controls.editorIsFrontmost ? .editor : .uncover
       spaceChanged()
       setSourceSize(.zero)
       frames.releaseLayoutKeepingPicture()
@@ -647,7 +647,6 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   private var launched = false
   private var hasFrame = false
   private static let inputLog = Logger(subsystem: "org.local.emulatte", category: "InputWait")
-  private var hiddenReason: InputWait.Reason = .uncover
   private var inputWait = InputWait()
   private var waitTask: Task<Void, Never>?
   private var paused = false
@@ -688,7 +687,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
       Self.inputLog.notice(
         "Input gap \(gap.reason.rawValue, privacy: .public) \(milliseconds) ms shown \(gap.showedMessage ? 1 : 0) rejected \(gap.rejectedClick ? 1 : 0)")
     }
-    let waiting = inputWait.showing
+    let waiting = inputWait.message
     if inputWait.deadline != previous {
       waitTask?.cancel()
       waitTask = nil
@@ -717,17 +716,17 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
       message.stringValue = "Opening \(window.title)…"
     } else if !hasFrame {
       message.stringValue = index == 0 ? "Waiting for Android System…" : "Waiting for \(window.title)…"
-    } else if waiting {
-      message.stringValue = "Waiting for Android…"
+    } else if let waiting {
+      if message.stringValue != waiting { message.stringValue = waiting }
     } else if needsKeyboardFocus {
       message.stringValue = "Click inside this window to type"
     }
-    message.isHidden = active && !waiting && !needsKeyboardFocus
-    if inputWait.announce {
+    message.isHidden = active && waiting == nil && !needsKeyboardFocus
+    if let announcement = inputWait.announcement(for: window.title) {
       NSAccessibility.post(
         element: window, notification: .announcementRequested,
         userInfo: [
-          .announcement: "Waiting for Android. Clicks in \(window.title) are ignored until it's ready.",
+          .announcement: announcement,
           .priority: NSAccessibilityPriorityLevel.medium.rawValue,
         ])
     }

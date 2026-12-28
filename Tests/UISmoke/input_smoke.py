@@ -501,6 +501,8 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     wait("Plum subscribed after closing the editor", lambda: uncovered(closing))
     wait("Plum is key after closing the editor", lambda: hid("focused", pid) == "yes")
     message = "Waiting for Android…"
+    retry = message + "\nClick again when the window is ready."
+    wait_messages = {message, retry}
     # Click without waiting for the ordinary half-second warning.
     # The following playback check counts every touch, including any queued
     # click that might leak through when the layout arrives.
@@ -509,10 +511,10 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     pointer("down", ignored)
     pointer("up", ignored)
     held = obs.observe(wait, "Plum explains the ignored click",
-                       lambda: texts("Plum", presence=True), lambda labels: message in labels)
+                       lambda: texts("Plum", presence=True), lambda labels: retry in labels)
     guest.call("test.release", port=port)
     obs.observe(wait, "Plum cleared the message after the editor closed",
-                lambda: texts("Plum"), lambda labels: message not in labels, before=held)
+                lambda: texts("Plum"), wait_messages.isdisjoint, before=held)
     # The subscription precedes layout delivery. The command needs a nonzero
     # input size, which the window restores on the first presented frame.
     wait("Plum ready for playback",
@@ -1069,7 +1071,7 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
             ("subscribed" in e for e in reversed(events())
              if [port] in (e.get("subscribed"), e.get("unsubscribed"))), None)
         last["key"] = bool(display_focus("Plum"))
-        last["waiting"] = message in texts("Plum")
+        last["waiting"] = not wait_messages.isdisjoint(texts("Plum"))
         if not last["key"]:
             last["input size from menu"] = "unavailable"
             return None
@@ -1087,7 +1089,7 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
         # The resize was held while the pointer tests used the old coordinates.
         # Give Plum typing focus once, then keep Shift down across the new layout.
         before = obs.observe(wait, "Plum ready before the new layout", lambda: texts("Plum"),
-                             lambda labels: message not in labels)
+                             wait_messages.isdisjoint)
         cursor = len(inputs())
         move(center)
         pointer("down", center)
@@ -1118,7 +1120,7 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
                            lambda labels: message in labels, before=before)
         guest.call("test.present", port=port)
         obs.observe(wait, "Plum removed the message after presentation", lambda: texts("Plum"),
-                    lambda labels: message not in labels, before=held)
+                    wait_messages.isdisjoint, before=held)
         if keys() != ["key 42 1"]:
             raise RuntimeError(f"Resize released Shift early: {keys()}")
     finally:
