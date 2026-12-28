@@ -930,8 +930,10 @@ packages. An empty trace is inconclusive. These observations omit app text.
 - **install-lock-pending** starts on the same clean guest. It sends the probe
   before locking and waits for the install question on display 0. The session
   and question must stay open under the PIN lock without installing anything.
-  After unlocking, the runner presses Back and expects `aborted`. Both cases
-  remove any unexpected probe installation and fail if it happened.
+  After unlocking, the runner waits for the lock screen to disappear and
+  the installer to have focus on display 0. It then presses Back and expects
+  `aborted`. Both cases refuse to start with an open install question on any
+  display. They remove any unexpected probe installation and fail if it happened.
 - **service-off** requires an empty Android accessibility service list. The
   runner checks the idle and active switch, removes the sole bridge entry
   from Android Settings and checks the revoked event, changed revision and

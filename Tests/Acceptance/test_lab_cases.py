@@ -1078,7 +1078,7 @@ class CasesTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Dalvik heap"):
             lab_limits.heap_in_use("No process found")
 
-    def install_with_existing_prompt(self, *, initially_open):
+    def install_with_existing_prompt(self, *, initially_open, display=0):
         apk = self.root / "EmulatteProbe.apk"
         apk.write_bytes(b"probe")
         opened = initially_open
@@ -1091,7 +1091,8 @@ class CasesTest(unittest.TestCase):
                 return "Active install sessions:\nFinalized install sessions:"
             if parts == ("dumpsys", "activity", "activities"):
                 history = "* Hist  #0: com.android.packageinstaller/.Install"
-                return "Display #0\n  " + (history if opened else "home")
+                header = "Display #0\n  home\nDisplay #7" if display == 7 else "Display #0"
+                return header + "\n  " + (history if opened else "home")
             if parts[:2] == ("am", "force-stop") and parts[-1] == lab_install.INSTALLER:
                 stopped.append(parts)
                 return ""
@@ -1112,15 +1113,15 @@ class CasesTest(unittest.TestCase):
         return stopped
 
     def test_install_refuses_existing_prompt_without_closing_it(self):
-        self.assertEqual(self.install_with_existing_prompt(initially_open=True), [])
+        for display in (0, 7):
+            with self.subTest(display=display):
+                self.assertEqual(self.install_with_existing_prompt(initially_open=True, display=display), [])
 
     def test_install_cleans_up_new_prompt_on_failure(self):
         self.assertEqual(self.install_with_existing_prompt(initially_open=False),
                          [("am", "force-stop", "--user", "0", lab_install.INSTALLER)])
 
-    def test_lock_before_install_and_during_confirmation(self):
-        self.assertIn("dumpsys package installs", self.preview("install-locked"))
-        self.assertIn("KEYCODE_BACK", self.preview("install-lock-pending"))
+    def run_install_case(self, case="install-lock-pending", fault=None):
         apk = self.root / "EmulatteProbe.apk"
         apk.write_bytes(b"probe")
         original = lab.Guest.request
@@ -1147,11 +1148,13 @@ class CasesTest(unittest.TestCase):
                 return
             self.assertEqual(fields, dict(package=lab_install.PROBE, parts=[dict(name="base.apk", size=5)],
                                           installPrompt=True))
-            active = prompt = True
+            active = fault != "no session"
+            prompt = True
             host, peer = socket.socketpair()
             try:
                 with host, peer, host.makefile("rb") as stream:
-                    reply(ok=True, event="installPrompt")
+                    if fault != "no event":
+                        reply(ok=True, event="installPrompt")
                     yield host, stream
             finally:
                 active = False
@@ -1164,12 +1167,13 @@ class CasesTest(unittest.TestCase):
             nonlocal prompt, installed, active, after_unlock, resumed
             if parts == ("input", "keyevent", "KEYCODE_SLEEP") and active:
                 self.assertEqual(peer.recv(5), b"probe")
-                installed = broken
+                installed = fault == "installed"
             if parts == ("input", "keyevent", "KEYCODE_BACK"):
                 self.assertFalse(self.sim.locked)
-                self.assertTrue(active and prompt and resumed)
-                active = prompt = False
-                reply(ok=False, code="aborted")
+                self.assertTrue(active and prompt and resumed and after_unlock >= 4)
+                if fault != "no reply":
+                    active = prompt = False
+                    reply(ok=False, code="aborted")
                 return ""
             if parts[:3] == ("pm", "list", "packages"):
                 return "package:" + lab_cases.PACKAGE + ("\npackage:" + lab_install.PROBE if installed else "")
@@ -1177,15 +1181,25 @@ class CasesTest(unittest.TestCase):
                 session = "appPackageName=" + lab_install.PROBE if active else ""
                 return f"Active install sessions:\n{session}\nFinalized install sessions:"
             if parts == ("dumpsys", "activity", "activities"):
-                if not prompt:
-                    return "Display #0\n  home"
-                # The installer resumes one observation after the PIN screen goes away.
+                # Resume precedes keyguard dismissal, which in turn precedes focus.
                 if after_unlock is not None:
-                    resumed = after_unlock > 0
+                    resumed = after_unlock > 0 and fault != "not resumed"
                     after_unlock += 1
-                return ("Display #0\n  * Hist  #0: com.android.packageinstaller/.Install\n"
-                        "  topResumedActivity=" + ("com.android.packageinstaller/.Install" if resumed else "null")
-                        + "\nDisplay #7\n  topResumedActivity=com.android.packageinstaller/.Install")
+                showing = self.sim.locked or (resumed and after_unlock == 2)
+                record = "ActivityRecord{1c3 u0 com.android.packageinstaller/.Install t35}"
+                history = f"    * Hist  #0: {record}" if prompt else ""
+                other = fault == "other display"
+                return (f"Display #0 (activities from top to bottom):\n"
+                        f"  topResumedActivity={record if resumed else 'null'}\n"
+                        f"  * Task{{bd #35}}\n{'' if other else history}\n"
+                        f"Display #7 (activities from top to bottom):\n"
+                        f"  topResumedActivity={record}\n{history if other else ''}\n"
+                        f"  Resumed activities in task display areas (from top to bottom):\n"
+                        f"    Resumed: {record}\n  mKeyguardShowing={str(showing).lower()}")
+            if parts == ("dumpsys", "window", "displays"):
+                self.assertGreaterEqual(after_unlock, 3)
+                window = "com.android.packageinstaller/.Install" if after_unlock >= 4 else "Keyguard"
+                return f"Display: mDisplayId=0\n  mCurrentFocus=Window{{abc u0 {window}}}"
             if parts == ("input", "keyevent", "KEYCODE_WAKEUP") and self.sim.locked:
                 return ""
             if parts[:2] == ("am", "force-stop") and parts[-1] == lab_install.INSTALLER:
@@ -1196,17 +1210,72 @@ class CasesTest(unittest.TestCase):
                 return "Success"
             return self.adb(args, command, *parts)
 
-        with patch("lab_install.temporary_pin", pin), patch("lab_pin.adb", shell), \
-                patch.object(lab.Guest, "request", request):
-            broken = False
-            rows = self.run_cases("install-locked", "--probe", str(apk))
-            self.assertTrue(any(r.get("code") == "locked" for r in rows))
-            rows = self.run_cases("install-lock-pending", "--probe", str(apk))
-            self.assertTrue(any(r.get("code") == "aborted" for r in rows))
-            broken = True
-            with self.assertRaisesRegex(ValueError, "installed under the PIN"):
-                self.run_cases("install-lock-pending", "--probe", str(apk))
+        with ExitStack() as stack:
+            stack.enter_context(patch("lab_install.temporary_pin", pin))
+            stack.enter_context(patch("lab_pin.adb", shell))
+            stack.enter_context(patch.object(lab.Guest, "request", request))
+            if fault in ("no session", "other display", "not resumed"):
+                clock = stack.enter_context(patch("lab_pin.time"))
+                clock.monotonic.side_effect = range(0, 1000, 100)
+            if fault in ("no event", "no reply"):
+                receive = lab_install.receive
+
+                def read(stream):
+                    if fault == "no event" or after_unlock is not None:
+                        raise socket.timeout("timed out")
+                    return receive(stream)
+
+                stack.enter_context(patch("lab_install.receive", read))
+            return self.run_cases(case, "--probe", str(apk))
+
+    def test_only_installer_focus_on_primary_display_counts(self):
+        primary = "Display: mDisplayId=0\n  mCurrentFocus=null\n"
+        other = "Display: mDisplayId=7\n  mCurrentFocus=Window{abc u0 com.android.packageinstaller/.Install}"
+        self.assertIsNone(lab_install.focused_installer(primary + other))
+        self.assertIsNone(lab_install.focused_installer("mTopFocusedDisplayId=7\n" + other.replace("Id=7", "Id=0")))
+        self.assertIsNone(lab_install.focused_installer(other.replace("Id=7", "Id=0").replace("installer/", "installer2/")))
+
+    def test_lock_before_install_and_during_confirmation(self):
+        self.assertIn("dumpsys package installs", self.preview("install-locked"))
+        self.assertIn("KEYCODE_BACK", self.preview("install-lock-pending"))
+        rows = self.run_install_case("install-locked")
+        self.assertTrue(any(r.get("code") == "locked" for r in rows))
+        rows = self.run_install_case()
+        self.assertEqual([r["stage"] for r in rows if r.get("event") == "install-stage"],
+                         ["transfer done", "question seen", "locked", "question still present",
+                          "unlocked", "installer resumed", "Back sent", "reply received"])
+        back, = [r for r in rows if r.get("stage") == "Back sent"]
+        self.assertEqual(back["focused_window"], "com.android.packageinstaller/.Install")
+        self.assertTrue(any(r.get("code") == "aborted" for r in rows))
+        with self.assertRaisesRegex(ValueError, "installed under the PIN"):
+            self.run_install_case(fault="installed")
         self.assertFalse(self.sim.locked)
+
+    def test_install_timeout_distinguishes_session_display_and_resume(self):
+        for fault, session, displays in (("no session", False, [0]), ("other display", True, [7]),
+                                         ("not resumed", True, [0])):
+            with self.subTest(fault=fault), patch("lab.emit") as emit:
+                with self.assertRaisesRegex(TimeoutError, "Last observation"):
+                    self.run_install_case(fault=fault)
+                row, = [c.kwargs for c in emit.call_args_list if c.kwargs.get("stage") == "timeout"]
+                self.assertEqual(row["session_active"], session)
+                self.assertEqual(row["prompt_displays"], displays)
+                self.assertFalse(row["resumed_on_0"])
+                self.assertFalse(row["keyguard_showing"])
+                self.assertEqual(row["connection"], "quiet")
+                self.assertEqual(row["waiting_for"], "installer resume on display 0 after unlock"
+                                 if fault == "not resumed" else "display 0 question")
+
+    def test_install_socket_timeouts_identify_the_missing_frame(self):
+        for fault, name in (("no event", "installPrompt event"), ("no reply", "install reply after Back")):
+            with self.subTest(fault=fault), patch("lab.emit") as emit:
+                with self.assertRaisesRegex(TimeoutError, name):
+                    self.run_install_case(fault=fault)
+                rows = [c.kwargs for c in emit.call_args_list if c.kwargs.get("stage")]
+                self.assertEqual(rows[-2]["stage"], "transfer done" if fault == "no event" else "Back sent")
+                self.assertEqual(rows[-1]["waiting_for"], name)
+                self.assertTrue(rows[-1]["session_active"])
+                self.assertEqual(rows[-1]["prompt_displays"], [0])
 
     def test_pin_and_picker(self):
         original = Service.stream
