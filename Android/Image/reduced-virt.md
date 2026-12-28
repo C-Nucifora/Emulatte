@@ -3,8 +3,9 @@
 Keep the full Android Virtualization Framework (AVF) in normal builds.
 The optional source patch selects AOSP's smaller `com.android.virt` only for
 `aosp_player_cf_arm64`. The Mac hypervisor, normal CI repack and other
-products stay unchanged. A private repack passed the checks below.
-Both source builds still need testing.
+products stay unchanged. Both private repacks booted. The reduced one
+failed [a vendor requirement](#vendor-compatibility). Both source builds
+still need testing.
 
 ## What changes
 
@@ -97,6 +98,32 @@ Check those per-test statuses when repeating it. An assumption skip
 (`-4`) can also produce an `OK` summary. This one test establishes that
 the VM manager lookup returned null. Full CTS and upgrades remain untested.
 
+## Vendor compatibility
+
+On 29 December 2026 we repeated the check on two fresh data disks and
+ran two methods from `MicrodroidTestApp.CTS.apk` in the same ARM suite.
+Both guests reported `ro.vendor.api_level=202604`. We selected each
+method directly with AndroidJUnitRunner. The [normal suite filters](https://android.googlesource.com/platform/packages/modules/Virtualization/+/52a278e3355aeffb1bd87e355a17a76a75d228a6/tests/testapk/Android.bp#183)
+select CDD tests for CTS and vendor requirements for VTS.
+
+| Method | Full phone | Reduced phone |
+| --- | --- | --- |
+| `MicrodroidCapabilitiesTest#avfIsRequired` | Passed | Failed with `Device doesn't support AVF` |
+| `MicrodroidCapabilitiesTest#supportForProtectedOrNonProtectedVms` | Skipped on ARM64 Cuttlefish | Skipped on ARM64 Cuttlefish |
+| `NoMicrodroidTest#testVirtualMachineManagerLookupReturnsNull` | Skipped because AVF is advertised | Passed |
+
+The [vendor test](https://android.googlesource.com/platform/packages/modules/Virtualization/+/52a278e3355aeffb1bd87e355a17a76a75d228a6/tests/testapk/src/java/com/android/microdroid/test/MicrodroidCapabilitiesTest.java#67)
+checks for the feature from vendor API level 202404 onwards.
+Its [exemptions](https://android.googlesource.com/platform/packages/modules/Virtualization/+/52a278e3355aeffb1bd87e355a17a76a75d228a6/tests/libs/device/src/java/com/android/microdroid/test/device/MicrodroidDeviceTestBase.java#610)
+cover watches, Automotive and Leanback. The ARM64 Cuttlefish exclusion
+applies to the separate VM capability check. Passing the feature test
+alone says nothing about whether nested VMs work on this Mac.
+
+Keep the full phone as the baseline. Treat the reduced phone's
+`VSR-7.1-001.004` failure as an open compatibility issue. These direct
+checks establish neither suite certification nor
+[redistribution rights](../../Docs/Licences.md#the-virtualisation-module).
+
 ## Build two separate targets
 
 Use the [pinned checkout and normal patches](README.md#install-the-product-and-both-patches).
@@ -187,7 +214,8 @@ for a full build, which also checks the files inside Microdroid.
   and a fresh private data disk for each build. Check boot, unlock, the
   guest connection and a stable system server across a restart. Run the
   [AOSP test for a device without AVF](https://android.googlesource.com/platform/packages/modules/Virtualization/+/52a278e3355aeffb1bd87e355a17a76a75d228a6/tests/no_avf/src/com/android/nomicrodroid/test/NoMicrodroidTest.java#42)
-  on the reduced guest. Confirm it ran and passed.
+  on the reduced guest. Confirm it ran and passed. Repeat the
+  [vendor checks](#vendor-compatibility) on both builds and record skips.
 - Confirm the table above. Verify that both builds retain the AppSearch
   module and `com.android.appsearch.apk`. Run the standalone
   [AppSearch check](../../Tests/Lab/README.md#check-appsearch) through

@@ -240,6 +240,9 @@ The [source comparison](../Android/Image/reduced-virt.md) keeps the framework
 and asks AOSP to leave out Microdroid, both of its kernels and U-Boot.
 The three outer files above total 43,576,488 bytes (41.6 MiB). That includes
 the crash dump kernel inside the system image. Download sizes will differ.
+The reduced phone booted and passed the AppSearch check but failed
+[Android's AVF vendor requirement](../Android/Image/reduced-virt.md#vendor-compatibility)
+in a private test. Keep the full module as the default.
 
 Keep source and notices for every distributed build that contains those
 binaries, including older releases. Only drop them from the list for a new
