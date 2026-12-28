@@ -8,7 +8,7 @@ import os
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 from zipfile import ZipFile
@@ -16,6 +16,8 @@ from zipfile import ZipFile
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "Android/Image/release"))
 import notices
+
+CREDITS = b"WebView credits\r\n\xff"
 
 
 def put(path, data):
@@ -66,12 +68,10 @@ class NoticeTests(unittest.TestCase):
                 notices.main(args)
             command.assert_not_called()
 
-    def test_webview_credits_use_the_verified_product_and_original_output_path(self):
+    def webview_report(self, *args):
         folder = self.fs / "images"
         for name in notices.kernel.IMAGES:
             put(folder / name, b"image")
-        name = "/product/app/webview/webview.apk"
-        output = self.fs.resolve() / "credits.bin"
 
         def unpack(command, destination, image):
             self.assertEqual(command, "fsck.erofs")
@@ -84,22 +84,110 @@ class NoticeTests(unittest.TestCase):
 
         def extract(apk, path):
             self.assertEqual(apk.read_bytes(), b"test WebView")
-            self.assertEqual(path, output)
-            return {"entries": 3, "apk": str(apk)}
+            with path.open("xb") as stream:
+                stream.write(CREDITS)
+            return {"entries": 3, "apk": str(apk), "output": str(path), "htmlBytes": len(CREDITS),
+                    "htmlSha256": hashlib.sha256(CREDITS).hexdigest()}
 
         self.addCleanup(os.chdir, Path.cwd())
         os.chdir(self.fs)
+        original = Path.cwd()
         stdout = io.StringIO()
         with patch.dict(os.environ), redirect_stdout(stdout), patch.object(notices.compare, "tools") as tools, \
                 patch.object(notices.compare, "verified_boot") as verify, \
                 patch.object(notices.compare, "out", side_effect=unpack), \
                 patch.object(notices.webview_credits, "inspect", side_effect=extract):
-            notices.main([str(folder), "--webview-credits", output.name])
+            env = dict(os.environ)
+            try:
+                notices.main([str(folder), *args])
+            finally:
+                self.assertEqual(Path.cwd(), original)
+                for key in ("HOME", "TMPDIR", "TZ", "JAVA_HOME", "PATH"):
+                    self.assertEqual(os.environ.get(key), env.get(key), key)
         verify.assert_called_once()
         self.assertTrue(tools.call_args.kwargs["offline"])
         report = json.loads(stdout.getvalue())
-        self.assertEqual(report["webviewCredits"], {"entries": 3, "apk": name})
+        self.assertEqual(report["webviewCredits"]["apk"], "/product/app/webview/webview.apk")
+        self.assertEqual(report["webviewCredits"]["entries"], 3)
         self.assertNotIn("sdkPayload", report)
+        return report
+
+    def test_webview_credits_use_the_verified_product_and_original_output_path(self):
+        output = self.fs.resolve() / "credits.bin"
+        report = self.webview_report("--webview-credits", output.name)
+        self.assertEqual(report["webviewCredits"]["output"], str(output))
+        self.assertEqual(output.read_bytes(), CREDITS)
+        self.assertNotIn("supplementalNotices", report)
+
+    def test_supplemental_notices_match_the_image_and_only_the_named_files(self):
+        output = self.fs.resolve() / "review"
+        report = self.webview_report("--supplemental-notices", output.name)
+        self.assertEqual(report["supplementalNotices"], str(output / "manifest.json"))
+        self.assertEqual(report["webviewCredits"]["output"], str(output / "webview-credits.bin"))
+        manifest = json.loads((output / "manifest.json").read_bytes())
+        self.assertEqual(manifest["identity"], notices.compare.identity(self.fs / "images"))
+        self.assertEqual(manifest["identity"], report["identity"])
+        self.assertEqual(manifest["webviewCredits"], report["webviewCredits"] | {"output": "webview-credits.bin"})
+        self.assertIn("review only", manifest["scope"])
+        expected = {name: (ROOT / name).read_bytes() for name in (
+            "Android/GuestService/LICENSE", "ThirdParty/Android/Protobuf/LICENSE",
+            "ThirdParty/Android/Protobuf/LICENSE-APACHE", "ThirdParty/Android/Protobuf/NOTICE")}
+        expected["webview-credits.bin"] = CREDITS
+        self.assertEqual({p.relative_to(output).as_posix() for p in output.rglob("*") if p.is_file()},
+                         expected.keys() | {"manifest.json"})
+        self.assertEqual(manifest["files"], {name: {"sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
+                                             for name, data in expected.items()})
+        for name, data in expected.items():
+            self.assertEqual((output / name).read_bytes(), data)
+
+    def test_supplemental_notices_require_a_new_directory_outside_the_image_and_checkout(self):
+        images = self.fs / "images"
+        images.mkdir()
+        alias = self.fs / "alias"
+        alias.symlink_to(images, target_is_directory=True)
+        existing = self.fs / "existing"
+        existing.mkdir()
+        link = self.fs / "link"
+        link.symlink_to(self.fs / "missing")
+        for output in (images / "review", alias / "review", ROOT / "review", existing, link):
+            with self.subTest(output=output), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+                notices.main([str(images), "--supplemental-notices", str(output)])
+            self.assertEqual(error.exception.code, 2)
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(list(existing.iterdir()), [])
+
+    def test_changed_licence_leaves_no_partial_review_or_staging_directory(self):
+        name = "ThirdParty/Android/Protobuf/NOTICE"
+        with patch.dict(notices.SUPPLEMENTS, {name: "0" * 64}), self.assertRaisesRegex(ValueError, name):
+            self.webview_report("--supplemental-notices", "review")
+        self.assertFalse((self.fs / "review").exists())
+        self.assertEqual(list(self.fs.glob(".notices-*")), [])
+
+    def test_linked_licence_directory_is_rejected_even_if_the_bytes_match(self):
+        checkout = self.fs / "checkout"
+        checkout.mkdir()
+        (checkout / "Android").symlink_to(ROOT / "Android", target_is_directory=True)
+        with patch.object(notices, "CHECKOUT", checkout), self.assertRaisesRegex(ValueError, "GuestService/LICENSE"):
+            self.webview_report("--supplemental-notices", "review")
+        self.assertFalse((self.fs / "review").exists())
+
+    def test_a_directory_created_during_the_scan_is_not_replaced(self):
+        output = self.fs / "review"
+
+        def identify(folder):
+            output.mkdir(exist_ok=True)
+            return "same"
+
+        with patch.object(notices.compare, "identity", side_effect=identify), self.assertRaises(FileExistsError):
+            self.webview_report("--supplemental-notices", "review")
+        self.assertEqual(list(output.iterdir()), [])
+        self.assertEqual(list(self.fs.glob(".notices-*")), [])
+
+    def test_changed_images_stop_the_export(self):
+        with patch.object(notices.compare, "identity", side_effect=["original", "changed"]), \
+                self.assertRaisesRegex(ValueError, "release images changed"):
+            self.webview_report("--supplemental-notices", "review")
+        self.assertFalse((self.fs / "review").exists())
 
     def test_exact_paths_across_all_five_program_directories(self):
         for folder in notices.PROGRAMS:

@@ -454,6 +454,29 @@ length and hash of the original HTML. Treat the saved bytes as data. Review
 the licence texts and the actual [WebView dependencies](../../../Docs/Licences.md#android-image)
 before distributing them.
 
+### Collect supplemental notices
+
+To review the WebView credits alongside the guest service licence and the
+Protobuf and Guava notices, choose a new directory outside both the checkout
+and the image folder. Use the same offline tools as above. Add
+`--compare-sdk` when the original target files are in the cache.
+
+```sh
+Android/Image/release/notices.py "$RELEASE" --work "$HOME/emulatte-release" \
+  --compare-sdk --supplemental-notices "$RELEASE.review" > "$RELEASE.notices.json"
+```
+
+The command checks the four licence and notice files against their pinned
+hashes. It saves them under their repository paths and writes the WebView
+credits to `webview-credits.bin`. Use either this option or
+`--webview-credits` in one run. The new directory's `manifest.json` records
+the identity of the nine images and each file's size and SHA-256. The
+command refuses an existing directory.
+
+Keep the original partition, app and APEX notices. Before distributing
+the image, confirm permission and meet the
+[source and relinking requirements](../../../Docs/Licences.md#what-a-binary-distribution-of-the-image-has-to-provide).
+
 ### Trace SDK library inputs
 
 Use the [SPDX inventory](https://ci.android.com/builds/submitted/17174557/aosp_cf_arm64_only_phone-userdebug/1/raw/sbom/sbom.spdx.json)

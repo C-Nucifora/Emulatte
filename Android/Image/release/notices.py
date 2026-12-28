@@ -10,7 +10,7 @@ import re
 import subprocess
 import sys
 import tempfile
-from contextlib import redirect_stdout
+from contextlib import ExitStack, redirect_stdout
 from pathlib import Path
 from xml.etree import ElementTree as ET
 from zipfile import BadZipFile, ZipFile
@@ -23,10 +23,18 @@ import sdk_payload
 import webview_credits
 from notice_index import SDK, index
 
+CHECKOUT = compare.HERE.parents[2]
 ROOTS = {"system": "system/system", "system_ext": "system_ext", "product": "product", "vendor": "vendor"}
 PROGRAMS = ("bin", "lib", "lib64", "app", "priv-app")
 APEX_NOTICE = "assets/NOTICE.html.gz"
 LGPL = re.compile(rb"\bGNU\s+(?:LESSER|LIBRARY)\s+GENERAL\s+PUBLIC\s+LICENSE\b")
+APACHE_SHA256 = "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+SUPPLEMENTS = {
+    "Android/GuestService/LICENSE": APACHE_SHA256,
+    "ThirdParty/Android/Protobuf/LICENSE": "6e5e117324afd944dcf67f36cf329843bc1a92229a8cd9bb573d7a83130fea7d",
+    "ThirdParty/Android/Protobuf/LICENSE-APACHE": APACHE_SHA256,
+    "ThirdParty/Android/Protobuf/NOTICE": "507c830f3e63286338675eff5d4c3e28e66cc6052e9d3a2a06ed1daa70ab9395",
+}
 
 
 def apex_notice(path):
@@ -90,25 +98,76 @@ def inventory(fs, identity):
     return result
 
 
+def save_credits(fs, output):
+    name = "/product/app/webview/webview.apk"
+    apk = sdk_payload.installed_path(fs, name, "files")
+    credits = webview_credits.inspect(apk, output)
+    credits["apk"] = name
+    return credits
+
+
+def export_supplements(fs, directory, identity):
+    """Stage the files beside the destination so one rename publishes the set."""
+    with tempfile.TemporaryDirectory(dir=directory.parent, prefix=".notices-") as tmp:
+        stage = Path(tmp)
+        filename = "webview-credits.bin"
+        credits = save_credits(fs, stage / filename)
+        credits["output"] = filename
+        files = {filename: {"sha256": credits["htmlSha256"], "bytes": credits["htmlBytes"]}}
+        for name, expected in SUPPLEMENTS.items():
+            source = CHECKOUT / name
+            if source.resolve(strict=True) != source or not source.is_file():
+                raise ValueError(f"expected a regular licence file at {name}")
+            data = source.read_bytes()
+            if hashlib.sha256(data).hexdigest() != expected:
+                raise ValueError(f"SHA-256 mismatch for {name}")
+            path = stage / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+            files[name] = {"sha256": expected, "bytes": len(data)}
+        manifest = {
+            "kind": "emulatte-image-supplemental-notices", "format": 1, "identity": identity,
+            "scope": "For review only. These files do not establish permission to distribute the image.",
+            "webviewCredits": credits, "files": files,
+        }
+        (stage / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        # Another export may have finished while we unpacked the image.
+        if os.path.lexists(directory):
+            raise FileExistsError(f"{directory} already exists")
+        stage.rename(directory)
+    return credits | {"output": str(directory / filename)}
+
+
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("release", type=Path, help="folder holding the nine release images")
     parser.add_argument("--work", type=Path, help="release.py work directory, by default the release's parent")
     parser.add_argument("--compare-sdk", action="store_true",
                         help="compare SDK notice paths with cached Android target files offline")
-    parser.add_argument("--webview-credits", type=Path, metavar="FILE",
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument("--webview-credits", type=Path, metavar="FILE",
                         help="save the verified WebView credits to a new file offline")
+    output.add_argument("--supplemental-notices", type=Path, metavar="DIR",
+                        help="save verified WebView credits and Android licences offline for review "
+                             "in a new directory outside the release and repository")
     args = parser.parse_args(argv)
     folder = args.release.resolve(strict=True)
     work = (args.work or folder.parent).resolve(strict=True)
-    if work.is_relative_to(compare.HERE.parents[2]):
+    if work.is_relative_to(CHECKOUT):
         parser.error("choose a work directory outside the repository")
     build, target = remix.DEFAULT_BUILD, remix.DEFAULT_TARGET
     cache = work / "cache" / f"{build}-{target}"
     credits = args.webview_credits.absolute() if args.webview_credits else None
     if credits and credits.parent.resolve().is_relative_to(folder):
         parser.error("save WebView credits outside the release folder")
-    offline = args.compare_sdk or credits is not None
+    directory = args.supplemental_notices
+    if directory:
+        directory = directory.parent.resolve(strict=True) / directory.name
+        if directory.is_relative_to(folder) or directory.is_relative_to(CHECKOUT):
+            parser.error("save supplemental notices outside the release folder and repository")
+        if os.path.lexists(directory):
+            parser.error(f"{directory} already exists")
+    offline = args.compare_sdk or credits is not None or directory is not None
     if offline:
         kernel.check_images(folder)
         identity = compare.identity(folder)
@@ -116,7 +175,15 @@ def main(argv):
         pins, _, target_file = remix.pins(argparse.Namespace(build=build, target=target, guest_only=False))
         archive = cache / target_file
         remix.fetch(archive, *pins[target_file], offline=True)
-    with tempfile.TemporaryDirectory(dir=work, prefix="notices-") as tmp:
+    with tempfile.TemporaryDirectory(dir=work, prefix="notices-") as tmp, ExitStack() as restore:
+        # The tools run from the scratch directory and prepend their own JDK to PATH.
+        # Leave it before cleanup, including when a licence or image check fails.
+        restore.callback(os.chdir, Path.cwd())
+        for key in ("HOME", "TMPDIR", "TZ", "JAVA_HOME", "PATH"):
+            if key in os.environ:
+                restore.callback(os.environ.__setitem__, key, os.environ[key])
+            else:
+                restore.callback(os.environ.pop, key, None)
         os.chdir(tmp)
         os.environ.update(HOME=tmp, TMPDIR=tmp, TZ="UTC")
         with redirect_stdout(sys.stderr):
@@ -132,12 +199,11 @@ def main(argv):
             report["targetFilesSha256"] = pins[target_file][0]
         if offline and compare.identity(folder) != identity:
             raise ValueError("release images changed during the comparison")
-        if credits:
-            name = "/product/app/webview/webview.apk"
-            apk = sdk_payload.installed_path(fs, name, "files")
-            report["webviewCredits"] = webview_credits.inspect(apk, credits)
-            report["webviewCredits"]["apk"] = name
-        os.chdir(work)
+        if directory:
+            report["webviewCredits"] = export_supplements(fs, directory, identity)
+            report["supplementalNotices"] = str(directory / "manifest.json")
+        elif credits:
+            report["webviewCredits"] = save_credits(fs, credits)
     print(json.dumps(report, indent=2))
 
 
