@@ -48,11 +48,29 @@ public struct ImageSession: ImageTransport {
     defer { bytes.task.cancel() }
     guard let http = reply as? HTTPURLResponse, http.url?.scheme == "https"
     else { throw ImageStoreError.insecureURL }
-    var remaining = try response(http)
+    try await Self.receive(bytes, limit: response(http), body: body)
+  }
+
+  static func receive<Bytes: AsyncSequence>(
+    _ bytes: Bytes, limit: Int, body: (Data) throws -> Void
+  ) async throws where Bytes.Element == UInt8 {
+    var remaining = limit
     guard remaining >= 0 else { throw ImageStoreError.tooLarge }
     var buffer = [UInt8]()
     buffer.reserveCapacity(min(bufferSize, remaining))
-    for try await byte in bytes {
+    var iterator = bytes.makeAsyncIterator()
+    while true {
+      let byte: UInt8
+      do {
+        guard let next = try await iterator.next() else { break }
+        byte = next
+      } catch let error as URLError where DownloadRetry.passingCodes.contains(error.code) {
+        // Even a connection that drops before one full buffer can advance a
+        // range request. Never retry a failed body callback here.
+        try Task.checkCancellation()
+        if !buffer.isEmpty { try body(Data(buffer)) }
+        throw error
+      }
       if remaining == 0 {
         try body(Data([byte]))
         throw ImageStoreError.tooLarge
@@ -117,7 +135,9 @@ struct Downloader: Sendable {
         try await get("chunks/" + url.lastPathComponent, offset: count) { reply in
           switch reply.statusCode {
           case 200:
-            try output.truncate(atOffset: 0)
+            // The server ignored Range. Overwrite the prefix as data arrives
+            // so another disconnect doesn't erase the progress already on disk.
+            try output.seek(toOffset: 0)
             count = 0
           case 206:
             let expected = "bytes \(count)-\(chunk.compressedSize - 1)/\(chunk.compressedSize)"

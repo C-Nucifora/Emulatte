@@ -48,6 +48,32 @@ private final class Recording: ImageTransport {
 
 @Suite("Hostile HTTPS server")
 struct HostileServerTests {
+  @Test func shortDisconnectDeliversTheBufferedBytesOnce() async throws {
+    let (stream, sender) = AsyncThrowingStream.makeStream(of: UInt8.self)
+    sender.yield(42)
+    sender.yield(17)
+    sender.finish(throwing: URLError(.networkConnectionLost))
+    var received = [Data]()
+    await #expect(throws: URLError(.networkConnectionLost)) {
+      try await ImageSession.receive(stream, limit: 3) { received.append($0) }
+    }
+    #expect(received == [Data([42, 17])])
+  }
+
+  @Test func aFailedWriteDoesNotReplayTheBuffer() async throws {
+    let (stream, sender) = AsyncThrowingStream.makeStream(of: UInt8.self)
+    sender.yield(42)
+    sender.finish()
+    var writes = 0
+    await #expect(throws: URLError(.timedOut)) {
+      try await ImageSession.receive(stream, limit: 1) { _ in
+        writes += 1
+        throw URLError(.timedOut)
+      }
+    }
+    #expect(writes == 1)
+  }
+
   private func startServer(in fixture: Fixture, input: Pipe? = nil) throws -> (Process, Int, Data) {
     try fixture.run([
       "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "tls.pem", "-out",

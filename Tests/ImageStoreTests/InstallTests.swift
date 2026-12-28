@@ -184,6 +184,32 @@ struct InstallTests {
     #expect(await server.requests.chunks.count == 3)
   }
 
+  @Test func ignoredRangeAndDisconnectKeepTheSavedPrefix() async throws {
+    let fixture = try Fixture()
+    var server = try fixture.make()
+    let name = server.firstChunk
+    let part = fixture.storeRoot.appending(path: "Chunks/" + name + ".part")
+    let prefix = try #require(server.files[name]).prefix(20)
+    try FileManager.default.createDirectory(at: part.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try prefix.write(to: part)
+
+    server.ignoreRange = true
+    server.disconnect = true
+    let store = fixture.store(server)
+    await #expect(throws: ImageStoreError.download) { try await store.install(from: base) }
+    #expect(try Data(contentsOf: part) == prefix)
+
+    server.ignoreRange = false
+    server.disconnect = false
+    server.requests = Requests()
+    let reopened = fixture.store(server)
+    _ = try await reopened.install(from: base)
+    let first = await server.requests.chunks.first
+    #expect(first?.url?.lastPathComponent == name)
+    #expect(first?.value(forHTTPHeaderField: "Range") == "bytes=20-")
+    try fixture.check(reopened, sequence: 1)
+  }
+
   @Test(arguments: [
     (408, 6), (429, 6), (500, 6), (503, 6), (599, 6),
     (302, 3), (403, 3), (404, 3), (410, 3),
