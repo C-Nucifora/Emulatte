@@ -1,0 +1,41 @@
+Android Terminal guest media
+VmTerminalApp.apk, assets/cidata.iso, arm64 build 16043602
+SHA-256 8f87aa36f09cb11b1014a971f05e970088d24e0f5c616f983c6d0cf069234cd6
+
+Guest setup files
+
+Android packages/modules/Virtualization at 52a278e3355aeffb1bd87e355a17a76a75d228a6
+build/debian/cloud-init_config
+
+See AVF/NOTICE for the Android Open Source Project notice and
+Android/GuestService/LICENSE for the Apache License, Version 2.0.
+
+root_files/etc/systemd/system/ttyd_vsock_bridge.path
+# Copyright 2026 The Android Open Source Project
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS-IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+root_files/etc/systemd/user/weston.service
+root_files/etc/systemd/user/weston.socket
+
+Android adapted these units from the examples in the Weston guide,
+doc/sphinx/toc/running-weston.rst. See Weston/COPYING for the copyright
+and permission notice from Weston at 015b3b4d4c05da44a22349ea6e651d1a8f678c59.
+
+Runtime libraries under review
+
+All nine other arm64 binaries in this image depend on libc_musl.so.
+musl/COPYRIGHT comes from Android external/musl at
+c2f20d4cea847d485c2921e289bfc30ccc28c204. The exact guest build manifest
+is still missing. Check that revision and the additional source notices
+for each linked component before distributing the media.

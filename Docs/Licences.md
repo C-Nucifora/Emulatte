@@ -271,9 +271,22 @@ by their ELF dependency entries are present in the ISO. The
 [offline inventory](../Android/Image/release/README.md#find-nested-vm-components-in-a-signed-image)
 reports the path, size and SHA-256 of each ELF file.
 
-All nine other ELF files depend on `libc_musl.so`. Include the matching
-[musl copyright file](https://android.googlesource.com/platform/external/musl/+/c2f20d4cea847d485c2921e289bfc30ccc28c204/COPYRIGHT)
-and check the individual source notices. The Android 17
+The remaining 28 files match Android's
+[guest setup files](https://android.googlesource.com/platform/packages/modules/Virtualization/+/52a278e3355aeffb1bd87e355a17a76a75d228a6/build/debian/cloud-init_config/).
+The [packager](https://android.googlesource.com/platform/packages/modules/Virtualization/+/52a278e3355aeffb1bd87e355a17a76a75d228a6/build/debian/cidata-iso-package.go#130)
+filled in the instance ID in `meta-data`. The other 27 match byte for byte.
+[Android adapted](https://android.googlesource.com/platform/packages/modules/Virtualization/+/918b2d145fd3050f9f57f8d62dae4fd20dc743f9)
+`weston.service` and `weston.socket` from the
+[Weston guide](https://gitlab.freedesktop.org/wayland/weston/-/blob/015b3b4d4c05da44a22349ea6e651d1a8f678c59/doc/sphinx/toc/running-weston.rst#L214-255).
+Keep the [Terminal notices](../ThirdParty/Android/Terminal/NOTICE),
+[Android notice](../ThirdParty/Android/Terminal/AVF/NOTICE),
+[Apache licence](../Android/GuestService/LICENSE) and
+[Weston permission notice](../ThirdParty/Android/Terminal/Weston/COPYING) together.
+
+All nine other ELF files depend on `libc_musl.so`. The export includes the
+[musl copyright file](../ThirdParty/Android/Terminal/musl/COPYRIGHT) from the
+[Android 17 source tree](https://android.googlesource.com/platform/external/musl/+/c2f20d4cea847d485c2921e289bfc30ccc28c204/COPYRIGHT)
+for review. Confirm the guest revision and check individual source notices. The
 [runtime build](https://android.googlesource.com/platform/external/musl/+/c2f20d4cea847d485c2921e289bfc30ccc28c204/Android.bp#231)
 also links Bionic and LLVM code. The
 [manager build](https://android.googlesource.com/platform/packages/modules/Virtualization/+/52a278e3355aeffb1bd87e355a17a76a75d228a6/guest/linux_vm_manager/Android.bp)
@@ -410,7 +423,7 @@ Four apps in the signed image define classes under `androidx.datastore.preferenc
 
 [DataStore relocates](https://android.googlesource.com/platform/frameworks/support/+/8329e1710673387e10337b78081156f49378de9b/datastore/datastore-preferences-external-protobuf/build.gradle#33) Protobuf Java Lite 4.33.5. All 539 class files in its library matched after relocation. The [full licence](../ThirdParty/Android/Protobuf/LICENSE) matches both the [AndroidX prebuilt](https://android.googlesource.com/platform/prebuilts/androidx/external/+/2af7753093ea53bd5add598cb275c32c1b489d3a/com/google/protobuf/LICENSE) and [Protobuf v33.5](https://github.com/protocolbuffers/protobuf/blob/b6f9284da830b69be787732ffdaa35049d20a088/LICENSE). Preserve it with the [notices](../ThirdParty/Android/Protobuf/NOTICE) and [Apache licence](../ThirdParty/Android/Protobuf/LICENSE-APACHE) for Guava code in [Utf8](https://github.com/protocolbuffers/protobuf/blob/b6f9284da830b69be787732ffdaa35049d20a088/java/core/src/main/java/com/google/protobuf/Utf8.java#L199) and [ByteString](https://github.com/protocolbuffers/protobuf/blob/b6f9284da830b69be787732ffdaa35049d20a088/java/core/src/main/java/com/google/protobuf/ByteString.java#L235). Include these files with the image documentation. The Mac packager does not add them.
 
-The [supplemental notice export](../Android/Image/release/README.md#collect-supplemental-notices) collects these files, the libfuse, kernel and bootloader notices, the guest service licence and the signed image's WebView credits for review. Its manifest records the image identity and digests for all 25 files. Only the WebView credits come from the supplied image. Check the other files against the final build and keep the original notices. Source and relinking requirements still apply.
+The [supplemental notice export](../Android/Image/release/README.md#collect-supplemental-notices) collects these files, the libfuse, kernel, bootloader and Terminal notices, the guest service licence and the signed image's WebView credits for review. Its manifest records the image identity and each file's digest. Only the WebView credits come from the supplied image. Check the other files against the final build and keep the original notices. Source and relinking requirements still apply.
 
 All 51 installed apps whose build paths reached `androidx.concurrent:concurrent-futures:1.4.0-alpha01` retained its exact JetBrains notice for `kotlinx.coroutines`. The one other app on those paths was absent. Preserve the embedded notices.
 

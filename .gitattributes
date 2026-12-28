@@ -4,6 +4,9 @@
 Tools/Engine/moltenvk-patches/*.patch whitespace=-blank-at-eol,-space-before-tab
 # Keep the upstream licence bytes, including the final blank lines in the exceptions.
 ThirdParty/Android/Kernel/** -text
+ThirdParty/Android/Terminal/** -text
 ThirdParty/Android/U-Boot/** -text
 ThirdParty/Android/Kernel/LICENSES/exceptions/Linux-syscall-note whitespace=-blank-at-eof
+# Weston's COPYING has one space on line 6.
+ThirdParty/Android/Terminal/Weston/COPYING whitespace=-blank-at-eol
 ThirdParty/Android/U-Boot/Licenses/Exceptions whitespace=-blank-at-eof

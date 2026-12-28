@@ -138,6 +138,8 @@ class NoticeTests(unittest.TestCase):
             "ThirdParty/Android/Kernel/LICENSES/preferred/GPL-2.0",
             "ThirdParty/Android/Kernel/LICENSES/exceptions/Linux-syscall-note",
             "ThirdParty/Android/Kernel/Microdroid/GPL-2.0", "ThirdParty/Android/Kernel/virtio-media/LICENSE",
+            "ThirdParty/Android/Terminal/NOTICE", "ThirdParty/Android/Terminal/AVF/NOTICE",
+            "ThirdParty/Android/Terminal/Weston/COPYING", "ThirdParty/Android/Terminal/musl/COPYRIGHT",
             "ThirdParty/Android/U-Boot/LICENSE", "ThirdParty/Android/U-Boot/Licenses/README",
             "ThirdParty/Android/U-Boot/Licenses/Exceptions", "ThirdParty/Android/U-Boot/Licenses/gpl-2.0.txt",
             "ThirdParty/Android/U-Boot/Licenses/bsd-2-clause.txt", "ThirdParty/Android/U-Boot/Licenses/bsd-3-clause.txt",
@@ -158,6 +160,14 @@ class NoticeTests(unittest.TestCase):
             self.assertEqual((android / name).read_bytes().count(b"\f"), 5)
         for name in ("Kernel/LICENSES/exceptions/Linux-syscall-note", "U-Boot/Licenses/Exceptions"):
             self.assertTrue((android / name).read_bytes().endswith(b"\n\n"))
+
+    def test_terminal_notice_preserves_the_guest_path_unit_header(self):
+        data = (ROOT / "ThirdParty/Android/Terminal/NOTICE").read_bytes()
+        header = b"root_files/etc/systemd/system/ttyd_vsock_bridge.path\n"
+        start = data.index(header) + len(header)
+        notice = data[start:data.index(b"\n\n", start) + 1]
+        self.assertEqual(hashlib.sha256(notice).hexdigest(),
+                         "8489e404c9870601301717f2423d430304ae6025a191a58c46709c6c512c845a")
 
     def test_bootloader_notices_preserve_the_sparse_image_licence_verbatim(self):
         data = (ROOT / "ThirdParty/Android/U-Boot/NOTICE").read_bytes()
@@ -187,7 +197,10 @@ class NoticeTests(unittest.TestCase):
     def test_changed_licence_leaves_no_partial_review_or_staging_directory(self):
         for name in ("ThirdParty/Android/Protobuf/NOTICE", "ThirdParty/Android/libfuse/NOTICE",
                      "ThirdParty/Android/Kernel/NOTICE", "ThirdParty/Android/U-Boot/Licenses/gpl-2.0.txt",
+                     "ThirdParty/Android/Terminal/NOTICE", "ThirdParty/Android/Terminal/AVF/NOTICE",
+                     "ThirdParty/Android/Terminal/Weston/COPYING", "ThirdParty/Android/Terminal/musl/COPYRIGHT",
                      "ThirdParty/Android/U-Boot/NOTICE", "ThirdParty/Android/U-Boot/libxbc/COPYING"):
+            self.assertIn(name, notices.SUPPLEMENTS)
             with self.subTest(name=name), patch.dict(notices.SUPPLEMENTS, {name: "0" * 64}):
                 with self.assertRaisesRegex(ValueError, name):
                     self.webview_report("--supplemental-notices", "review")

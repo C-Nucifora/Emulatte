@@ -655,6 +655,13 @@ for build 17174557, including the two Microdroid kernels, U-Boot,
 for the five external driver modules. Resolve the
 [bootloader licensing question](../../../ThirdParty/Android/Boot.md#boot-configuration-needs-a-licence-review)
 before distributing the full image.
+
+The [Terminal notices](../../../ThirdParty/Android/Terminal/NOTICE) cover
+the Android guest setup files and two systemd units adapted from Weston.
+The export also includes a candidate musl copyright file. Check the exact
+[guest runtime and linked libraries](../../../Docs/Licences.md#android-terminal-guest-media)
+before distributing the media.
+
 Choose a new directory outside both the checkout and the image folder.
 Use the same offline tools as above. Add
 `--compare-sdk` when the original target files are in the cache.
@@ -664,7 +671,7 @@ Android/Image/release/notices.py "$RELEASE" --work "$HOME/emulatte-release" \
   --compare-sdk --supplemental-notices "$RELEASE.review" > "$RELEASE.notices.json"
 ```
 
-The command checks the 24 repository files against their pinned hashes.
+The command checks the repository files against their pinned hashes.
 It saves them under their repository paths and writes the WebView
 credits to `webview-credits.bin`. Use either this option or
 `--webview-credits` in one run. The new directory's `manifest.json` records
