@@ -88,6 +88,16 @@ struct InstallResultTests {
     }
   }
 
+  @Test func checksTheTargetAgainBeforeTransfer() throws {
+    let apk = try makeAPK(children: [Node("uses-sdk", [("targetSdkVersion", .int(23))])])
+    try withFiles([("old.apk", apk)]) { urls in
+      let archive = try PackageArchive(url: urls[0], guestSDK: 33)
+      let item = PackageItem(url: urls[0], inspection: .success(archive), sdk: 33)
+      #expect(item.canInstall(archive, forSDK: 33))
+      #expect(!item.canInstall(archive, forSDK: 37))
+    }
+  }
+
   private var bundle: URL {
     URL(fileURLWithPath: #filePath)
       .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()

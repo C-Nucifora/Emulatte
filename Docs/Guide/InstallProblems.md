@@ -8,6 +8,7 @@ Read the detail under the message in **Installer**. You can review files while A
 | **Cannot read this package** followed by **The package is invalid. The game data in this file is damaged.** | Emulatte stopped before sending the game data to Android. Download a fresh copy of the complete XAPK from the publisher. |
 | **The package has no base APK.** | Select the base APK and its matching splits together. A split alone isn't a complete app. |
 | **Installation unavailable** | Read the compatibility warning. For a processor mismatch, get the arm64-v8a build. If the minimum Android API is too high, look for a compatible version. For unsupported asset packs, get a build that includes the packs at install time. |
+| **Choose a version that targets Android API 24 or later.** | Get a newer build from the publisher. The Android 17 image checks the target API on both installs and updates. An app with a lower minimum API can still work. |
 | **Choose an XAPK that includes the game data.** | Get the complete XAPK from the publisher. Don't select a loose OBB with the APK. |
 | **Installation was cancelled in Android.** | Choose **Install Again…** if offered and approve the new prompt in **Android System**. |
 | **Android says this app is incompatible with this device.** | Check which Android versions and hardware the publisher supports. Another version of the app may work. |

@@ -9,6 +9,21 @@
 
   @Suite("Guest installation", .timeLimit(.minutes(1)))
   struct InstallProtocolTests {
+    @Test func refusesAnOldTargetBeforeOpeningTheGuestConnection() async throws {
+      let base = try makeAPK(children: [Node("uses-sdk", [("targetSdkVersion", .int(23))])])
+      try await withTemporaryFolder { folder in
+        let url = folder.appending(path: "old.apk")
+        try base.write(to: url)
+        let archive = try PackageArchive(url: url, guestSDK: 33)
+        #expect(archive.summary.isInstallable)
+        let client = GuestClient(runtime: folder)
+        let issue = CompatibilityIssue.targetTooOld(target: 23, minimum: 24)
+        await expectError(PlayerError(issue.message)) {
+          try await client.install(archive, guestSDK: 37)
+        }
+      }
+    }
+
     @Test(arguments: [false, true])
     func incompatiblePackagesHaveNoReceipt(split: Bool) async throws {
       let base = try makeAPK()

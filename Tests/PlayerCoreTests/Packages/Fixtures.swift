@@ -19,7 +19,11 @@
     var identity: [(String, Node.Value)] = [("package", .string(package))]
     if let split { identity.append(("split", .string(split))) }
     if let version { identity.append(("versionCode", .int(version))) }
-    let manifest = binaryXML(Node("manifest", identity + attributes, children))
+    var contents = children
+    if split == nil && !children.contains(where: { $0.name == "uses-sdk" }) {
+      contents.insert(Node("uses-sdk", [("targetSdkVersion", .int(35))]), at: 0)
+    }
+    let manifest = binaryXML(Node("manifest", identity + attributes, contents))
     let libraries = abis.map { ZipFile("lib/\($0)/libplayer.so", Data($0.utf8)) }
     return try zip(
       [ZipFile("AndroidManifest.xml", manifest, deflated: deflated)] + libraries + files)

@@ -439,6 +439,56 @@
 
     // MARK: Guest compatibility
 
+    @Test(arguments: [21, 23, 24, 25, 35])
+    func checksTheTargetSeparatelyFromTheMinimum(target: Int) throws {
+      let base = try makeAPK(children: [
+        Node("uses-sdk", [("minSdkVersion", .int(21)), ("targetSdkVersion", .int(target))])
+      ])
+      try withFiles([("base.apk", base)]) { urls in
+        let summary = try PackageArchive(url: urls[0]).summary
+        #expect(summary.minSdk == 21 && summary.targetSdk == target)
+        #expect(summary.isInstallable == (target >= 24))
+        #expect(summary.compatibility(forSDK: 33).isEmpty)
+        #expect(summary.compatibility(forSDK: 37) == summary.compatibility)
+        if target < 24 {
+          let issue = try #require(summary.compatibility.first)
+          #expect(issue.isBlocking && issue.message.contains("API \(target)"))
+          #expect(issue.message.contains("API 24"))
+        }
+      }
+    }
+
+    @Test(arguments: [23, 24])
+    func omittedTargetUsesOnlyTheBaseMinimum(minimum: Int) throws {
+      let base = try makeAPK(children: [Node("uses-sdk", [("minSdkVersion", .int(minimum))])])
+      let split = try makeAPK(split: "maps", children: [
+        Node("uses-sdk", [("minSdkVersion", .int(32)), ("targetSdkVersion", .int(35))])
+      ])
+      let archive = try zip([ZipFile("base.apk", base), ZipFile("maps.apk", split)])
+      try withFiles([("maps.apks", archive)]) { urls in
+        let summary = try PackageArchive(url: urls[0]).summary
+        #expect(summary.parts.count == 2 && summary.minSdk == 32)
+        #expect(summary.targetSdk == nil)
+        #expect(summary.isInstallable == (minimum >= 24))
+        #expect(summary.compatibility(forSDK: 31) == [.requiresNewerAndroid(minSdk: 32, available: 31)])
+      }
+    }
+
+    @Test(arguments: [false, true])
+    func missingSDKDeclarationDoesNotPassTheTargetCheck(emptyTag: Bool) throws {
+      let children = emptyTag ? [Node("uses-sdk")] : []
+      let xml = binaryXML(Node("manifest", [("package", .string(playerPackage))], children))
+      let apk = try zip([ZipFile("AndroidManifest.xml", xml)])
+      try withFiles([("player.apk", apk)]) { urls in
+        let summary = try PackageArchive(url: urls[0], guestSDK: 33).summary
+        #expect(summary.minSdk == nil && summary.targetSdk == nil && summary.isInstallable)
+        let issue = try #require(summary.compatibility(forSDK: 37).first)
+        #expect(issue == .targetTooOld(target: emptyTag ? 1 : 0, minimum: 24))
+        #expect(issue.isBlocking && issue.message.contains("API 24"))
+        #expect(!issue.message.contains("API 0"))
+      }
+    }
+
     @Test(arguments: [245, 246])
     func checksTheGeneratedSplitFileNameBeforeTransfer(length: Int) throws {
       let name = String(repeating: "s", count: length)

@@ -63,6 +63,8 @@ public enum CompatibilityIssue: Sendable, Equatable, Codable {
   case noArm64Code(abis: [String])
   /// Needs a newer Android than the image provides.
   case requiresNewerAndroid(minSdk: Int, available: Int)
+  /// Android refuses packages that target an obsolete API, including updates.
+  case targetTooOld(target: Int, minimum: Int)
   /// Packs that need a download service or a device-specific choice the installer cannot make.
   case unsupportedAssetPacks(names: [String])
 
@@ -80,6 +82,12 @@ public enum CompatibilityIssue: Sendable, Equatable, Codable {
       "The app includes native code for \(abis.joined(separator: ", ")). The guest requires arm64-v8a."
     case .requiresNewerAndroid(let minSdk, let available):
       "This app needs Android API \(minSdk). The guest provides API \(available)."
+    case .targetTooOld(let target, let minimum):
+      if target <= 1 {
+        "This app has no supported target API. Choose a version that targets Android API \(minimum) or later."
+      } else {
+        "This app targets Android API \(target). Choose a version that targets Android API \(minimum) or later."
+      }
     case .unsupportedAssetPacks(let names):
       "The app has asset packs that cannot be installed from this file: \(names.joined(separator: ", ")). Choose a build with compatible install-time packs."
     }
@@ -94,6 +102,8 @@ public struct PackageSummary: Sendable {
   public let versionCode: Int64
   public let minSdk: Int?
   public let targetSdk: Int?
+  /// Android derives a missing target from the base alone, before considering split minimums.
+  fileprivate let effectiveTargetSdk: Int
   public let permissions: [String]
   public let icon: PackageIcon?
   /// APKs that will be installed, base first.
@@ -129,20 +139,27 @@ public struct PackageSummary: Sendable {
 
   /// Recheck the guest's API level without losing issues found during inspection.
   public func compatibility(forSDK sdk: Int) -> [CompatibilityIssue] {
-    Self.compatibility(forSDK: sdk, minSdk: minSdk, preserving: compatibility)
+    Self.compatibility(
+      forSDK: sdk, minSdk: minSdk, target: effectiveTargetSdk, preserving: compatibility)
   }
 
   fileprivate static func compatibility(
-    forSDK sdk: Int, minSdk: Int?, preserving issues: [CompatibilityIssue]
+    forSDK sdk: Int, minSdk: Int?, target: Int, preserving issues: [CompatibilityIssue]
   )
     -> [CompatibilityIssue]
   {
     var result = issues.filter {
-      if case .requiresNewerAndroid = $0 { return false }
-      return true
+      switch $0 {
+      case .requiresNewerAndroid, .targetTooOld: false
+      default: true
+      }
     }
     if let minSdk, minSdk > sdk {
       result.append(.requiresNewerAndroid(minSdk: minSdk, available: sdk))
+    }
+    // PackageManagerService on our API 37 image accepts targets 24 and 25.
+    if sdk == 37 && target < 24 {
+      result.append(.targetTooOld(target: target, minimum: 24))
     }
     return result
   }
@@ -831,8 +848,9 @@ public final class PackageArchive: Sendable {
       }
     }
     let minSdk = selection.apks.compactMap(\.minSdk).max()
+    let target = base.targetSdk ?? base.minSdk ?? (manifest.first("uses-sdk") == nil ? 0 : 1)
     let issues = PackageSummary.compatibility(
-      forSDK: guestSDK, minSdk: minSdk, preserving: selection.issues)
+      forSDK: guestSDK, minSdk: minSdk, target: target, preserving: selection.issues)
 
     let iconValue = application?.attribute("icon", id: AndroidAttribute.icon)
     let icon = iconValue.flatMap { loadIcon($0, table: resources, archives: archives) }
@@ -840,6 +858,7 @@ public final class PackageArchive: Sendable {
       format: format, packageName: base.packageName, label: label,
       versionName: text(manifest.attribute("versionName", id: AndroidAttribute.versionName)),
       versionCode: base.versionCode ?? 0, minSdk: minSdk, targetSdk: base.targetSdk,
+      effectiveTargetSdk: target,
       permissions: permissions, icon: icon, parts: selection.apks.map(\.part),
       skippedSplits: selection.skipped,
       obbFiles: obb, leftOut: leftOut, nativeABIs: selection.abis, compatibility: issues,
