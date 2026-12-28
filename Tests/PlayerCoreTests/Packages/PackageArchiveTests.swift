@@ -557,6 +557,67 @@
       }
     }
 
+    @Test(arguments: ["ffmpeg", "libc++_shared.so.1", "wrap.sh", "tool+,-.=_9"])
+    func x86ToolsAndVersionedLibrariesNeedAnArm64Build(name: String) throws {
+      let apk = try makeAPK(files: [ZipFile("lib/x86/\(name)", Data([1]))])
+      try withFiles([("player.apk", apk)]) { urls in
+        let summary = try PackageArchive(url: urls[0]).summary
+        #expect(summary.nativeABIs == ["x86"])
+        #expect(summary.compatibility(forSDK: 37) == [.noArm64Code(abis: ["x86"])])
+        #expect(!summary.isInstallable)
+      }
+    }
+
+    @Test func nativePathFitsExactlyWithItsTerminator() throws {
+      let prefix = "lib/x86/"
+      let path = prefix + String(repeating: "a", count: 4095 - prefix.utf8.count)
+      let apk = try makeAPK(files: [ZipFile(path, Data([1]))])
+      try withFiles([("player.apk", apk)]) { urls in
+        let summary = try PackageArchive(url: urls[0]).summary
+        #expect(summary.nativeABIs == ["x86"])
+      }
+    }
+
+    @Test func arm64ExecutableMatchesInLooseAndBundledSplits() throws {
+      let base = try makeAPK(attributes: [("isSplitRequired", .bool(true))])
+      let arm64 = try makeAPK(
+        split: "config.arm64_v8a", files: [ZipFile("lib/arm64-v8a/ffmpeg", Data([1]))])
+      let x86 = try makeAPK(
+        split: "config.x86_64", files: [ZipFile("lib/x86_64/ffmpeg", Data([2]))])
+      let bundle = try zip([
+        ZipFile("base.apk", base), ZipFile("arm64.apk", arm64), ZipFile("x86.apk", x86),
+      ])
+      try withFiles([
+        ("x86.apk", x86), ("base.apk", base), ("arm64.apk", arm64), ("player.apks", bundle),
+      ]) { urls in
+        let results = PackageArchive.inspectBatch(urls)
+        #expect(results.count == 2)
+        for item in results {
+          let archive = try item.result.get()
+          let summary = archive.summary
+          #expect(summary.nativeABIs == ["arm64-v8a", "x86_64"])
+          #expect(summary.skippedSplits == ["config.x86_64"])
+          #expect(summary.isInstallable)
+          #expect(try summary.parts.map { try bytes(of: $0, in: archive) } == [base, arm64])
+        }
+      }
+    }
+
+    @Test func ignoresPathsAndroidSkipsWhenChoosingAnABI() throws {
+      let prefix = "lib/x86/"
+      let paths = [
+        "lib/x86/short", "lib/x86_64/", "lib/x86_64/my tool", "lib/x86_64/tools/ffmpeg",
+        "assets/lib/x86_64/ffmpeg", "lib/x86/naïve-tool",
+        prefix + String(repeating: "a", count: 4096 - prefix.utf8.count),
+      ]
+      let apk = try makeAPK(files: paths.map { ZipFile($0, Data()) })
+      try withFiles([("player.apk", apk)]) { urls in
+        let summary = try PackageArchive(url: urls[0]).summary
+        #expect(summary.nativeABIs.isEmpty)
+        #expect(summary.isInstallable)
+      }
+    }
+
     @Test func featureModulesNeedTheirOwnArm64Libraries() throws {
       let files = [
         ("base.apk", try makeAPK(abis: ["arm64-v8a"])),

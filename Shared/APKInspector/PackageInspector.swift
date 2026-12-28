@@ -410,13 +410,27 @@ public final class PackageArchive: Sendable {
       minSdk = try Self.number(sdk?.attribute("minSdkVersion", id: AndroidAttribute.minSdkVersion))
       targetSdk = try Self.number(
         sdk?.attribute("targetSdkVersion", id: AndroidAttribute.targetSdkVersion))
-      var native = Set<String>()
-      for entry in archive.entries where entry.path.hasPrefix("lib/") && entry.path.hasSuffix(".so")
-      {
-        let components = entry.path.utf8.split(separator: UInt8(ascii: "/"))
-        if components.count == 3 { native.insert(String(decoding: components[1], as: UTF8.self)) }
+      abis = Set(archive.entries.lazy.compactMap(Self.nativeABI))
+    }
+
+    private static let nativeFileNameBytes = Set(
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+,-.=_".utf8)
+
+    private static func nativeABI(_ entry: ZipEntry) -> String? {
+      let path = entry.path.utf8
+      guard path.starts(with: "lib/".utf8), !entry.isDirectory else { return nil }
+      let parts = path.split(separator: UInt8(ascii: "/"), maxSplits: 3)
+      guard parts.count == 3 else { return nil }
+      // Keep counting all .so files. Android 17 also counts executables such as lib/x86/ffmpeg.
+      // ValidLibraryPathLastSlash requires at least 14 bytes, and NativeLibraryHelper reads
+      // the whole path plus its terminator into a PATH_MAX buffer.
+      // https://android.googlesource.com/platform/frameworks/base/+/008444ab4b0b846a884dcbe6de97d8d5cd4e7451/libs/androidfw/ApkParsing.cpp#36
+      if !entry.path.hasSuffix(".so") {
+        guard (14..<4096).contains(path.count),
+          parts[2].allSatisfy(nativeFileNameBytes.contains)
+        else { return nil }
       }
-      abis = native
+      return String(decoding: parts[1], as: UTF8.self)
     }
 
     private static func number(_ value: ResourceValue?) throws -> Int? {
