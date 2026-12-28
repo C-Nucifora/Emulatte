@@ -1,0 +1,108 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Mon, 28 Dec 2026 17:22:10 +1000
+Subject: [PATCH] isolate temporary files in engine tests
+
+---
+ engine/hvf/vmm/src/instance/tests.rs          | 27 ++++++++++++++++---
+ .../vmm/src/instance/tests/updates/between.rs |  6 ++---
+ engine/hvf/vmm/src/virtio/fs/server.rs        |  8 ++++--
+ 3 files changed, 33 insertions(+), 8 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/instance/tests.rs b/engine/hvf/vmm/src/instance/tests.rs
+index c0219070cd31e370ce2bd8f975f7f72f89f353c3..949380af188e4b8dc0d4164a1a1ae262e38b2d7f 100644
+--- a/engine/hvf/vmm/src/instance/tests.rs
++++ b/engine/hvf/vmm/src/instance/tests.rs
+@@ -6,6 +6,7 @@ use super::*;
+ use std::cell::{Cell, RefCell};
+ use std::panic::AssertUnwindSafe;
+ use std::path::PathBuf;
++use std::sync::atomic::{AtomicUsize, Ordering};
+ 
+ mod updates;
+ 
+@@ -130,10 +131,18 @@ struct Place {
+ impl Place {
+     /// Small images. Each starts with its name, but for vbmeta's header.
+     fn new(name: &str) -> Place {
+-        let root = std::env::temp_dir().join(format!("avo-instance-{name}-{}", std::process::id()));
+-        let _ = fs::remove_dir_all(&root);
++        static NEXT: AtomicUsize = AtomicUsize::new(0);
++        let root = loop {
++            let id = NEXT.fetch_add(1, Ordering::Relaxed);
++            let path = std::env::temp_dir().join(format!("avo-instance-{name}-{}-{id}", std::process::id()));
++            match fs::create_dir(&path) {
++                Ok(()) => break path,
++                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
++                Err(error) => panic!("{}: {error}", path.display()),
++            }
++        };
+         let images = root.join("images");
+-        fs::create_dir_all(&images).unwrap();
++        fs::create_dir(&images).unwrap();
+         for name in IMAGES.into_iter().chain(["userdata.img"]) {
+             let mut data = if name == "vbmeta.img" {
+                 b"AVB0".to_vec()
+@@ -234,6 +243,18 @@ impl Drop for Place {
+     }
+ }
+ 
++#[test]
++fn places_with_the_same_name_keep_separate_files() {
++    let first = Place::new("same");
++    let mark = first.root.join("mine");
++    fs::write(&mark, b"first").unwrap();
++    let second = Place::new("same");
++    assert_ne!(first.root, second.root);
++    assert!(!second.root.join("mine").exists());
++    drop(second);
++    assert_eq!(fs::read(mark).unwrap(), b"first");
++}
++
+ /// Finds nothing but the digest, like the developer engine.
+ fn unsigned(images: &Folder, _: &Indexes) -> Result<Identity, Problem> {
+     let vbmeta = images.read("vbmeta.img")?;
+diff --git a/engine/hvf/vmm/src/instance/tests/updates/between.rs b/engine/hvf/vmm/src/instance/tests/updates/between.rs
+index d572b5f26ddfa713ed5094acd902e15858d6dd24..5d8b0ed5c25999a8012e68ff198aac053617fb17 100644
+--- a/engine/hvf/vmm/src/instance/tests/updates/between.rs
++++ b/engine/hvf/vmm/src/instance/tests/updates/between.rs
+@@ -62,10 +62,10 @@ fn used_data(name: &str) -> (Place, impl Fn() + 'static, Vec<u8>) {
+     place.update_to(&SECOND).unwrap();
+     let donor = Place::installed(&format!("{name}-donor"));
+     drop(donor.run("the donor's only copy"));
+-    let (from, to) = (folder(&donor.instance, 1), folder(&place.instance, 2));
+-    let theirs = fs::read(from.join("userdata.img")).unwrap();
+-    std::mem::forget(donor);
++    let to = folder(&place.instance, 2);
++    let theirs = fs::read(folder(&donor.instance, 1).join("userdata.img")).unwrap();
+     let arrive = move || {
++        let from = folder(&donor.instance, 1);
+         for name in ["userdata.img", STARTED] {
+             fs::rename(from.join(name), to.join(name)).unwrap();
+         }
+diff --git a/engine/hvf/vmm/src/virtio/fs/server.rs b/engine/hvf/vmm/src/virtio/fs/server.rs
+index 427564a6e54192a1c89aacce7e282c92916c617d..1eaef395f6fa8cf82192e947df1ed28bb6f06829 100644
+--- a/engine/hvf/vmm/src/virtio/fs/server.rs
++++ b/engine/hvf/vmm/src/virtio/fs/server.rs
+@@ -1164,7 +1164,11 @@ mod tests {
+     #[test]
+     fn files_go_both_ways() {
+         let folder = Folder::new("both");
+-        std::fs::write(folder.0.join("from-mac.txt"), b"hello from the Mac").unwrap();
++        // Create the reference file under the same host umask as the guest's file.
++        let mac = OpenOptions::new().write(true).create_new(true).mode(0o644).open(folder.0.join("from-mac.txt")).unwrap();
++        mac.write_all_at(b"hello from the Mac", 0).unwrap();
++        let host_mode = mac.metadata().unwrap().mode() & 0o777;
++        drop(mac);
+         let mut guest = Guest::new(&folder);
+         // The Mac's file, as Android's media storage owns it.
+         let (node, mode, size) = guest.lookup(ROOT, "from-mac.txt").unwrap();
+@@ -1178,7 +1182,7 @@ mod tests {
+         guest.release(created, fh);
+         assert_eq!(std::fs::read(folder.0.join("from-android.txt")).unwrap(), b"hello from Android");
+         let mode = std::fs::metadata(folder.0.join("from-android.txt")).unwrap().mode() & 0o777;
+-        assert_eq!(mode, 0o644);
++        assert_eq!(mode, host_mode);
+         assert_eq!(guest.call(GETATTR, created, &[0; 16]).map(|out| u64::from_le_bytes(out[24..32].try_into().unwrap())), Ok(18));
+         // A second create of the same name fails as on Linux.
+         let mut args = Writer::default();

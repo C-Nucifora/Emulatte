@@ -90,6 +90,7 @@ M vmm/src/shm.rs
 M vmm/src/sparse.rs
 M vmm/src/virtio/block.rs
 M vmm/src/virtio/console.rs
+M vmm/src/virtio/fs/server.rs
 M vmm/src/virtio/gpu.rs
 M vmm/src/virtio/gpu/astc.rs
 M vmm/src/virtio/gpu/gfxstream.rs
