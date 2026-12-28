@@ -35,6 +35,27 @@ The omitted makefile also requests a VM tracing port and sets
 manifests and `.fsv_meta` files on each build. Check every surviving pair.
 Keep package signing and Android Verified Boot enabled in both.
 
+## A reference from the same Android build
+
+On 28 December 2026 we compared two ARM64 targets from Android CI build
+`17174557`. The [phone](https://ci.android.com/builds/submitted/17174557/aosp_cf_arm64_only_phone-userdebug/1)
+has a 67,112,960-byte AVF module with 56 file and link entries.
+[Automotive](https://ci.android.com/builds/submitted/17174557/aosp_cf_arm64_auto-userdebug/1)
+has a 1,417,216-byte module with 19 entries. Both report version
+`372899999`. Of the 19 entries, two are links. The other 17 include
+16 files with matching SHA-256 hashes and one changed module manifest.
+Both framework JARs, the resources APK and the native libraries match.
+The difference of 62.7 MiB covers the whole module,
+including the [41.6 MiB of VM images and boot files](../../Docs/Licences.md#the-virtualisation-module).
+It does not predict the size of a compressed Emulatte download.
+
+The [Automotive manifest](https://ci.android.com/builds/submitted/17174557/aosp_cf_arm64_auto-userdebug/1/raw/manifest_17174557.xml)
+pins the same Cuttlefish, AVF and AppSearch revisions. Its target files
+contain the AppSearch helper APK, no CompOS module and no `.fsv_meta`
+files. Unlike the phone, its product does not request VM storage for
+AppSearch. Use it as a packaging reference only. Build the comparison
+from the phone sources.
+
 ## Build two separate targets
 
 Use the [pinned checkout and normal patches](README.md#install-the-product-and-both-patches).
@@ -81,6 +102,28 @@ the pinned revision with
 `git -C device/google/cuttlefish diff --exit-code HEAD -- vsoc_arm64_only/phone/aosp_cf.mk`.
 Keep the normal two patches for a normal build. The patch helper refuses
 to run them while it detects the comparison edit.
+
+## Check what the build included
+
+Run [check_virt.py](release/check_virt.py) in each build shell with the
+matching host tools. Set `variant=full` for the first build and
+`variant=reduced` for the second. Give it only a trusted local build.
+
+```bash
+python3 -B "$PLAYER/Android/Image/release/check_virt.py" "$archive" \
+  --tools "$ANDROID_HOST_OUT/bin" --expect "$variant" > "$DIST_DIR/player-avf.json"
+```
+
+The command checks the module, signing hook, companion packages, feature
+file, tracing port and isolated compilation setting. It lists the sizes of
+the extracted files. A null size denotes a link. Review the AppSearch
+properties and fs-verity counts against the full build. Investigate any
+unexpected file in the reduced module, including new libraries.
+
+To repeat just the module check on a signed image, pass the extracted
+`com.android.virt.apex` in place of the ZIP. The report then has
+`targetFiles: null`. This check cannot replace the [kernel comparison](release/README.md#check-the-kernel-and-modules)
+for a full build, which also checks the files inside Microdroid.
 
 ## Before considering a switch
 

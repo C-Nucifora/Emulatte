@@ -50,7 +50,7 @@ PATCH_LEVELS = {"system": "ro.build.version.security_patch", "vendor": "ro.vendo
 # The engine selects this composer. Our signature changes its APEX, so name the program inside.
 COMPOSER = "com.android.hardware.graphics.composer.ranchu.apex"
 COMPOSER_PROGRAM = "bin/hw/android.hardware.graphics.composer3-service.ranchu"
-# It holds two Linux kernels and U-Boot, so a release with it owes their source.
+# Only the full variant includes the nested kernels and U-Boot. Check the payload separately.
 VIRTUALIZATION = "com.android.virt"
 # These choose how vold reads the disk (MetadataCrypt.cpp:298, fscrypt.cpp:139, FsCrypt.cpp:364).
 ENCRYPTION = re.compile(r"ro\.crypto\..*|ro\.product\.first_api_level|external_storage\..*")
