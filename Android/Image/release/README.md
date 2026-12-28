@@ -128,6 +128,17 @@ archives and confirmed that it rejects the stock CI phone.
 
 The checks cover AVB hashes, signatures and chains with our key, the engine's own rules, [verify-images.sh](../verify-images.md) against the signed archive, the signer of every APK and APEX including nested APKs, the policy, the removed files and a search for published test keys. Signing changes the composer APEX, so the tool unpacks the signed one and compares every file in it with the APEX that went in.
 
+Both the development repack and the signed image audit read the four
+static overlays back from the finished partitions. They check each package,
+target and priority, then compare the compiled defaults with the eight
+[player settings](../overlay/). The checks include the order of both
+Quick Settings lists and the first user's Bluetooth restriction. Each
+resource must exist in the target APK. A target that declares overlayable
+groups needs a policy review because these overlays omit `targetName`.
+Check the active values on a fresh boot too. The Cuttlefish vendor overlay
+requests four users and a user switcher, while the player requests one
+user and hides the switcher.
+
 Before signing, the tool determines which update certificates each image
 needs from the unsigned target files. It checks every name and public
 certificate in the signed copies of `otacerts.zip`. It then compares those
@@ -218,7 +229,7 @@ The [AOSP guide](https://source.android.com/docs/core/ota/sign_builds) suggests 
 | Debug variants inside APEXes, such as `adbd` | `adbd` allows root only while `ro.debuggable` is 1. |
 | `system_other` in slot B | A source build mounts it without a check. Ours [checks it](#compiled-app-code-in-system_other). |
 | Security fixes | We cannot patch the framework ourselves. A fix needs a newer build from Google. |
-| Display overlay | A separate static overlay APK sets the value. The source build changes the framework's own resource. |
+| Display overlay | The repack uses a static overlay in system_ext. The phone product requests generated overlays on product. Check where the source build installs the display setting. |
 | Kernel | The same Google build either way. |
 
 An exact `user` platform policy is within reach. `system/sepolicy` at the pinned commit rebuilds Google's `userdebug` policy statement for statement, and the `user` variant links with the other partitions once their own debug rules go. It needs `checkpolicy` from the pinned `external/selinux`.

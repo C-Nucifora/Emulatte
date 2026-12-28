@@ -413,7 +413,7 @@ class Composer(Scratch):
             (fs / "vendor/etc" / name).touch()
         built = self.work / "built.apex"
         built.write_bytes(b"patched")
-        manifest = {"remove_files": [], "files": [], "properties": {}, "composer": {"apex": built}}
+        manifest = {"remove_files": [], "files": [], "overlays": [], "properties": {}, "composer": {"apex": built}}
         images.verify_settings(fs, manifest)
         built.write_bytes(b"other")
         with self.assertRaisesRegex(ValueError, "wrong composer"):

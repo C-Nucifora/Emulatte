@@ -1,6 +1,5 @@
 """Rebuild the modified EROFS partitions and verify the assembled images."""
 
-import re
 import uuid
 from pathlib import Path
 from shlex import split
@@ -8,6 +7,7 @@ from subprocess import check_output, run
 from zipfile import ZipFile
 
 import composer
+import overlay_values
 import packages
 import policy
 import product
@@ -124,6 +124,7 @@ def verify_avb():
 
 
 def verify_settings(fs, manifest):
+    overlay_values.verify_image(fs, manifest["overlays"])
     for name in manifest["remove_files"]:
         if (fs / name).exists():
             raise ValueError(f"stock file still present: {name}")
@@ -186,10 +187,6 @@ def verify(target, manifest):
             if "Java_org_local_emulatte_guest_VsockServer_peerCid" not in check_output(
                     ["readelf", "-Ws", lib], text=True):
                 raise ValueError("guest JNI library lacks peerCid")
-        if name == "EmulatteDisplays":
-            resources = check_output(["aapt2", "dump", "resources", apk], text=True)
-            if not re.search(r"bool/config_localDisplaysMirrorContent\s+\(\) false", resources):
-                raise ValueError("display overlay does not disable mirroring")
     # Publish the same raw file lpunpack read. The engine can clone it on APFS.
     finish_super(Path("result"), Path("audit/super.raw"))
     print("Verified both slots, partition contents, SELinux, APKs and JNI")
