@@ -1176,14 +1176,46 @@ class CasesTest(unittest.TestCase):
 
     def test_limits_reports_only_new_numeric_rows_from_this_service(self):
         args = Namespace(adb="test", display=7, timeout=1)
-        self.trace = ["7 heapKB 90000"]
+        profile = "7 readProfileNs 1 22 69 93 121 1 0 0"
+        self.trace = ["7 heapKB 90000", profile]
         with lab_limits.measurement(args) as rows:
-            self.trace.extend(["7 heapKB 888", "7 heapKB private", "7 other 123", "7 freshRead 11"])
-        self.assertEqual(rows, ["7 heapKB 888", "7 freshRead 11"])
+            self.recorders[-1].lines.put(f"12-27 08:41:20.348  1599  6809 D EmulatteLab: {profile}\n")
+            self.trace.extend(["7 heapKB 888", "7 heapKB private", "7 other 123", profile,
+                               "7 readProfileNs 1 2 3 4 5 6 7", profile + " 9", profile + " private",
+                               "7 readProfileNs 1 2 3 4 5 6 -1 8", "7 readProfileNs 1 2 3 4 5 6 7 8.5",
+                               "7 freshRead 11"])
+        self.assertEqual(rows, ["7 heapKB 888", profile, "7 freshRead 11"])
         self.assertEqual(self.trace[0], "7 heapKB 90000")
         with lab_limits.measurement(args) as rows:
             self.trace.append("7 cachedRead 5")
         self.assertEqual(rows, ["7 cachedRead 5"])
+
+    def test_limits_and_mac_commit_report_read_profiles_by_display(self):
+        exercise = lab_limits.exercise
+
+        def profiled(args, guest, displays):
+            self.trace.extend(["9999 readProfileNs 9 9 9 9 9 9 9 9",
+                               f"{displays[0]} readProfileNs 0 1 2 3 4 5 6 {2**63}"])
+            if len(displays) > 1:
+                self.trace.extend([f"{displays[1]} readProfileNs 1 4000000000 3 4 5 6 0 0",
+                                   f"{displays[0]} readProfileNs 0 1 2 3 4 5 6 7",
+                                   f"{displays[0]} readProfileNs 1 2 3 4 5 6 7 8"])
+            return exercise(args, guest, displays)
+
+        for case, run in (("limits", lambda: self.run_cases("limits")), ("mac-commit", self.mac_commits)):
+            with self.subTest(case=case), patch("lab_limits.exercise", profiled):
+                one, many = [row for row in run() if row.get("event") == case]
+                self.assertNotIn("readProfileNs", one)
+                active, other = many["readProfileNs"]
+                self.assertEqual((active["display"], active["count"]), (many["active"]["display"], 2))
+                second = next(p.display for p in self.views.values() if p.port == 2)
+                self.assertEqual((other["display"], other["count"]), (second, 1))
+                fields = ("root", "child", "hint", "parcel", "tree", "json", "entryClear", "readClear")
+                for i, field in enumerate(fields):
+                    self.assertEqual(active[field], dict(median=i + 0.5, largest=i + 1))
+                self.assertEqual(other["child"], dict(median=4_000_000_000, largest=4_000_000_000))
+                self.assertEqual(other["readClear"], dict(median=0, largest=0))
+                self.assertEqual(many["heap_kb"], 80_000)
 
     def test_click_counters_keep_zero_and_skip_other_displays(self):
         args = Namespace(adb="test", display=7, timeout=1)

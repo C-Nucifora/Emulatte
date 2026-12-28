@@ -22,11 +22,13 @@ from protocol import require, send_json
 GUEST = "org.local.emulatte.guest"
 KINDS = ("freshRead", "cachedRead", "viewsRead", "nodesSent", "heapKB", "budgetWait", "readGap",
          "clickDrain", "clickDisplaced")
+PROFILE_FIELDS = ("root", "child", "hint", "parcel", "tree", "json", "entryClear", "readClear")
 WINDOWS = 15
 SAMPLES = 10
 TRACE = ("logcat", "-b", "main", "-v", "threadtime", "-s", "EmulatteLab:D", "EmulatteMeasure:I")
 STAMP = r"[0-9]+-[0-9]+ [0-9:.]+\s+([0-9]+)\s+[0-9]+ "
-COUNTER = re.compile(STAMP + rf"D EmulatteLab: ([0-9]+ (?:{'|'.join(KINDS)}) [0-9]+)")
+PROFILE = r"([0-9]+) readProfileNs" + r" ([0-9]{1,19})" * len(PROFILE_FIELDS)
+COUNTER = re.compile(STAMP + rf"D EmulatteLab: ([0-9]+ (?:{'|'.join(KINDS)}) [0-9]+|{PROFILE})")
 MARK = re.compile(STAMP + r"I EmulatteMeasure: ([0-9a-f]{32})")
 
 
@@ -139,6 +141,23 @@ def reads(log, displays):
     rows = re.findall(rf"(?m)^(\d+) ({'|'.join(KINDS)}) (\d+)$", log)
     return {kind: spread([int(value) for display, name, value in rows
                           if name == kind and int(display) in displays]) for kind in KINDS}
+
+
+def read_profiles(log, displays):
+    """Group complete profiles by display. Each phase time is a nonnegative Java long."""
+    samples = {str(display): [] for display in displays}
+    for display, *times in re.findall(rf"(?m)^{PROFILE}$", log):
+        values = tuple(map(int, times))
+        if display in samples and max(values) < 2**63:
+            samples[display].append(values)
+    reports = []
+    for display, rows in samples.items():
+        if rows:
+            report = dict(display=int(display), count=len(rows))
+            for name, values in zip(PROFILE_FIELDS, zip(*rows)):
+                report[name] = dict(median=median(values), largest=max(values))
+            reports.append(report)
+    return reports
 
 
 def heap_in_use(dump):
@@ -348,6 +367,9 @@ def measure(cases, displays):
     log = "\n".join(counters)
     summary = reads(log, displays)
     active = reads(log, displays[:1])
+    profiles = read_profiles(log, displays)
+    if profiles:
+        summary["readProfileNs"] = profiles
     if summary["heapKB"]:
         heap.append(summary["heapKB"]["largest"])
     cases.emit(event=cases.args.case, windows=len(displays), nodes=sizes, cut=cut,

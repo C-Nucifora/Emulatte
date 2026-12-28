@@ -482,6 +482,7 @@ Repeat the run if the reader loses a marker or the service restarts.
 | `cuts` | Display, sequence and size of every truncated frame, even during startup |
 | `active` | The display receiving clicks and keys, with its own `budgetWait` and `readGap`. The same fields outside `active` cover all displays |
 | `cachedRead`, `freshRead` | Milliseconds for one read, with and without Android's cache, over all windows |
+| `readProfileNs` | With [profiling](#where-a-read-spends-its-time) enabled, one entry per sampled display. Each gives the display ID, sample count and the median and largest time in nanoseconds for each of the eight phases. Both `limits` and `mac-commit` omit this field when no complete samples arrive. |
 | `click_ms` | From a click on the Mac until a snapshot shows the next count |
 | `focus_ms` | From requesting focus on an unfocused field until a new snapshot shows focus on that field with its value unchanged |
 | `already_focused` | Number of requests where the field already had focus. These contribute no timing sample |
