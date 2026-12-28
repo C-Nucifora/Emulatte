@@ -117,8 +117,9 @@ class WindowService(sim.Service):
                 self.reply(dict(ok=False, code="locked"))
                 raise Watching
             self.reply(dict(event="installPrompt"))
-            if not engine.install_answers.get():
-                self.reply(dict(ok=False, code="aborted"))
+            refusal = engine.install_answers.get()
+            if refusal:
+                self.reply(refusal)
                 raise Watching
             # The fixture has no launcher in the grid. The manager checks app.info.
             with engine.lock:
@@ -391,7 +392,10 @@ class WindowSimulator(Simulator):
             self.install_locked = req["locked"]
             return {}
         if op == "test.confirmInstall":
-            self.install_answers.put(req["confirm"])
+            self.install_answers.put(None if req["confirm"] else dict(ok=False, code="aborted"))
+            return {}
+        if op == "test.incompatibleInstall":
+            self.install_answers.put(dict(ok=False, error="install incompatible: private detail"))
             return {}
         if op == "test.portrait":
             self.portrait_port = req.get("port")

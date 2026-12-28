@@ -178,8 +178,9 @@ sends Command-Delete.
   It also declines **Show Android System** with **Not Now** after a failed refresh.
 * On the hosted Mac, the driver sends two local APKS files to the running
   manager. The installer selects the base and install-time asset pack for
-  the first. The driver checks refusal while locked and cancellation in
-  Android. On retry it waits for Android System to come to the front,
+  the first. The driver checks refusal while locked, cancellation in
+  Android and an incompatible package. The last refusal must leave out
+  Android’s private detail. On retry it waits for Android System to come to the front,
   closes it and reopens the pending question from the Installer. It confirms
   in the simulator and waits for **Installed**. The installer explains why the
   on-demand pack blocks the second file.

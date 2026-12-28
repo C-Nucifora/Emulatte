@@ -63,6 +63,19 @@ def review(manager, tool, wait, texts, simulator):
 
         with pressed(tool, "click", manager, "Install…"):
             pending()
+        simulator.call("test.incompatibleInstall")
+
+        def incompatible():
+            if not closed() or not ready(False):
+                return False
+            details = texts("manager")
+            return (any(t.startswith("Android says this app is incompatible") for t in details)
+                    and "Installed" not in details and not any("private detail" in t for t in details))
+
+        wait("Installer explains incompatibility without Android’s private detail", incompatible)
+
+        with pressed(tool, "click", manager, "Install…"):
+            pending()
         tool("close", manager, "Android System")
         wait("Installer offers to reopen the pending question",
              lambda: closed() and "Show Android System" in buttons(presence=True)
