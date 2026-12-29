@@ -40,12 +40,22 @@ class KernelBuildTests(unittest.TestCase):
             images[kernel.image] = (avf.virt.BINARIES[kernel.image][0], digest(f"{name} image".encode()))
 
         self.wrong_config = self.wrong_image = self.change_during_build = False
-        for mocked in (patch.multiple(avf, TOOLS=tools, KERNELS=kernels),
+        self.compressed = b"compressed config"
+        for mocked in (patch.multiple(avf, TOOLS=tools, KERNELS=kernels,
+                                      MICRODROID_CONFIG_GZ=digest(self.compressed)),
                        patch.dict(avf.virt.BINARIES, images),
                        patch.object(avf.subprocess, "run", side_effect=self.make),
-                       patch.object(avf.subprocess, "check_output", return_value="6\n")):
+                       patch.object(avf.subprocess, "check_output", side_effect=self.output)):
             mocked.start()
             self.addCleanup(mocked.stop)
+
+    def output(self, args, *, env, **kwargs):
+        if args == ["nproc"]:
+            return "6\n"
+        self.assertEqual(args, ["pigz", "-n", "-f", "-9"])
+        self.assertNotIn("PIGZ", env)
+        self.assertEqual(kwargs, {"cwd": self.root / "microdroid", "input": b"microdroid config"})
+        return self.compressed
 
     def make(self, args, *, cwd, env, check):
         self.calls.append(args[-1])
@@ -116,6 +126,13 @@ class KernelBuildTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"\.config"):
             avf.build(self.root, "microdroid")
         self.assertEqual(self.calls, ["microdroid_defconfig", "syncconfig"])
+
+    def test_different_compression_stops_only_microdroid(self):
+        self.compressed = b"different stream"
+        with patch.dict(os.environ, PIGZ="-1"), self.assertRaisesRegex(ValueError, "zlib"):
+            avf.build(self.root, "microdroid")
+        self.assertEqual(self.calls, ["microdroid_defconfig", "syncconfig"])
+        self.assertTrue(avf.build(self.root, "crashdump").is_file())
 
     def test_changed_config_invalidates_an_otherwise_matching_image(self):
         self.change_during_build = True

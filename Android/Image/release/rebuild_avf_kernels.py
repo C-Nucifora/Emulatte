@@ -3,6 +3,7 @@
 
 import argparse
 from dataclasses import dataclass
+import hashlib
 import os
 from pathlib import Path
 import subprocess
@@ -44,6 +45,7 @@ TOOLS = {
     "ndk-26": "d1f3c243b24ec6833de104e7568a3428187ffc5a3dfa7bd626ec989c77a43db5",
     "avf": "e498c771887db64d0bf10bc8e45614adb40bf5adf0fdc1b941ec61d969fbab69",
 }
+MICRODROID_CONFIG_GZ = "0467f60b456ca11a526a2b1005f35be0fb98d804b1fd84773a0c57a16eaf2974"
 
 
 def check(path, expected):
@@ -98,6 +100,12 @@ def build(work, name):
         subprocess.run([*make, goal], cwd=root, env=env, check=True)
         if goal in ("syncconfig", "Image"):
             check(out / ".config", kernel.config)
+        if goal == "syncconfig" and name == "microdroid":
+            # Kbuild pipes .config through pigz. Some zlib replacements change the stream.
+            compressed = subprocess.check_output(
+                ["pigz", "-n", "-f", "-9"], input=(out / ".config").read_bytes(), env=env, cwd=root)
+            if hashlib.sha256(compressed).hexdigest() != MICRODROID_CONFIG_GZ:
+                raise ValueError("Microdroid configuration compressed differently. Use pigz with standard zlib.")
     image = out / "arch/arm64/boot/Image"
     check(image, expected)
     return image

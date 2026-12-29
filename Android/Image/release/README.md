@@ -496,7 +496,7 @@ export_kernel_source() {
     mkdir -p "$dir/common"
     curl -fLsS "$ci/$build/kernel_${1}_aarch64/1/raw/manifest_$build.xml" -o "$dir/manifest.xml"
     git --git-dir="$WORK/kernel.git" fetch --depth=1 --no-tags "$android/kernel/common" "$commit"
-    git --git-dir="$WORK/kernel.git" archive "$commit" | tar -x -C "$dir/common"
+    git -c core.autocrlf=false --git-dir="$WORK/kernel.git" archive "$commit" | tar -x -C "$dir/common"
 }
 export_kernel_source microdroid 15373265 6302a0abb9ea64263f0297145ba7c13819e4313e
 export_kernel_source crashdump 14882719 9d9c7472ef9e4400d2d360e19df0fade98591607
@@ -525,8 +525,13 @@ done
 Run either build offline. The script checks the manifest and SHA-256 Git
 trees before running the tools. It creates a fresh `out` directory under
 the selected kernel. Keep the relative output path as shown. It appears
-in debug data that affects the vDSO build ID. Use pigz for the embedded
-configuration, since GNU gzip produced different bytes.
+in debug data that affects the vDSO build ID.
+
+Microdroid embeds its compressed configuration. Use pigz with standard
+zlib. Pigz 2.6 with zlib 1.2.11 and pigz 2.8 with zlib 1.3.1 produced
+the same 17,749 bytes as Android. GNU gzip and a build of pigz with
+zlib-ng produced different bytes. The script checks the compressed
+stream before compiling Microdroid. The crash dump kernel omits it.
 
 ```bash
 python3 -B Android/Image/release/rebuild_avf_kernels.py microdroid "$WORK"
