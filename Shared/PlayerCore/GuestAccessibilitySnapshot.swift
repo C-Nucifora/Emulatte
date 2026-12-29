@@ -94,6 +94,8 @@ public struct GuestAccessibilitySnapshot: Decodable, Sendable {
   public let focus: Int?
   public let truncated: Bool
   public let nodes: [GuestAccessibilityNode]
+  /// Reachable nodes in reading order, with each parent before its children.
+  package let readingOrder: [(index: Int, parentID: Int?)]
 
   private enum Key: CodingKey { case seq, roots, focus, truncated, nodes }
 
@@ -108,6 +110,7 @@ public struct GuestAccessibilitySnapshot: Decodable, Sendable {
     roots = try budget.readIDs(&ids, cut: &omitted)
     var items = try fields.nestedUnkeyedContainer(forKey: .nodes)
     var kept: [GuestAccessibilityNode] = []
+    if let count = items.count { kept.reserveCapacity(min(count, AccessibilityBudget.nodeLimit)) }
     while !items.isAtEnd && kept.count < AccessibilityBudget.nodeLimit {
       kept.append(try GuestAccessibilityNode(from: items.superDecoder(), budget: &budget))
     }
@@ -128,26 +131,29 @@ public struct GuestAccessibilitySnapshot: Decodable, Sendable {
         }
       }
     }
-    if kept.count >= AccessibilityBudget.levels || omitted {
-      // Match AccessibilityTree's first visit in reading order, even for repeated IDs.
-      var indices = Dictionary(kept.indices.map { (kept[$0].id, $0) }, uniquingKeysWith: { first, _ in first })
-      var pending = roots.reversed().map { ($0, 1) }
-      var warnRoot = omitted
-      while let (id, level) = pending.popLast() {
-        guard id > 0, let index = indices.removeValue(forKey: id) else { continue }
-        if warnRoot {
-          kept[index].truncated = true
-          warnRoot = false
-        }
-        if level == AccessibilityBudget.levels && !kept[index].children.isEmpty {
-          kept[index].children = []
-          kept[index].truncated = true
-          omitted = true
-        } else {
-          for child in kept[index].children.reversed() { pending.append((child, level + 1)) }
-        }
+    // Resolve cycles, repeated IDs and multiple parents once, before AppKit gets the tree.
+    var indices = Dictionary(
+      kept.indices.map { (kept[$0].id, $0) }, uniquingKeysWith: { first, _ in first })
+    var pending = roots.reversed().map { ($0, 1, nil as Int?) }
+    var order: [(index: Int, parentID: Int?)] = []
+    order.reserveCapacity(kept.count)
+    var warnRoot = omitted
+    while let (id, level, parentID) = pending.popLast() {
+      guard id > 0, let index = indices.removeValue(forKey: id) else { continue }
+      order.append((index, parentID))
+      if warnRoot {
+        kept[index].truncated = true
+        warnRoot = false
+      }
+      if level == AccessibilityBudget.levels && !kept[index].children.isEmpty {
+        kept[index].children = []
+        kept[index].truncated = true
+        omitted = true
+      } else {
+        for child in kept[index].children.reversed() { pending.append((child, level + 1, id)) }
       }
     }
+    readingOrder = order
     nodes = kept
     truncated = flag || omitted || budget.truncated
   }

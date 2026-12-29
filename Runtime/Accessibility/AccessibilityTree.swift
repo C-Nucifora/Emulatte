@@ -153,15 +153,13 @@ package final class AccessibilityTree: InputAccessibility {
     // AppKit must recheck which fields allow a whole-value replacement.
     var layoutChanged = truncated != snapshot.truncated
     truncated = snapshot.truncated
-    var next: [Int: AndroidElement] = [:]
+    var next = Dictionary<Int, AndroidElement>(minimumCapacity: snapshot.readingOrder.count)
     var nextNavigation: [Int: GuestAccessibilityNavigation] = [:]
-    let nodes = Dictionary(snapshot.nodes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     rootElements = []
-    // A truncated tree can reference omitted children. Visit each id once,
-    // even if the guest sent a cycle, repeated root or multiple parents.
-    var pending = snapshot.roots.reversed().map { (id: $0, parent: nil as AndroidElement?) }
-    while let (id, parent) = pending.popLast() {
-      guard id > 0, next[id] == nil, let node = nodes[id] else { continue }
+    for (index, parentID) in snapshot.readingOrder {
+      let node = snapshot.nodes[index]
+      let id = node.id
+      let parent = parentID.flatMap { next[$0] }
       let element = elements.removeValue(forKey: id) ?? AndroidElement(id: id, tree: self)
       next[id] = element
       if let old = element.state.node {
@@ -220,7 +218,6 @@ package final class AccessibilityTree: InputAccessibility {
       element.state.children = []
       element.state.parent = parent
       if let parent { parent.state.children.append(element) } else { rootElements.append(element) }
-      for child in node.children.reversed() { pending.append((child, element)) }
     }
 
     for root in rootElements {

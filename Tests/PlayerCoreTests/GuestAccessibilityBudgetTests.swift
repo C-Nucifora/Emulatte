@@ -38,6 +38,17 @@ struct GuestAccessibilityBudgetTests {
     #expect((roots.nodes[0].truncated == true) == tree.truncated)
   }
 
+  @Test func visitsEachReachableIDUnderItsFirstParent() throws {
+    let tree = try snapshot([
+      node(4, children: "1"), node(3, children: "4"), node(2, children: "4,4"),
+      node(1, children: "99,2,3"), node(4, children: "5"), node(5), node(6),
+      node(0), node(-1),
+    ], roots: "0,-1,1,1,4,6")
+    #expect(tree.readingOrder.map(\.index) == [3, 2, 0, 1, 6])
+    #expect(tree.readingOrder.map(\.parentID) == [nil, 1, 2, 1, nil])
+    #expect(!tree.truncated)
+  }
+
   @Test(arguments: [128, 129])
   func limitsReachableLevelsWithRootAtOne(count: Int) throws {
     let nodes = (1...count).map { node($0, children: $0 == count ? "" : String($0 + 1)) }
@@ -46,6 +57,8 @@ struct GuestAccessibilityBudgetTests {
     let parent = try #require(tree.nodes.first { $0.id == 128 })
     #expect(parent.children.isEmpty && (parent.truncated == true) == tree.truncated)
     #expect(tree.nodes.first { $0.id == 127 }?.children == [128])
+    #expect(tree.readingOrder.map { tree.nodes[$0.index].id } == Array(1...128))
+    #expect(tree.readingOrder.last?.parentID == 127)
   }
 
   @Test(arguments: [8, 9])
