@@ -229,15 +229,31 @@ public final class TextInputService extends InputMethodService {
         finishIfDetached(session);
     }
 
-    // A socket can close with edits still waiting for a key or an editor. Let this session's
-    // next edit replace or cancel the mark, but finish it before another session types.
+    // A socket can close with edits still waiting for a key or an editor.
     private static void finishIfDetached(TextInputSession session) {
         TextInputService service = sService;
         if (service != null && service.mComposer == session && !sSessions.contains(session)
-                && (sPending.isEmpty() || sPending.getFirst().session() != session)
-                && session.accepts(service.mEditorDisplay)) {
+                && !deferFinish(session) && session.accepts(service.mEditorDisplay)) {
             service.settle();
         }
+    }
+
+    // A replacement or cancellation can be behind another window's edit. A finish
+    // or deletion can settle the mark itself only if it is next in line.
+    private static boolean deferFinish(TextInputSession session) {
+        for (Pending next : sPending) {
+            if (next.session() == session) {
+                TextInputSession.Operation edit = next.operation();
+                return replacesMark(edit) || (next == sPending.getFirst()
+                        && (edit.kind() == TextInputSession.Kind.FINISH || edit.replace() > 0));
+            }
+        }
+        return false;
+    }
+
+    private static boolean replacesMark(TextInputSession.Operation edit) {
+        return edit.replace() == 0 && (edit.kind() == TextInputSession.Kind.COMPOSE
+                || edit.kind() == TextInputSession.Kind.COMMIT);
     }
 
     /**
@@ -395,6 +411,13 @@ public final class TextInputService extends InputMethodService {
         TextInputService service = sService;
         if (service == null || service.mPort != session.port()
                 || !session.accepts(service.mEditorDisplay)) {
+            return null;
+        }
+        // A late finish or cancellation can belong to the window that closed or
+        // the one taking over. Neither should end the other window's mark.
+        if (service.mComposer != null && service.mComposer != session && operation.text().isEmpty()
+                && (operation.kind() == TextInputSession.Kind.FINISH || replacesMark(operation))
+                && (!sSessions.contains(session) || !sSessions.contains(service.mComposer))) {
             return null;
         }
         try {

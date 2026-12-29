@@ -331,7 +331,6 @@ final class TextInputServiceTest {
             TextInputSession.attach(ime, new Displays(ime), new JSONObject(Map.of("port", 0)),
                     input, new ByteArrayOutputStream());
         }
-        Looper.drain(); // Attach, submit and detach before the editor answers.
     }
 
     private void reopen(String commit) throws Exception {
@@ -345,9 +344,11 @@ final class TextInputServiceTest {
             ime.onStartInput(info, false);
             String mark = "e\u0301🇯🇵";
             typeAndClose(mark, commit);
+            Looper.drain();
             check(first.text.isEmpty() && first.marked.isEmpty());
             String emoji = "👩🏽‍💻";
             typeAndClose(null, emoji);
+            Looper.drain();
             Looper.take().run(); // The initial probe lets both windows' edits through.
             Looper.drain();
             Looper.take().run(); // The editor confirms them together.
@@ -359,7 +360,48 @@ final class TextInputServiceTest {
         }
     }
 
+    private void overlap(boolean composing) throws Exception {
+        ime.display = ime.displays.getDisplay(0);
+        ime.onCreate();
+        try {
+            EditorInfo info = new EditorInfo();
+            info.inputType = 1;
+            ime.connection = first;
+            ime.onStartInput(info, false);
+            Runnable probe = Looper.take();
+            // Post from a worker so the two sockets' messages can interleave.
+            FutureTask<Void> windows = new FutureTask<>(() -> {
+                typeAndClose("draft", "");
+                if (composing) typeAndClose("猫", null);
+                else typeAndClose(null, "猫");
+                return null;
+            });
+            new Thread(windows).start();
+            windows.get(5, TimeUnit.SECONDS);
+            Looper.take().run(); // Attach the first window.
+            Looper.take().run(); // Compose the draft.
+            Runnable cancel = Looper.take();
+            Runnable close = Looper.take();
+            Looper.take().run(); // Attach the second window.
+            Looper.take().run(); // Type before the first window cancels.
+            cancel.run();
+            close.run();
+            probe.run();
+            Looper.drain();
+            check(first.marked.equals(composing ? "猫" : ""));
+            Looper.take().run(); // The second window closes.
+            Looper.take().run(); // The editor confirms the edits.
+            Looper.drain();
+            check(first.text.equals("猫") && first.marked.isEmpty());
+        } finally {
+            ime.onDestroy();
+            Looper.drain();
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        new TextInputServiceTest().overlap(false);
+        new TextInputServiceTest().overlap(true);
         new TextInputServiceTest().reopen("é");
         new TextInputServiceTest().reopen("");
         new TextInputServiceTest().reopen(null);
