@@ -33,6 +33,13 @@ def copy_fixture(source, destination):
 
 
 class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # Share compiled imports across fresh engine processes without writing into the checkout.
+        cache = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cache.cleanup)
+        cls.engine_command = (sys.executable, "-X", f"pycache_prefix={cache.name}", str(ENGINE))
+
     def setUp(self):
         self.new_instance()
 
@@ -58,7 +65,7 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
 
     def engine(self, *arguments, **environment):
         result = subprocess.run(
-            [sys.executable, "-B", str(ENGINE), *map(str, arguments)], capture_output=True, text=True,
+            [*self.engine_command, *map(str, arguments)], capture_output=True, text=True,
             env=dict(os.environ, **environment), timeout=120)
         return result.returncode, result.stdout.strip().splitlines(), result.stderr.strip()
 
@@ -103,7 +110,7 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
             wait.touch()
             environment["SMOKE_HOLD_START"] = str(wait)
         engine = subprocess.Popen(
-            [sys.executable, "-B", str(ENGINE), "cuttlefish", str(images), "--runtime", str(runtime),
+            [*self.engine_command, "cuttlefish", str(images), "--runtime", str(runtime),
              "--instance", str(self.instance), "--avb-key", str(self.key)],
             env=environment, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
         try:
@@ -1805,7 +1812,7 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
                 key_path = work / key_name
                 key_path.write_bytes(self.key.read_bytes())
                 result = subprocess.run(
-                    [sys.executable, "-B", str(ENGINE), "adopt", "--instance", name,
+                    [*self.engine_command, "adopt", "--instance", name,
                      "--avb-key", key_name, "--avb-min-rollback", "1001"],
                     cwd=work, capture_output=True, text=True, timeout=120)
                 self.assertEqual((result.returncode, result.stderr.strip()), (0, ""))
