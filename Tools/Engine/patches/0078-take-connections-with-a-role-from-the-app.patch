@@ -20,7 +20,7 @@ Subject: [PATCH] take connections with a role from the app
  create mode 100644 engine/hvf/vmm/src/passed/tests.rs
 
 diff --git a/engine/hvf/vmm/src/control.rs b/engine/hvf/vmm/src/control.rs
-index 3dff6e307e991146c55b0bc9351051c2ff2686bd..d72ab2386cc186120c5a52b7c7204aaabd93dc18 100644
+index 10b3090e8dd5e0957c733440c641284b92a29994..0b4c879a1fff8d7842ab9013dbff776eabb711ed 100644
 --- a/engine/hvf/vmm/src/control.rs
 +++ b/engine/hvf/vmm/src/control.rs
 @@ -75,6 +75,11 @@
@@ -228,7 +228,7 @@ index 3dff6e307e991146c55b0bc9351051c2ff2686bd..d72ab2386cc186120c5a52b7c7204aaa
          // The layouts that already exist are queued and the subscriber
          // registered under one lock, so no event falls between the two.
          let register = |missed: Vec<String>, taken: u32| {
-@@ -728,11 +779,93 @@ impl Drop for Hand {
+@@ -729,11 +780,93 @@ impl Drop for Hand {
      }
  }
  
@@ -324,7 +324,7 @@ index 3dff6e307e991146c55b0bc9351051c2ff2686bd..d72ab2386cc186120c5a52b7c7204aaa
          return Ok(());
      }
      crate::instance::stale_socket(path).map_err(|e| format!("{}: {e}", path.display()))?;
-@@ -750,58 +883,7 @@ pub fn serve(path: &Path, controls: Arc<Controls>) -> Result<(), String> {
+@@ -751,58 +884,7 @@ pub fn serve(path: &Path, controls: Arc<Controls>) -> Result<(), String> {
                          continue;
                      }
                  };
@@ -384,7 +384,7 @@ index 3dff6e307e991146c55b0bc9351051c2ff2686bd..d72ab2386cc186120c5a52b7c7204aaa
              }
          })
          .map_err(|e| e.to_string())?;
-@@ -886,7 +968,7 @@ mod tests {
+@@ -887,7 +969,7 @@ mod tests {
      #[test]
      fn a_subscriber_that_stops_reading_holds_up_no_sender() {
          let (ours, theirs) = UnixStream::pair().unwrap();
@@ -393,7 +393,7 @@ index 3dff6e307e991146c55b0bc9351051c2ff2686bd..d72ab2386cc186120c5a52b7c7204aaa
          // Far more than the socket buffers hold, while nobody reads.
          let (done, sent) = std::sync::mpsc::channel();
          let sender = std::thread::spawn(move || {
-@@ -968,9 +1050,9 @@ mod tests {
+@@ -969,9 +1051,9 @@ mod tests {
          let (ours, theirs) = UnixStream::pair().unwrap();
          let me = Peer::of(&ours).unwrap();
          let (failed, _open) = UnixStream::pair().unwrap();
@@ -405,7 +405,7 @@ index 3dff6e307e991146c55b0bc9351051c2ff2686bd..d72ab2386cc186120c5a52b7c7204aaa
          assert!(watched(&mut subscribers, Some(&me), 3));
          assert_eq!(subscribers.len(), 1, "the closed outbox was dropped");
          assert!(tell(&mut subscribers, &me, line(3)));
-@@ -989,12 +1071,11 @@ mod tests {
+@@ -990,12 +1072,11 @@ mod tests {
  
      #[test]
      fn dropping_a_subscriber_ends_a_write_that_is_stuck() {
@@ -419,7 +419,7 @@ index 3dff6e307e991146c55b0bc9351051c2ff2686bd..d72ab2386cc186120c5a52b7c7204aaa
          // Long lines, so the writer soon waits for a reader that never comes.
          for i in 0..SUBSCRIBER_BACKLOG / 2 {
              assert!(subscriber.send(format!("sound playback {i:0>200}")));
-@@ -1016,7 +1097,7 @@ mod tests {
+@@ -1017,7 +1098,7 @@ mod tests {
          let handle = frames.handle();
          let displays = crate::virtio::gpu::Gpu::new(&[(64, 64)], Box::new(frames)).control();
          let sender = || input::Input::new(input::Description::keyboard("Test Keyboard")).sender();
@@ -428,7 +428,7 @@ index 3dff6e307e991146c55b0bc9351051c2ff2686bd..d72ab2386cc186120c5a52b7c7204aaa
                                                    Sensors::new(), Arc::new(Folder::open(&dir).unwrap()), gain::Control::default(), subscribers);
          (controls, dir)
      }
-@@ -1054,8 +1135,12 @@ mod tests {
+@@ -1055,8 +1136,12 @@ mod tests {
          std::fs::remove_dir_all(dir).unwrap();
      }
  
@@ -441,7 +441,7 @@ index 3dff6e307e991146c55b0bc9351051c2ff2686bd..d72ab2386cc186120c5a52b7c7204aaa
          let path = std::env::temp_dir().join(format!("avo-control-{}.sock", std::process::id()));
          let connect = || {
              let stream = UnixStream::connect(&path).unwrap();
-@@ -1068,7 +1153,8 @@ mod tests {
+@@ -1069,7 +1154,8 @@ mod tests {
              line
          };
          let (first, first_dir) = machine("first");
@@ -451,7 +451,7 @@ index 3dff6e307e991146c55b0bc9351051c2ff2686bd..d72ab2386cc186120c5a52b7c7204aaa
          let (mut events, mut subscription) = connect();
          subscription.write_all(b"subscribe\n").unwrap();
          assert_eq!(line(&mut events), "ok\n");
-@@ -1117,7 +1203,8 @@ mod tests {
+@@ -1118,7 +1204,8 @@ mod tests {
          // A guest reboot.
          let gone = Arc::downgrade(&CURRENT.lock().unwrap().clone().unwrap());
          let (second, second_dir) = machine("second");
@@ -461,7 +461,7 @@ index 3dff6e307e991146c55b0bc9351051c2ff2686bd..d72ab2386cc186120c5a52b7c7204aaa
          let deadline = std::time::Instant::now() + Duration::from_secs(5);
          while gone.strong_count() > 0 && std::time::Instant::now() < deadline {
              std::thread::sleep(Duration::from_millis(10));
-@@ -1133,6 +1220,180 @@ mod tests {
+@@ -1134,6 +1221,180 @@ mod tests {
          let _ = std::fs::remove_file(&path);
      }
  
@@ -640,9 +640,9 @@ index 3dff6e307e991146c55b0bc9351051c2ff2686bd..d72ab2386cc186120c5a52b7c7204aaa
 +    }
 +
      #[test]
-     fn whoever_set_an_input_last_lets_go_of_it_by_leaving() {
-         let (controls, dir) = machine_with("held", Arc::default());
-@@ -1205,12 +1466,12 @@ mod tests {
+     fn gamepad_keeps_the_owner_locked_until_the_report_goes_out() {
+         use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
+@@ -1227,12 +1488,12 @@ mod tests {
      fn subscription(controls: &Controls, displays: u32) -> BufReader<UnixStream> {
          let (ours, theirs) = UnixStream::pair().unwrap();
          theirs.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
@@ -657,7 +657,7 @@ index 3dff6e307e991146c55b0bc9351051c2ff2686bd..d72ab2386cc186120c5a52b7c7204aaa
          let (controls, dir) = machine_with("cleanup", Arc::default());
          controls.displays.set_display(1, Some((64, 64, 60)));
          controls.frames.emit_sticky("gpu active test".into());
-@@ -1227,19 +1488,19 @@ mod tests {
+@@ -1249,19 +1510,19 @@ mod tests {
          let removed = subscribe(1 << 1);
          let none = subscribe(0);
          controls.displays.set_display(1, None);
@@ -680,7 +680,7 @@ index 3dff6e307e991146c55b0bc9351051c2ff2686bd..d72ab2386cc186120c5a52b7c7204aaa
          controls.displays.flush_solid(0, [1; 4]);
          controls.frames.emit("microphone".into());
          let mut live = live.lines().map(Result::unwrap);
-@@ -1318,7 +1579,7 @@ mod tests {
+@@ -1340,7 +1601,7 @@ mod tests {
          let (controls, dir) = machine_with("draws", Arc::default());
          let (ours, theirs) = UnixStream::pair().unwrap();
          theirs.set_read_timeout(Some(Duration::from_secs(10))).unwrap();

@@ -15,7 +15,7 @@ Subject: [PATCH] keep played sound out of shared memory
  delete mode 100644 engine/hvf/vmm/src/virtio/sound/tap.rs
 
 diff --git a/engine/hvf/vmm/src/control.rs b/engine/hvf/vmm/src/control.rs
-index 4d514593452bf2fb2860b2d3174b7a77bd7a02a6..3dff6e307e991146c55b0bc9351051c2ff2686bd 100644
+index 142c0e57f45839cd3633a4c5e14ea64acff44672..10b3090e8dd5e0957c733440c641284b92a29994 100644
 --- a/engine/hvf/vmm/src/control.rs
 +++ b/engine/hvf/vmm/src/control.rs
 @@ -80,8 +80,6 @@

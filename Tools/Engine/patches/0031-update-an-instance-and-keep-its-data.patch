@@ -14,7 +14,7 @@ Subject: [PATCH] update an instance and keep its data
  create mode 100644 engine/hvf/vmm/src/instance/tests/updates.rs
 
 diff --git a/engine/hvf/vmm/src/control.rs b/engine/hvf/vmm/src/control.rs
-index dbfddafe53638d20cd6f22d7e126763419838f25..c6c807a35f5b0f91d561585200e7b8318cd8cfaa 100644
+index 354cfda0b3451e3145f60f2b715f19f21ce7c7f3..b396ae7b7067fb6dc34ee2706477693749c09233 100644
 --- a/engine/hvf/vmm/src/control.rs
 +++ b/engine/hvf/vmm/src/control.rs
 @@ -47,6 +47,9 @@
@@ -27,7 +27,7 @@ index dbfddafe53638d20cd6f22d7e126763419838f25..c6c807a35f5b0f91d561585200e7b831
  //! stats                              `ok` and the engine's counters on one line
  //!                                     (stats.rs)
  //! features                           `ok` and a word for each thing this engine
-@@ -633,6 +636,7 @@ impl Controls {
+@@ -634,6 +637,7 @@ impl Controls {
                  std::thread::sleep(Duration::from_millis(60));
                  self.touch(by, 0, &[])?;
              }
@@ -35,7 +35,7 @@ index dbfddafe53638d20cd6f22d7e126763419838f25..c6c807a35f5b0f91d561585200e7b831
              Some("pause") => {
                  if crate::pause::GATE.pause(Duration::from_secs(5))? {
                      eprintln!("[vmm] paused");
-@@ -988,6 +992,9 @@ mod tests {
+@@ -989,6 +993,9 @@ mod tests {
          let words: Vec<&str> = features.split_whitespace().collect();
          assert_eq!((words[0], &words[1..]), ("ok", &crate::features::FEATURES[..]));
          assert_eq!(line(&mut answers), "error unknown command: features all\n");

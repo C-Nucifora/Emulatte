@@ -8,7 +8,7 @@ Subject: [PATCH] retire disconnected display subscriptions
  1 file changed, 119 insertions(+), 27 deletions(-)
 
 diff --git a/engine/hvf/vmm/src/control.rs b/engine/hvf/vmm/src/control.rs
-index c6c807a35f5b0f91d561585200e7b8318cd8cfaa..02ae2c59ee2f8f9ad7c8c7e3728687e18ff58914 100644
+index b396ae7b7067fb6dc34ee2706477693749c09233..50e242faa46d7e1a3119401b04ad74334fd0db51 100644
 --- a/engine/hvf/vmm/src/control.rs
 +++ b/engine/hvf/vmm/src/control.rs
 @@ -304,7 +304,12 @@ fn write_line(writer: &mut impl Write, bytes: &[u8], closed: impl Fn() -> bool)
@@ -85,7 +85,7 @@ index c6c807a35f5b0f91d561585200e7b8318cd8cfaa..02ae2c59ee2f8f9ad7c8c7e3728687e1
          };
          match self.displays.surfaces() {
              Some(surfaces) => surfaces.subscribed(peer.as_ref(), displays, register),
-@@ -895,19 +914,52 @@ mod tests {
+@@ -896,19 +915,52 @@ mod tests {
          assert!(!write_line(&mut writer, b"frame 0 42\n", || true));
      }
  
@@ -144,7 +144,7 @@ index c6c807a35f5b0f91d561585200e7b8318cd8cfaa..02ae2c59ee2f8f9ad7c8c7e3728687e1
      }
  
      #[test]
-@@ -1088,15 +1140,58 @@ mod tests {
+@@ -1110,15 +1162,58 @@ mod tests {
          assert!(parse_displays(&["1", "none"]).is_err());
      }
  
@@ -209,7 +209,7 @@ index c6c807a35f5b0f91d561585200e7b8318cd8cfaa..02ae2c59ee2f8f9ad7c8c7e3728687e1
          let line = |reader: &mut BufReader<UnixStream>| {
              let mut line = String::new();
              reader.read_line(&mut line).unwrap();
-@@ -1134,14 +1229,11 @@ mod tests {
+@@ -1156,14 +1251,11 @@ mod tests {
          window.get_ref().shutdown(Shutdown::Write).unwrap();
          controls.displays.flush_solid(1, [5; 4]);
          assert_eq!(line(&mut window), "frame 1 3");

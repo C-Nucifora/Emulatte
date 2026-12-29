@@ -8,7 +8,7 @@ Subject: [PATCH] let a snapshot replace no engine file
  1 file changed, 13 insertions(+), 5 deletions(-)
 
 diff --git a/engine/hvf/vmm/src/control.rs b/engine/hvf/vmm/src/control.rs
-index 3e9dba29098476481986ebd0a64f989c82e6841b..4d514593452bf2fb2860b2d3174b7a77bd7a02a6 100644
+index 4e855e22b4f99aa98563a1d780af239f52dc24a8..142c0e57f45839cd3633a4c5e14ea64acff44672 100644
 --- a/engine/hvf/vmm/src/control.rs
 +++ b/engine/hvf/vmm/src/control.rs
 @@ -504,11 +504,13 @@ impl Controls {
@@ -29,7 +29,7 @@ index 3e9dba29098476481986ebd0a64f989c82e6841b..4d514593452bf2fb2860b2d3174b7a77
          }
          let (folder, name) = (self.snapshot_dir.clone(), name.to_string());
          Ok(Box::new(move |image| {
-@@ -1028,7 +1030,9 @@ mod tests {
+@@ -1029,7 +1031,9 @@ mod tests {
          assert!(controls.run(0, "snapshot 0 /tmp/evil.bmp").is_err(), "an absolute path outside is refused");
          assert!(controls.run(0, "snapshot 0 ../escape.bmp").is_err(), "a parent-dir escape is refused");
          assert!(controls.run(0, &format!("snapshot 0 {}", dir.join("shot.bmp").display())).is_err(), "a path is refused, wherever it leads");
@@ -40,7 +40,7 @@ index 3e9dba29098476481986ebd0a64f989c82e6841b..4d514593452bf2fb2860b2d3174b7a77
              assert!(controls.run(0, &format!("snapshot 0 {name}")).is_err(), "{name}");
          }
          // The frame goes into the folder that is open, and not to where its
-@@ -1038,8 +1042,12 @@ mod tests {
+@@ -1039,8 +1043,12 @@ mod tests {
          std::os::unix::fs::symlink(&theirs, dir.join("shot.bmp")).unwrap();
          std::fs::rename(&dir, &aside).unwrap();
          std::fs::create_dir(&dir).unwrap();

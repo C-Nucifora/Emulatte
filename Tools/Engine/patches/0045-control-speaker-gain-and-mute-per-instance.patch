@@ -16,7 +16,7 @@ Subject: [PATCH] control speaker gain and mute per instance
  create mode 100644 engine/hvf/vmm/src/virtio/sound/gain.rs
 
 diff --git a/engine/hvf/vmm/src/control.rs b/engine/hvf/vmm/src/control.rs
-index 02ae2c59ee2f8f9ad7c8c7e3728687e18ff58914..6a32b87a30d84da2d73a2e926713a45fde3a661d 100644
+index 50e242faa46d7e1a3119401b04ad74334fd0db51..6e622497b2c93eda274f10dfb2c8ca924c72d9f1 100644
 --- a/engine/hvf/vmm/src/control.rs
 +++ b/engine/hvf/vmm/src/control.rs
 @@ -50,6 +50,9 @@
@@ -72,7 +72,7 @@ index 02ae2c59ee2f8f9ad7c8c7e3728687e18ff58914..6a32b87a30d84da2d73a2e926713a45f
      }
  
      /// Turns a connection into an event stream with the frames of `displays`.
-@@ -619,6 +624,16 @@ impl Controls {
+@@ -620,6 +625,16 @@ impl Controls {
              Some("gamepad") => self.gamepad(by, parse_gamepad(&words[1..])?),
              Some("network") => crate::link::LINK.set(crate::link::Conditions::parse(&words[1..])?),
              Some("cellular") => crate::modem::CELLULAR.set(crate::modem::Service::parse(&words[1..])?),
@@ -89,7 +89,7 @@ index 02ae2c59ee2f8f9ad7c8c7e3728687e18ff58914..6a32b87a30d84da2d73a2e926713a45f
              Some("microphone") => crate::virtio::sound::MICROPHONE.set(match words.get(1).copied() {
                  Some("on") => true,
                  Some("off") => false,
-@@ -770,6 +785,7 @@ pub fn serve(path: &Path, controls: Arc<Controls>) -> Result<(), String> {
+@@ -771,6 +786,7 @@ pub fn serve(path: &Path, controls: Arc<Controls>) -> Result<(), String> {
                              _ => controls.run(hand.0, line),
                          };
                          let reply = match result {
@@ -97,7 +97,7 @@ index 02ae2c59ee2f8f9ad7c8c7e3728687e18ff58914..6a32b87a30d84da2d73a2e926713a45f
                              Ok(()) if words == ["stats"] => format!("ok {}\n", crate::stats::STATS.line()),
                              Ok(()) if words == ["features"] => format!("ok {}\n", crate::features::line()),
                              Ok(()) => "ok\n".to_string(),
-@@ -991,7 +1007,7 @@ mod tests {
+@@ -992,7 +1008,7 @@ mod tests {
          let displays = crate::virtio::gpu::Gpu::new(&[(64, 64)], Box::new(frames)).control();
          let sender = || input::Input::new(input::Description::keyboard("Test Keyboard")).sender();
          let controls = Controls::with_subscribers(vec![sender()], sender(), sender(), displays, handle, (64, 64), Gnss::new(),
@@ -106,7 +106,7 @@ index 02ae2c59ee2f8f9ad7c8c7e3728687e18ff58914..6a32b87a30d84da2d73a2e926713a45f
          (controls, dir)
      }
  
-@@ -1047,6 +1063,18 @@ mod tests {
+@@ -1048,6 +1064,18 @@ mod tests {
          commands.write_all(b"update-confirm 2\nupdate-confirm -2\n").unwrap();
          assert_eq!(line(&mut answers), "error there is no instance\n");
          assert_eq!(line(&mut answers), "error bad argument 1\n");

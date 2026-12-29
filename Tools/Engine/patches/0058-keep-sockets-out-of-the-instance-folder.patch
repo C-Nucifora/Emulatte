@@ -12,10 +12,10 @@ Subject: [PATCH] keep sockets out of the instance folder
  5 files changed, 35 insertions(+), 14 deletions(-)
 
 diff --git a/engine/hvf/vmm/src/control.rs b/engine/hvf/vmm/src/control.rs
-index 080de0f6619393b239ad8afd6cfe993ddcb41bc0..3e9dba29098476481986ebd0a64f989c82e6841b 100644
+index b89f788a846b47203bdc2a75fc265ae25e062a48..4e855e22b4f99aa98563a1d780af239f52dc24a8 100644
 --- a/engine/hvf/vmm/src/control.rs
 +++ b/engine/hvf/vmm/src/control.rs
-@@ -735,7 +735,7 @@ pub fn serve(path: &Path, controls: Arc<Controls>) -> Result<(), String> {
+@@ -736,7 +736,7 @@ pub fn serve(path: &Path, controls: Arc<Controls>) -> Result<(), String> {
      if previous.is_some() {
          return Ok(());
      }

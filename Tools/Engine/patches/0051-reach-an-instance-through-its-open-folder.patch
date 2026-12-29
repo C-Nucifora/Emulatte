@@ -109,7 +109,7 @@ index 24c66b9d96d26e5f6c0d2ae5e2c6853aa7db89f4..cfebb703181928d1dff3fe74859ae33a
          while bluetooth.state.lock().unwrap().stream.is_none() {
              assert!(Instant::now() < deadline, "no HCI port; see {}", root.join("bluetooth.log").display());
 diff --git a/engine/hvf/vmm/src/control.rs b/engine/hvf/vmm/src/control.rs
-index 6a32b87a30d84da2d73a2e926713a45fde3a661d..5d77ccd636c7a6e7b2317e616be5a51eb5ab0296 100644
+index 6e622497b2c93eda274f10dfb2c8ca924c72d9f1..4c844f4a96285d0a0b1f3f0abe0b3ddfb9f26cdb 100644
 --- a/engine/hvf/vmm/src/control.rs
 +++ b/engine/hvf/vmm/src/control.rs
 @@ -17,7 +17,7 @@
@@ -199,7 +199,7 @@ index 6a32b87a30d84da2d73a2e926713a45fde3a661d..5d77ccd636c7a6e7b2317e616be5a51e
      }
  
      fn gamepad(&self, by: u64, report: GamepadReport) {
-@@ -662,7 +668,7 @@ impl Controls {
+@@ -663,7 +669,7 @@ impl Controls {
              Some("snapshot") => {
                  let index = int(1)? as usize;
                  let path = words.get(2).ok_or("snapshot needs a path")?;
@@ -208,7 +208,7 @@ index 6a32b87a30d84da2d73a2e926713a45fde3a661d..5d77ccd636c7a6e7b2317e616be5a51e
              }
              Some("tap") => {
                  let (x, y) = self.scale(int(1)? as i32, int(2)? as i32);
-@@ -805,6 +811,7 @@ pub fn serve(path: &Path, controls: Arc<Controls>) -> Result<(), String> {
+@@ -806,6 +812,7 @@ pub fn serve(path: &Path, controls: Arc<Controls>) -> Result<(), String> {
  #[cfg(test)]
  mod tests {
      use super::*;
@@ -216,7 +216,7 @@ index 6a32b87a30d84da2d73a2e926713a45fde3a661d..5d77ccd636c7a6e7b2317e616be5a51e
  
      fn summary(events: &[Event]) -> Vec<(u16, i32)> {
          events.iter().map(|e| (e.code, e.value)).collect()
-@@ -1002,12 +1009,13 @@ mod tests {
+@@ -1003,12 +1010,13 @@ mod tests {
  
      fn machine_with(name: &str, subscribers: Arc<Mutex<Vec<Subscriber>>>) -> (Arc<Controls>, PathBuf) {
          let dir = std::env::temp_dir().join(format!("avo-control-{name}-{}", std::process::id()));
@@ -232,7 +232,7 @@ index 6a32b87a30d84da2d73a2e926713a45fde3a661d..5d77ccd636c7a6e7b2317e616be5a51e
          (controls, dir)
      }
  
-@@ -1017,6 +1025,24 @@ mod tests {
+@@ -1018,6 +1026,24 @@ mod tests {
          assert!(controls.run(0, "snapshot 0 shot.bmp").is_ok(), "a plain name goes in the instance dir");
          assert!(controls.run(0, "snapshot 0 /tmp/evil.bmp").is_err(), "an absolute path outside is refused");
          assert!(controls.run(0, "snapshot 0 ../escape.bmp").is_err(), "a parent-dir escape is refused");

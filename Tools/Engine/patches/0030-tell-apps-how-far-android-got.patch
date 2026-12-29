@@ -13,7 +13,7 @@ Subject: [PATCH] tell apps how far android got
  create mode 100644 engine/hvf/vmm/src/milestones.rs
 
 diff --git a/engine/hvf/vmm/src/control.rs b/engine/hvf/vmm/src/control.rs
-index 44f8bdda76d3847076cce7d2e5fb77703cd9fb01..dbfddafe53638d20cd6f22d7e126763419838f25 100644
+index cffd1526c1b0177b775fd8c3dc1f57e3ceca1472..354cfda0b3451e3145f60f2b715f19f21ce7c7f3 100644
 --- a/engine/hvf/vmm/src/control.rs
 +++ b/engine/hvf/vmm/src/control.rs
 @@ -81,7 +81,9 @@

@@ -16,10 +16,10 @@ Subject: [PATCH] test updates while instance folders change
  create mode 100644 engine/hvf/vmm/src/instance/tests/updates/replacements.rs
 
 diff --git a/engine/hvf/vmm/src/control.rs b/engine/hvf/vmm/src/control.rs
-index 5d77ccd636c7a6e7b2317e616be5a51eb5ab0296..080de0f6619393b239ad8afd6cfe993ddcb41bc0 100644
+index 4c844f4a96285d0a0b1f3f0abe0b3ddfb9f26cdb..b89f788a846b47203bdc2a75fc265ae25e062a48 100644
 --- a/engine/hvf/vmm/src/control.rs
 +++ b/engine/hvf/vmm/src/control.rs
-@@ -810,6 +810,8 @@ pub fn serve(path: &Path, controls: Arc<Controls>) -> Result<(), String> {
+@@ -811,6 +811,8 @@ pub fn serve(path: &Path, controls: Arc<Controls>) -> Result<(), String> {
  
  #[cfg(test)]
  mod tests {
