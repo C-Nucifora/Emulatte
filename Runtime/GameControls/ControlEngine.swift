@@ -469,6 +469,7 @@ public struct ControlEngine: Sendable {
     // A waiting gesture must not take a contact while other controls release.
     for claim in ends where !drivesGesture(claim) { finishRelease(claim) }
     var buttons: [(claim: Claim, wasHeld: Bool)] = []
+    var newMacros: [Int] = []
     for start in starts where !drivesGesture(start.claim) {
       let index = start.claim.index
       let type = profile.controls[index].type
@@ -477,6 +478,9 @@ public struct ControlEngine: Sendable {
         finishPress(start.claim, wasHeld: start.wasHeld)
       } else {
         buttons.append(start)
+        if type == .macro, !start.wasHeld, states[index].playback == nil {
+          newMacros.append(index)
+        }
       }
     }
 
@@ -484,6 +488,8 @@ public struct ControlEngine: Sendable {
     // Give buttons the freed contacts before starting gestures that can retry.
     for index in states.indices where states[index].finger != nil { updateGesture(index) }
     for (claim, wasHeld) in buttons { finishPress(claim, wasHeld: wasHeld) }
+    // A new macro can start with a zero-second wait. Give its tap a contact too.
+    for index in newMacros { updatePlayback(index) }
     for index in states.indices where states[index].finger == nil { updateGesture(index) }
   }
 }

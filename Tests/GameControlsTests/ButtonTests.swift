@@ -107,6 +107,42 @@ struct ButtonTests {
     #expect(change.events == [.up(look ? 750 : 300, 250), .down(800, 400)])
   }
 
+  @Test func aZeroWaitMacroTapsBeforeTheStickTakesTheLastContact() throws {
+    let body = MacroControl(
+      bindings: [.controller(.a)],
+      steps: [.wait(duration: 0), .tap(at: point(0.8, 0.8), duration: 0.1)])
+    let macro = Control(id: "jump", label: "Jump", kind: .macro(body))
+    var rig = try Rig([macro, joystick(travelTime: 0)])
+    rig.send(.reserveContacts(ControlEngine.contactLimit - 1))
+    let press = rig.send(.controller(ControllerState(buttons: [.a], leftX: 1)))
+    #expect(press.events == [.down(800, 400)])
+    #expect(rig.tick(0.1).events == [.up(800, 400), .down(200, 250), .move(300, 250)])
+  }
+
+  @Test func aMacroWithTwoButtonsAdvancesOnlyOncePerReport() throws {
+    let body = MacroControl(
+      bindings: [.controller(.a), .controller(.b)],
+      steps: [.wait(duration: 0), .wait(duration: 0), .tap(at: point(0.8, 0.8), duration: 0.1)])
+    let macro = Control(id: "jump", label: "Jump", kind: .macro(body))
+    var rig = try Rig([macro])
+    #expect(rig.send(.controller(ControllerState(buttons: [.a, .b]))).isEmpty)
+    #expect(rig.tick(0.01).events == [.down(800, 400)])
+    #expect(rig.tick(0.11).events == [.up(800, 400)])
+    #expect(!rig.engine.needsTicks)
+  }
+
+  @Test func aPositiveWaitDoesNotHoldUpTheStick() throws {
+    let body = MacroControl(
+      bindings: [.controller(.a)],
+      steps: [.wait(duration: 0.1), .tap(at: point(0.8, 0.8), duration: 0.1)])
+    let macro = Control(id: "jump", label: "Jump", kind: .macro(body))
+    var rig = try Rig([macro, joystick(travelTime: 0)])
+    let press = rig.send(.controller(ControllerState(buttons: [.a], leftX: 1)))
+    #expect(press.events == [.down(200, 250), .move(300, 250)])
+    #expect(rig.tick(0.1).events == [.down(800, 400)])
+    #expect(rig.tick(0.2).events == [.up(800, 400)])
+  }
+
   @Test func releasingABlockedDiagonalDoesNotStartIt() throws {
     var stick = joystick(travelTime: 0, stick: nil)
     stick.setBindings([.controller(.dpadUp)], for: .up)

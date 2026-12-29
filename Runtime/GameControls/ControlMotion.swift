@@ -407,7 +407,7 @@ extension ControlEngine {
 
   /// Finishes at most one step per call, so each one lasts long enough for the
   /// guest to see it.
-  private mutating func updatePlayback(_ index: Int) {
+  mutating func updatePlayback(_ index: Int) {
     guard var playback = states[index].playback else { return }
     let step = playback.steps[playback.index]
     let duration: Double =
