@@ -134,6 +134,14 @@ jobs:
           path: ~/.local/share/emulatte/swift
           key: ${{ steps.toolchain_cache.outputs.cache-primary-key }}
 
+  android-tools:
+    name: Android tools
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Test Android builds and packaging
+        run: python3 -B -m unittest discover -s Tests/Android -v
+
   linux:
     name: Linux
     runs-on: ubuntu-latest
@@ -149,9 +157,9 @@ jobs:
           rustc --edition=2024 --test "$RUNNER_TEMP/wav.rs" -o "$RUNNER_TEMP/wav-tests"
           "$RUNNER_TEMP/wav-tests"
 
+      # The acceptance tests use the engine checkout in RUNNER_TEMP.
       - name: Run Python tests
         run: |
-          python3 -B -m unittest discover -s Tests/Android -v
           python3 -B -m unittest discover -s Tests/Acceptance -v
           python3 -B -m unittest discover -s Tests/Compatibility -v
           python3 -B -m unittest discover -s Tests/CI -v
