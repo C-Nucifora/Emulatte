@@ -856,7 +856,8 @@ before distributing them.
 ### Collect supplemental notices
 
 The export collects the WebView credits, the guest service licence and the
-Protobuf, Guava and [libfuse notices](../../../ThirdParty/Android/libfuse/).
+Protobuf, Guava, [libfuse](../../../ThirdParty/Android/libfuse/) and
+[FEC](../../../ThirdParty/Android/FEC/NOTICE) notices.
 It includes the [kernel and bootloader texts](../../../ThirdParty/Android/Boot.md)
 for build 17174557, including the two Microdroid kernels, U-Boot,
 [its libraries](../../../ThirdParty/Android/U-Boot/NOTICE) and notices

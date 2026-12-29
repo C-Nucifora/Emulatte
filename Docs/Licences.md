@@ -446,6 +446,16 @@ loads `libfec_rs.so` directly. Both copies of `libfs_mgr.so` and the system's
 also list both libraries as static inputs, including for Microdroid. Check
 the link maps to see which objects reached each executable.
 
+The system notice index assigns Apache 2.0 to `libfec.so` and LGPL 2.1
+to `libfec_rs.so`. It omits Phil Karn's credit. The
+[supplemental notice](../ThirdParty/Android/FEC/NOTICE) preserves the
+credits from the FEC sources and the terms for the `libavb` code that
+Android builds into `libfec.so`. The export also includes the
+[LGPL 2.1 text](../ThirdParty/Android/libfuse/LGPL2.txt).
+Before distribution, supply the corresponding library source and build
+files. Test an interface-compatible replacement in both the system and
+recovery images.
+
 For a static library such as `libsepol` in `secilc`, check that the supplied source or object files, build scripts and terms let a recipient relink the program. Test the result on the signed system.
 
 `zstd`, `libcap` and FreeType offer GPL as one of two choices. We take the other licence.
@@ -456,7 +466,7 @@ In the test release, `com.android.mediaprovider.apex` contains `priv-app/MediaPr
 
 The [project licence](https://android.googlesource.com/platform/external/libfuse/+/bff1d10a077f01c4a773e7cf46bf80bd8c7c3d01/LICENSE) specifies LGPL 2.1 for the library and its includes. The [14 C sources](https://android.googlesource.com/platform/external/libfuse/+/bff1d10a077f01c4a773e7cf46bf80bd8c7c3d01/Android.bp#94) say LGPLv2. [`fuse_kernel.h`](https://android.googlesource.com/platform/external/libfuse/+/bff1d10a077f01c4a773e7cf46bf80bd8c7c3d01/include/fuse_kernel.h#1) separately offers a BSD-2-Clause option. Confirm the applicable texts and how a recipient can run a modified library in the signed image.
 
-The APEX notice assigns only the Apache text to the APK. We found no libfuse or Szeredi credit in the module notice, the ten licence and notice entries inside the APK or the four partition indexes. The extra text attached to the module in the system index directs readers to Google's source request page. The LGPL 2.1 text in the partition indexes is attached to libnl and Armenian hyphenation data.
+The APEX notice assigns only the Apache text to the APK. We found no libfuse or Szeredi credit in the module notice, the ten licence and notice entries inside the APK or the four partition indexes. The extra text attached to the module in the system index directs readers to Google's source request page. The partition indexes associate the LGPL 2.1 text with `libnl`, `libfec_rs.so` and Armenian hyphenation data.
 
 The [supplemental files](../ThirdParty/Android/libfuse/) preserve the project licence, the LGPL 2.1 text and the notices from 14 C files and 11 headers. The [upstream clarification](https://github.com/libfuse/libfuse/commit/e8bcd8461ce7dfdc7366f44bad8d855696e73c3b) explains why the headers refer to `COPYING.LIB`. Before distribution, supply the corresponding source and test a compatible replacement through the signed APK, APEX and verified boot chain.
 

@@ -133,7 +133,8 @@ class NoticeTests(unittest.TestCase):
             "Android/GuestService/LICENSE", "ThirdParty/Android/Protobuf/LICENSE",
             "ThirdParty/Android/Protobuf/LICENSE-APACHE", "ThirdParty/Android/Protobuf/NOTICE",
             "ThirdParty/Android/libfuse/LICENSE", "ThirdParty/Android/libfuse/LGPL2.txt",
-            "ThirdParty/Android/libfuse/NOTICE", "ThirdParty/Android/Boot.md",
+            "ThirdParty/Android/libfuse/NOTICE", "ThirdParty/Android/FEC/NOTICE",
+            "ThirdParty/Android/Boot.md",
             "ThirdParty/Android/Kernel/COPYING", "ThirdParty/Android/Kernel/NOTICE",
             "ThirdParty/Android/Kernel/LICENSES/preferred/GPL-2.0",
             "ThirdParty/Android/Kernel/LICENSES/exceptions/Linux-syscall-note",
@@ -169,6 +170,24 @@ class NoticeTests(unittest.TestCase):
             self.assertEqual((android / name).read_bytes().count(b"\f"), 5)
         for name in ("Kernel/LICENSES/exceptions/Linux-syscall-note", "U-Boot/Licenses/Exceptions"):
             self.assertTrue((android / name).read_bytes().endswith(b"\n\n"))
+
+    def test_fec_notice_preserves_the_source_credits_and_terms(self):
+        data = (ROOT / "ThirdParty/Android/FEC/NOTICE").read_bytes()
+        for source, size, digest in (
+            (b"libfec/NOTICE", 513, "eeef1932dd77b2559b94564e5e5fdaf06aca879e61f2f9df89d95c2406797b0f"),
+            (b"README", 205, "437482f60d6cf3fc63f0cee84023d9ed82c059b27b496829662311ea867df780"),
+            (b"encode_rs_char.c", 142, "bc9a648f4493ad38c3d4b35f4cb9c0a56b9cd591ed06e7c141ca125d261a8fa6"),
+            (b"decode_rs_char.c", 183, "ed5cd5a15c53a6a8c36bee280146bb91d21556b6064efdbfabe1609eb117407e"),
+            (b"rs-common.h", 180, "8a1d93db501983b6cdab74d5cb9d90ef8d870d463bfa420f8d09119d57e82aab"),
+            (b"libavb/libavb.h", 1142, "7bae87a9884f66138b93a07ad17e85575f475a86f6b63cb08bedc511298db60a"),
+            (b"libavb/avb_version.h", 1142, "f619f7b3943de86b5dc58f97110746fddf6b6a995be29e6dc727adc1084612c2"),
+            (b"libavb/boringssl/sha.c", 1142, "f463198a05f8a7f61b3248134e546ed61ba3f28481f5d3f734a45b5b055d472b"),
+            (b"libavb/boringssl/mldsa.c", 1142, "09c4ff7eb4c9c07485e4d2ab3238ef13730737ec651a8c111f70dd9dffd5949e"),
+            (b"external/avb/LICENSE", 1415, "aca297b8fd3a43e3bb200f1e2e043c0db6c897325f5ff7f23f7530302a6bf713"),
+        ):
+            with self.subTest(source=source):
+                header = data.split(b"\n" + source + b"\n\n", 1)[1][:size]
+                self.assertEqual(hashlib.sha256(header).hexdigest(), digest)
 
     def test_terminal_notice_preserves_the_guest_path_unit_header(self):
         data = (ROOT / "ThirdParty/Android/Terminal/NOTICE").read_bytes()
@@ -254,6 +273,7 @@ class NoticeTests(unittest.TestCase):
 
     def test_changed_licence_leaves_no_partial_review_or_staging_directory(self):
         for name in ("ThirdParty/Android/Protobuf/NOTICE", "ThirdParty/Android/libfuse/NOTICE",
+                     "ThirdParty/Android/FEC/NOTICE",
                      "ThirdParty/Android/Kernel/NOTICE", "ThirdParty/Android/U-Boot/Licenses/gpl-2.0.txt",
                      "ThirdParty/Android/Terminal/NOTICE", "ThirdParty/Android/Terminal/AVF/NOTICE",
                      "ThirdParty/Android/Terminal/Weston/COPYING", "ThirdParty/Android/Terminal/musl/COPYRIGHT",
