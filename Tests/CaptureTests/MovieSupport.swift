@@ -109,16 +109,18 @@ struct Movie {
         }
         let decoder = try #require(session)
         let output = Output()
+        let time = CMSampleBufferGetPresentationTimeStamp(sample).seconds
+        let details = "\(CMSampleBufferGetTotalSampleSize(sample)) bytes at \(time)s"
         try check(
-          "Decoding",
+          "Submitting \(details)",
           VTDecompressionSessionDecodeFrame(
             decoder, sampleBuffer: sample, flags: [], infoFlagsOut: nil
           ) { status, _, image, _, _ in
             output.status = status
             output.image = image
           })
-        try check("Decoding", VTDecompressionSessionWaitForAsynchronousFrames(decoder))
-        try check("Decoding", output.status)
+        try check("Waiting for \(details)", VTDecompressionSessionWaitForAsynchronousFrames(decoder))
+        try check("Decoder callback for \(details)", output.status)
         let image = try #require(output.image)
         CVPixelBufferLockBaseAddress(image, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(image, .readOnly) }
@@ -127,7 +129,7 @@ struct Movie {
         let base = try #require(CVPixelBufferGetBaseAddress(image))
         frames.append(
           Frame(
-            time: CMSampleBufferGetPresentationTimeStamp(sample).seconds,
+            time: time,
             width: CVPixelBufferGetWidth(image), height: height, bytesPerRow: stride,
             bytes: [UInt8](UnsafeRawBufferPointer(start: base, count: stride * height))))
       }
