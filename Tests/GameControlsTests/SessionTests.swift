@@ -69,6 +69,16 @@ struct SessionTests {
     session.handle(ControlsPointerEvent(change, time: time))
   }
 
+  @Test func instantJoystickStartsAtTheCenterAfterFocusReturns() throws {
+    let session = try makeSession([joystick(travelTime: 0)])
+    #expect(press(session, Keys.w))
+    session.focusLost()
+    #expect(press(session, Keys.d))
+    #expect(lift(session, Keys.d))
+    let center = [2: Spot(0.2, 0.5)]
+    #expect(sink.sent == [center, [2: Spot(0.2, 0.3)], [:], center, [2: Spot(0.3, 0.5)], [:]])
+  }
+
   @Test func sendsTheLastSwipePositionBeforeLifting() throws {
     let steps = [MacroStep.swipe(from: point(0, 0), to: point(1, 1), duration: 0.01)]
     let control = Control(

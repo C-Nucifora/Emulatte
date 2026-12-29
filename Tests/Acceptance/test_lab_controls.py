@@ -27,6 +27,7 @@ def gestures():
     ]
     rows = both + [f"6 1 2 {stick} {skill}", f"1 0 1 {stick}"]
     rows += both + [f"6 0 2 {stick} {skill}", f"1 0 1 {skill}"]
+    rows += [f"0 0 1 {centre}", f"2 0 1 {stick}", f"1 0 1 {stick}"]
     return ["ready 42 720 1280"] + [
         f"touch {i} 42 {100 + i} {row}" for i, row in enumerate(rows, 1)]
 
@@ -36,9 +37,13 @@ class GameControlsTests(unittest.TestCase):
         centre = "contacts 2 0.22 0.859375"
         forward = "contacts 2 0.22 0.791875"
         both = forward + " 3 0.73 0.859375"
-        steps = [centre, forward, both, forward, "contacts", centre, forward, both, "contacts"]
+        steps = [centre, forward, both, forward, "contacts", centre, forward, both, "contacts",
+                 (centre, forward), "contacts"]
         stick = None
-        for step, frame in zip(lab_controls.STEPS, steps):
+        for step, frame in zip(lab_controls.STEPS, steps, strict=True):
+            if step == "instant":
+                stick = lab_controls.host_contacts(frame[0], "down", stick)
+                step, frame = "move", frame[1]
             stick = lab_controls.host_contacts(frame, step, stick)
             self.assertEqual(stick, None if frame == "contacts" else 2)
         for step, frame in [
@@ -75,7 +80,7 @@ class GameControlsTests(unittest.TestCase):
     def test_waits_for_the_last_finger(self):
         rows = gestures()
         self.assertEqual([observed(rows[:n], 42) for n in range(len(rows) + 1)],
-                         [-1, 0, 1, 1, 2, 3, 3, 4, 5, 6, 6, 7, 8, 8, 9, 10])
+                         [-1, 0, 1, 1, 2, 3, 3, 4, 5, 6, 6, 7, 8, 8, 9, 10, 11, 12, 13])
 
     def test_rejects_misrouted_missing_or_changed_input(self):
         for row, old, new in [
@@ -84,6 +89,7 @@ class GameControlsTests(unittest.TestCase):
             (4, "3 525", "7 525"), (5, "7 158", "8 158"), (5, "2 0 2", "2 1 2"),
             (6, "6 1 2", "6 0 2"),
             (7, "1 0 1", "3 0 1"), (13, "6 0 2", "3 0 2"), (14, "3 525", "7 525"),
+            (15, "1100", "1013.6"), (16, "7 158", "9 158"), (17, "1 0 1", "3 0 1"),
         ]:
             with self.subTest(row=row, change=new):
                 rows = gestures()
@@ -134,3 +140,4 @@ class GameControlsTests(unittest.TestCase):
             lab.main(["cases", "controls", "--dry-run"])
         self.assertIn("ControlsActivity", out.getvalue())
         self.assertIn("focus loss", out.getvalue())
+        self.assertIn("travel time to zero", out.getvalue())

@@ -64,6 +64,17 @@ struct GameControlsProbe {
           try await step("lift") { try key(13, down: false, at: start + 0.4) }
         }
       }
+      try await step("instant") {
+        var instant = profile
+        guard let index = instant.controls.firstIndex(where: { $0.id == "move" }),
+          case .joystick(var stick) = instant.controls[index].kind
+        else { throw Problem.unmappedKey }
+        stick.travelTime = 0
+        instant.controls[index].kind = .joystick(stick)
+        try session.load(instant)
+        try key(13, down: true, at: 3)  // W sends the centre and forward positions together.
+      }
+      try await step("lift") { try key(13, down: false, at: 3.1) }
       try await step("done") {}
     } catch {
       session.focusLost()

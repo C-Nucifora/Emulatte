@@ -13,7 +13,7 @@ from protocol import require
 
 GAME = PACKAGE + ".game"
 ACTIVITY = f"{GAME}/{PACKAGE}.ControlsActivity"
-STEPS = ("down", "move", "press", "release", "lift", "down", "move", "press", "focus-lost")
+STEPS = ("down", "move", "press", "release", "lift", "down", "move", "press", "focus-lost", "instant", "lift")
 DOWN, UP, MOVE, POINTER_DOWN, POINTER_UP = 0, 1, 2, 5, 6
 START = (158.4, 1100)
 FORWARD = (158.4, 1013.6)
@@ -25,6 +25,7 @@ def preview():
     print(f"Create a 720 × 1280 panel and start {ACTIVITY} there with a fresh session.")
     print("GameControlsProbe holds W, moves the joystick, presses and releases K, then releases W.")
     print("Repeat the gesture and signal focus loss while both keys are down.")
+    print("Set travel time to zero and check that W still touches the centre before moving forward.")
     print("Check the game's pointer IDs and coordinates after every step, before disconnecting.")
     print("Stop the test game and remove the same panel.")
 
@@ -60,7 +61,7 @@ def observed(rows, display, expected=None):
     if not rows:
         return -1
     require(rows[0] == f"ready {display} 720 1280", "Unexpected game display or size")
-    # Each gesture has five milestones. Extra moves must keep the same fingers.
+    # Each two-finger gesture has five milestones. The last joystick press has three.
     stage = last = 0
     for seq, row in enumerate(rows[1:], 1):
         fields = row.split()
@@ -73,7 +74,7 @@ def observed(rows, display, expected=None):
         ids = list(map(int, fields[7::3]))
         points = dict(zip(ids, zip(map(float, fields[8::3]), map(float, fields[9::3]))))
         require(len(points) == count and min(ids) >= 0, "Invalid pointer IDs")
-        require(stage < 10, "Extra touch after release")
+        require(stage < 13, "Extra touch after release")
         phase = stage % 5
         if phase == 0:
             require(action == DOWN and count == 1 and near(points[ids[0]], START), "Expected joystick")
@@ -97,7 +98,12 @@ def observed(rows, display, expected=None):
             if near((x, y), FORWARD):
                 stage += 1
             continue
-        require(near(points[stick], FORWARD), "Joystick moved during skill tap")
+        require(near(points[stick], FORWARD), "Joystick left its forward position")
+        if stage == 12:
+            require(count == 1 and action in (MOVE, UP), "Expected the joystick to lift")
+            if action == UP:
+                stage += 1
+            continue
         if phase == 2 and action == POINTER_DOWN:
             skill = ids[index]
             require(count == 2 and skill != stick and near(points[skill], SKILL), "Expected skill")
@@ -167,13 +173,18 @@ def run(lab, args, emit):
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0) as child:
             try:
                 stick = None
-                for index, step in enumerate(STEPS, 1):
+                stage = 0
+                for step in STEPS:
                     child.stdin.write((step + "\n").encode())
-                    contacts = receive(child, args.timeout)
-                    stick = host_contacts(contacts, step, stick)
+                    # An instant press sends two positions from a single key event.
+                    frames = ("down", "move") if step == "instant" else (step,)
+                    for frame in frames:
+                        contacts = receive(child, args.timeout)
+                        stick = host_contacts(contacts, frame, stick)
                     require(receive(child, args.timeout) == step, "Unexpected gesture from GameControlsProbe")
-                    # The final command must produce both the pointer-up and the final up.
-                    rows = confirm(index + 1 if step == "focus-lost" else index)
+                    # Android reports two lifts for the single focus loss command.
+                    stage += 2 if step == "focus-lost" else len(frames)
+                    rows = confirm(stage)
                     emit(event="controls", step=step, host=contacts, android=rows[-1])
                 child.stdin.write(b"done\n")
                 require(receive(child, args.timeout) == "done" and child.wait(args.timeout) == 0,
@@ -185,5 +196,5 @@ def run(lab, args, emit):
                 except subprocess.TimeoutExpired:
                     child.kill()
                     raise
-        rows = confirm(len(STEPS) + 1)
+        rows = confirm(stage)
     emit(event="complete", case="controls", display=display, touches=rows[1:])

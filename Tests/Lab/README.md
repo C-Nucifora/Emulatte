@@ -438,17 +438,21 @@ python3 -B "$SOURCE/Tests/Acceptance/lab.py" --runtime "$RUNTIME" --adb "$SERIAL
 
 The probe uses the **Movement and Skills** preset. It presses W, advances
 the joystick, presses K, then releases K and W in turn. It repeats the
-gesture and signals focus loss while both keys are down. The runner waits
-for the test game's touch events between steps. It checks the display,
-finger IDs, order of release and positions within two display pixels.
-On focus loss either finger can lift first. Both must lift before the probe
-disconnects. The runner stops the test game and removes its panel.
-Discard the guest when finished.
+gesture and signals focus loss while both keys are down. Either finger
+can lift first. Once both have lifted, the probe sets joystick travel time
+to zero and presses W again. That single press must touch the centre
+before moving forward. Releasing W must lift the same finger.
 
-On 28 December 2026, Android 17 reported all ten events on each of two
-successive displays on an M3 Pro. Both runs used the Mac app's key routing,
-touch mapping and engine connection. The probe supplied the key events
-and focus change directly. Physical keyboard input, switching Mac windows
+The runner waits for the game's touch events between steps. It checks the
+display, finger IDs, release order and positions within two display pixels.
+It then stops the test game and removes its panel. Discard the guest when
+finished.
+
+On 29 December 2026, the old mapping started the last gesture at the
+forward position. With the fix, Android 17 reported all 13 events on each
+of two successive displays on an M3 Pro. The probe used the Mac app's key
+routing, touch mapping and engine connection. It supplied key events and
+focus changes directly. Physical keyboard input, switching Mac windows
 and how a particular game responds still need separate checks.
 
 ## Time taps in game frames
