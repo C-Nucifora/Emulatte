@@ -25,6 +25,7 @@ P5  An instance's seed, the file `identity` beside the manifest, is written by a
 """
 
 from dataclasses import dataclass, field
+from functools import cached_property
 import re
 
 IMAGES = ("boot.img", "init_boot.img", "vendor_boot.img", "super.img",
@@ -99,10 +100,11 @@ def make_images(folder):
 
 @dataclass
 class Disks:
-    """A disks-<n> folder: who it is, and what is in it."""
+    """A snapshot of a disks-<n> folder. Each read of the tree builds a new one."""
     who: int
     files: dict
 
+    @cached_property
     def data(self):
         """What Android wrote, if all four disks are there and agree. Otherwise None."""
         if any(name not in self.files for name in DATA):
@@ -110,6 +112,7 @@ class Disks:
         heads = {self.files[name][1] for name in WRITTEN}
         return heads.pop() if len(heads) == 1 else None
 
+    @cached_property
     def release(self):
         """The release of the images, if they are all there and of one. Otherwise None."""
         heads = {" ".join(self.files.get(name, (0, ""))[1].split(" ")[:6]) or None for name in IMAGES}
@@ -276,9 +279,9 @@ class World:
                 data = self.book.written.get(disks.who)
                 if data is None or disks.who == rewritten:
                     continue
-                if disks.who in now and now[disks.who].data() == data:
+                if disks.who in now and now[disks.who].data == data:
                     continue
-                if disks.data() != data or (before[x].who, data) in self.book.discarded:
+                if disks.data != data or (before[x].who, data) in self.book.discarded:
                     continue  # it went before, or it was given up
                 self.complain("P1", f"data of a start in {name}/disks-{number} was deleted", inside)
 
@@ -314,7 +317,7 @@ class World:
                 label[self.place[x].who] = name
                 for number, disks in self.place[x].disks.items():
                     label[disks.who] = f"{name}{number}"
-                    tags.add(disks.release())
+                    tags.add(disks.release)
         rank = {tag: str(position) for position, tag in enumerate(sorted(tag for tag in tags if tag))}
 
         def data(value):
@@ -326,8 +329,8 @@ class World:
             return words(self.machine.normal(content, lambda inode: label.get(self.names.get(inode), "gone"), rank))
 
         def folder(disks):
-            if disks.release() and disks.data() is not None:
-                state = f"{rank[disks.release()]} {data(disks.data())}"
+            if disks.release and disks.data is not None:
+                state = f"{rank[disks.release]} {data(disks.data)}"
             else:
                 # Being made or being removed. How many files are there makes no difference to
                 # what may happen to it, only whether some of each kind are.
@@ -474,7 +477,7 @@ class World:
     def next(self, x):
         """The release after the newest that is there."""
         here = self.place.get(x)
-        tags = [disks.release() for disks in here.disks.values()] if here else []
+        tags = [disks.release for disks in here.disks.values()] if here else []
         newest = max([int(tag.split(" ")[1]) for tag in tags if tag], default=0)
         return f"r{min(newest + 1, NEWEST)}"
 
@@ -566,7 +569,7 @@ class World:
             self.complain("P4", "a start found data disks of different starts")
         elif disks[0] != self.book.holds[folder.who]:
             self.complain("P4", "a start found data that is not its release's")
-        if folder.release() is None or folder.release().split(" ")[0] != release:
+        if folder.release is None or folder.release.split(" ")[0] != release:
             self.complain("P4", "a start found images of two releases")
         if why:
             self.complain("P3", f"{why}, and a start went ahead")
