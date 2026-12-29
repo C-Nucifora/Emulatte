@@ -167,8 +167,11 @@ public final class InputView: NSView, NSMenuItemValidation {
     if Self.lender === self { Self.lender = nil }
     guard clickedContent else { return }
     clickedContent = false
+    gamepad.setActive(false)
     typing.discardPendingInput()
     releaseTyping()
+    // The field press is still pending. Only the game controls can lift their own fingers.
+    onFocusLost?()
   }
 
   package func setAccessibilityTyping(display: Int, password: Bool?) {
@@ -252,6 +255,8 @@ public final class InputView: NSView, NSMenuItemValidation {
   private let gamepad: GamepadInput
 
   private var keysDown: Set<UInt16> = []
+  /// Option word edits are taps. Only repeat one that began in this view.
+  private var wordKeysDown: Set<UInt16> = []
   private var modifiersDown: Set<UInt16> = []
   private var isCapsLockOn = false
 
@@ -515,18 +520,20 @@ public final class InputView: NSView, NSMenuItemValidation {
   /// Sends a press to the engine. Returns false for a key that Android does not have.
   func sendKey(with event: NSEvent) -> Bool {
     guard let code = KeyMap.code(for: event.keyCode) else { return false }
-    // A repeat of a press that the text system took, in an editor that has since lost input.
-    if event.isARepeat && typing.textKeys.contains(event.keyCode) { return true }
+    let wordEdit = event.modifierFlags.contains(.option) && KeyMap.wordEditing.contains(code)
+    // Android repeats held keys itself. A repeat can also arrive here after
+    // the original press went to another window or the text system.
+    if event.isARepeat && !(wordEdit && wordKeysDown.contains(code)) { return true }
     typing.interrupt()
-    if event.modifierFlags.contains(.option), KeyMap.wordEditing.contains(code) {
+    if wordEdit {
       // In Android text fields Alt-Backspace deletes the entire line.
+      wordKeysDown.insert(code)
       let held = modifiersDown
       setModifiers(held.subtracting([KeyMap.leftOption, 100]).union([KeyMap.leftControl]))
       tap(code)
       setModifiers(held)
       return true
     }
-    // Android repeats held keys itself.
     if keysDown.insert(code).inserted { send(code, isDown: true) }
     return true
   }
@@ -596,8 +603,9 @@ public final class InputView: NSView, NSMenuItemValidation {
   public override func keyUp(with event: NSEvent) {
     if typing.hold(waits: false, { [weak self] in self?.keyUp(with: event) }) { return }
     typing.textKeys.remove(event.keyCode)
-    guard let code = KeyMap.code(for: event.keyCode), keysDown.remove(code) != nil else { return }
-    send(code, isDown: false)
+    guard let code = KeyMap.code(for: event.keyCode) else { return }
+    wordKeysDown.remove(code)
+    if keysDown.remove(code) != nil { send(code, isDown: false) }
   }
 
   public override func flagsChanged(with event: NSEvent) {
@@ -659,6 +667,7 @@ public final class InputView: NSView, NSMenuItemValidation {
   private func releaseKeys() {
     for code in keysDown { send(code, isDown: false) }
     keysDown = []
+    wordKeysDown = []
   }
 
   private func tap(_ code: UInt16) {

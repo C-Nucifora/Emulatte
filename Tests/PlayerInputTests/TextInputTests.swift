@@ -1174,8 +1174,9 @@
       var truncated = false
       var focusedElement: NSAccessibilityElement? { nil }
       var pictures = 0
+      var focusLosses = 0
       func hitTest(_ point: NSPoint) -> NSAccessibilityElement? { nil }
-      func inputFocusLost() {}
+      func inputFocusLost() { focusLosses += 1 }
       func pictureChanged() { pictures += 1 }
     }
 
@@ -1212,6 +1213,24 @@
       let children = view.accessibilityChildren() ?? []
       #expect(children.count == 2)
       #expect(children.first as? NSAccessibilityElement === tree.roots[0])
+    }
+
+    @Test func pressingAnAccessibilityFieldLiftsGameTouchesWithoutCancellingThePress() async throws {
+      let tree = Tree()
+      view.guestAccessibility = tree
+      let releases = Recorder<Void>()
+      view.onFocusLost = { [weak view] in
+        releases.values.append(())
+        view?.setGameContacts([])
+      }
+      view.setGameContacts([TouchContact(id: 2, x: 0.5, y: 0.25)])
+      view.willPressAccessibilityField()
+      view.willPressAccessibilityField()
+      #expect(!view.clickedContent)
+      #expect(tree.focusLosses == 0)
+      try #require(releases.values.count == 1)
+      view.typing.post(KeyGate.Key(code: 1, isDown: true))
+      #expect(try await engine.lines(3) == ["touch 3 2:16384:8192", "touch 3", "key 1 1"])
     }
 
     @Test func accessibilityTypingNeedsTheCurrentResponderAndAValidEditor() {
@@ -1777,13 +1796,59 @@
     /// A key press as AppKit delivers it. The characters are given, so the Mac's current
     /// keyboard layout does not matter.
     private func press(
-      _ keyCode: Int, _ characters: String, _ flags: NSEvent.ModifierFlags = []
+      _ keyCode: Int, _ characters: String, _ flags: NSEvent.ModifierFlags = [],
+      isRepeat: Bool = false
     ) throws -> NSEvent {
       try #require(
         NSEvent.keyEvent(
           with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0,
           context: nil, characters: characters, charactersIgnoringModifiers: characters,
-          isARepeat: false, keyCode: UInt16(keyCode)))
+          isARepeat: isRepeat, keyCode: UInt16(keyCode)))
+    }
+
+    @Test(arguments: [false, true])
+    func aRepeatFromAnotherWindowCannotStartAPress(inEditor: Bool) throws {
+      let window = KeyWindow(
+        contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: true)
+      window.isReleasedWhenClosed = false
+      window.contentView?.addSubview(view)
+      defer { view.removeFromSuperview() }
+      #expect(window.makeFirstResponder(view))
+      view.clickedContent = true
+      if inEditor { focusEditor() }
+      let keys = Recorder<KeyGate.Key>()
+      view.typing.postKey = { keys.values.append($0) }
+      let held = try press(kVK_ANSI_W, "w", isRepeat: true)
+      view.keyDown(with: held)
+      view.keyUp(with: try press(kVK_ANSI_W, "w"))
+      #expect(keys.values.isEmpty)
+      #expect(channel.calls.isEmpty)
+      if inEditor { view.textInputEditorLost() }
+      view.keyDown(with: try press(kVK_ANSI_W, "w"))
+      view.keyDown(with: held)
+      view.keyUp(with: try press(kVK_ANSI_W, "w"))
+      #expect(keys.values == [.init(code: 17, isDown: true), .init(code: 17, isDown: false)])
+    }
+
+    @Test func optionDeleteOnlyRepeatsWhereItStarted() throws {
+      let keys = Recorder<KeyGate.Key>()
+      view.typing.postKey = { keys.values.append($0) }
+      let down = try press(kVK_Delete, "\u{7F}", .option)
+      let held = try press(kVK_Delete, "\u{7F}", .option, isRepeat: true)
+      let tap: [KeyGate.Key] = [
+        .init(code: 29, isDown: true), .init(code: 14, isDown: true),
+        .init(code: 14, isDown: false), .init(code: 29, isDown: false),
+      ]
+      #expect(view.sendKey(with: down))
+      #expect(view.sendKey(with: held))
+      view.keyUp(with: down)
+      #expect(view.sendKey(with: held))
+      #expect(keys.values == tap + tap)
+      #expect(view.sendKey(with: down))
+      view.releaseInput()
+      view.clickedContent = true
+      #expect(view.sendKey(with: held))
+      #expect(keys.values == tap + tap + tap)
     }
 
     @Test func aLetterEndsTheRepeatOfAHeldKey() async throws {
