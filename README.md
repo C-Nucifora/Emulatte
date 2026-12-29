@@ -50,7 +50,9 @@ We found five faults in this session.
 4. On the first install Android asked "Allow Emulatte Guest Service to install apps?" even though the image should grant this on first boot.
 5. At the default window size the two help paragraphs under **Runtime** in **Android Runtime** sat side by side. The left paragraph was right-aligned.
 
-The same day, the [hosted window tests](Tests/UISmoke/README.md) and a review of the code revealed a separate fault. When a window is uncovered, for example when the game controls editor closes, the old picture stays visible until the first new frame appears. The app drops clicks in that gap. In one hosted run the window was ready 2.25 seconds after it became the key window. Nobody has timed the gap on a real Mac yet.
+The [hosted window tests](Tests/UISmoke/README.md) also showed what happens when a covering window closes. Emulatte keeps the last picture visible and discards clicks until Android sends a fresh frame. In one hosted run the window was ready 2.25 seconds after it became the key window.
+
+In three runs on the M3 Pro, Android received the first click 59 to 83 ms after the covering window closed. The driver waited for the window to accept input before clicking. These times include the click itself. The time to the first usable frame on that Mac is still unknown.
 
 A [later test run](Docs/FirstRun.md#third-window-session-on-26-december-2026) on the same Mac removed the older instance through the app. Android logged all 23 Mac key presses in Calculator. Resizing with the aspect ratio locked worked, and a recorded two-tap macro entered "86" four times out of four. Android Settings showed "128 GB total, 60 GB used" on an older 64 GiB disk because Android rounds up the combined size of the system and data filesystems. New instances account for [how Android rounds storage](Docs/Instances.md#android-storage).
 
