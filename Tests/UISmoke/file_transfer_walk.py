@@ -58,8 +58,9 @@ def check_import(rows, name, data, *, image):
     check(rows == [dict(fileImport=request, receipt=receipt)], f"Wrong import for {name}: {rows}")
 
 
-def select_upload(driver, state, current, select, wait):
-    """Change view at most once. Only an observation can be retried."""
+def select_upload(driver, state, current, act, wait):
+    """Only observations can be retried, including after a focus request."""
+    selectable = ("row", "icon", "only file", "ready")
     if state == "columns":
         # The panel runs in a view service. Verify the effect there.
         release = "release-ack 19 command\n"  # Command-2
@@ -67,10 +68,14 @@ def select_upload(driver, state, current, select, wait):
                                 text=True, check=True, stdout=subprocess.PIPE)
         check(result.stdout == release, "Could not post the list view shortcut")
         state = obs.observe(wait, "Upload selection in the open panel", lambda: current("list"),
-                            lambda value: value in ("row", "icon", "ready"))
-    check(state in ("row", "icon", "ready"), f"Unexpected upload state {state!r}")
+                            lambda value: value == "focus" or value in selectable)
+        if state == "focus":
+            act("focus")
+            state = obs.observe(wait, "Focus on the one-file list", lambda: current("focused"),
+                                lambda value: value in selectable)
+    check(state in selectable, f"Unexpected upload state {state!r}")
     if state != "ready":
-        select()
+        act("select", state)
 
 
 def walk(driver, manager, tool, wait, events, guest, env, reads):
@@ -106,7 +111,10 @@ def walk(driver, manager, tool, wait, events, guest, env, reads):
                                 lambda value: not ticket.exists() and
                                 (prompt == "Send" or value == "ready" and "Android System" in titles()))
         if prompt == "Send":
-            select_upload(driver, state, current, lambda: panel("select", manager, prompt, path), wait)
+            def act(action, *phase):
+                panel(action, manager, prompt, path, *phase)
+
+            select_upload(driver, state, current, act, wait)
         wait(f"{prompt} ready for {path}", lambda: current("selected") == "ready")
 
     def send(name, data, *, image):

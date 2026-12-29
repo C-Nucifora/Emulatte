@@ -39,17 +39,50 @@ class UploadSelectionTests(unittest.TestCase):
         with patch.object(walk.subprocess, "run") as driver:
             driver.return_value.stdout = "release-ack 19 command\n"
             selected = []
-            for end in ("ready", "row", "icon"):
+            for end in ("ready", "row", "icon", "only file"):
                 states = iter([None, "columns", end])
-                walk.select_upload("driver", "columns", current, lambda: selected.append(end), wait)
+                walk.select_upload("driver", "columns", current, lambda *args: selected.append(args), wait)
                 driver.assert_called_once_with(["driver", "hid", "events"],
                                                input="press 19 command\nrelease-ack 19 command\n",
                                                text=True, check=True, stdout=walk.subprocess.PIPE)
                 driver.reset_mock()
-            self.assertEqual(selected, ["row", "icon"])
+            self.assertEqual(selected, [("select", "row"), ("select", "icon"), ("select", "only file")])
             driver.return_value.stdout = "release-ack 20 command\n"
             with self.assertRaisesRegex(RuntimeError, "shortcut"):
                 walk.select_upload("driver", "columns", current, self.fail, wait)
+
+    def test_focus_once_then_wait_for_the_file_column_or_a_new_view(self):
+        def wait(description, read):
+            for _ in range(3):
+                result = read()
+                if result:
+                    return result
+            raise TimeoutError(description)
+
+        with patch.object(walk.subprocess, "run") as driver:
+            driver.return_value.stdout = "release-ack 19 command\n"
+            for end in ("only file", "ready", "row", "icon", "focus"):
+                states = iter(["focus", "focus", "columns", end])
+                calls = []
+
+                def current(phase):
+                    calls.append(("read", phase))
+                    return next(states)
+
+                def act(*args):
+                    calls.append(args)
+
+                if end == "focus":
+                    with self.assertRaisesRegex(TimeoutError, "one-file list"):
+                        walk.select_upload("driver", "columns", current, act, wait)
+                else:
+                    walk.select_upload("driver", "columns", current, act, wait)
+                expected = [("read", "list"), ("focus",)] + [("read", "focused")] * 3
+                if end not in ("ready", "focus"):
+                    expected.append(("select", end))
+                self.assertEqual(calls, expected)
+                driver.assert_called_once()
+                driver.reset_mock()
 
     def test_columns_without_a_writable_row_never_get_a_second_shortcut(self):
         def current(phase):
@@ -74,7 +107,8 @@ class UploadSelectionTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 walk.select_upload("driver", "unknown", self.fail, self.fail, self.fail)
 
-            def rejected():
+            def rejected(action, phase):
+                self.assertEqual((action, phase), ("select", target))
                 selected.append(target)
                 raise walk.obs.Unavailable()
 

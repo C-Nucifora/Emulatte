@@ -72,8 +72,11 @@ struct Upload {
 
 enum Selection {
   case rows(AXUIElement, AXUIElement)
+  case children(AXUIElement, AXUIElement)
   case selected(AXUIElement)
   case pick(AXUIElement)
+  case focus(AXUIElement)
+  case selectAll(AXUIElement, AXUIElement)
 }
 
 func upload(
@@ -109,9 +112,9 @@ func upload(
 // Only select a unique file group directly under a list. Never pick the
 // editable filename, the list itself or an action that can open the file.
 func iconSelection(_ matches: [Upload], reason: inout String) -> Selection? {
-  guard let icon = matches.first?.icon, matches.allSatisfy({
+  guard let first = matches.first, let icon = first.icon, matches.allSatisfy({
     guard $0.row == nil, let candidate = $0.icon else { return false }
-    return CFEqual(icon, candidate)
+    return CFEqual(icon, candidate) && CFEqual(first.list, $0.list)
   }) else { return nil }
   if writable(icon, kAXSelectedAttribute) { return .selected(icon) }
   var names: CFArray?
@@ -121,8 +124,33 @@ func iconSelection(_ matches: [Upload], reason: inout String) -> Selection? {
   }
   let actions = names as? [String] ?? []
   if actions.contains(kAXPickAction) { return .pick(icon) }
-  reason = "file group without AXPick, AXPress \(actions.contains(kAXPressAction))"
-  return nil
+  let list = first.list
+  if writable(list, kAXSelectedChildrenAttribute) { return .children(list, icon) }
+
+  // Command-2 can leave the browser in column view. Select All is safe
+  // only in the column that contains our one file and has keyboard focus.
+  reason = "no writable selection or AXPick"
+  guard args[1] == "focus" || ["list", "focused", "only file"].contains(args.last) else { return nil }
+  guard let children = value(list, kAXChildrenAttribute) as? [AXUIElement],
+    children.count == 1, CFEqual(children[0], icon)
+  else {
+    reason = "file group is not the only child of its list"
+    return nil
+  }
+  guard let focused = value(app, kAXFocusedUIElementAttribute), CFEqual(focused, list) else {
+    reason = "the one-file list does not have keyboard focus"
+    return writable(list, kAXFocusedAttribute) ? .focus(list) : nil
+  }
+  guard let bar = value(app, kAXMenuBarAttribute),
+    CFGetTypeID(bar) == AXUIElementGetTypeID(),
+    let edit = find(bar as! AXUIElement, kAXMenuBarItemRole, where: { labelled($0, "Edit") }),
+    let command = find(edit, kAXMenuItemRole, where: { labelled($0, "Select All") }),
+    value(command, kAXEnabledAttribute) as? Bool == true
+  else {
+    reason = "Select All unavailable for the focused one-file list"
+    return nil
+  }
+  return .selectAll(list, command)
 }
 
 func writable(_ item: AXUIElement, _ key: String) -> Bool {
@@ -156,7 +184,20 @@ func selectUpload(_ panel: AXUIElement, selection: String?) -> Never {
     stop("Waiting for a selectable file in \(first.role), \(reason)")
   }
   if reading {
-    print(row == nil ? "icon" : "row")
+    switch target {
+    case .focus: print("focus")
+    case .selectAll: print("only file")
+    default: print(row == nil ? "icon" : "row")
+    }
+    exit(0)
+  }
+  if args[1] == "focus" {
+    // The view may have switched between the read and this invocation.
+    guard case .focus(let list) = target else { exit(0) }
+    let result = AXUIElementSetAttributeValue(list, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+    guard result == .success || result == .cannotComplete else {
+      stop("Cannot focus the file list, AX error \(result.rawValue)")
+    }
     exit(0)
   }
   guard args[1] == "select" else { stop("No file selected") }
@@ -164,10 +205,20 @@ func selectUpload(_ panel: AXUIElement, selection: String?) -> Never {
   switch target {
   case .rows(let list, let row):
     result = AXUIElementSetAttributeValue(list, kAXSelectedRowsAttribute as CFString, [row] as CFArray)
+  case .children(let list, let icon):
+    result = AXUIElementSetAttributeValue(list, kAXSelectedChildrenAttribute as CFString, [icon] as CFArray)
   case .selected(let item):
     result = AXUIElementSetAttributeValue(item, kAXSelectedAttribute as CFString, kCFBooleanTrue)
   case .pick(let icon):
     result = AXUIElementPerformAction(icon, kAXPickAction as CFString)
+  case .focus:
+    stop("The file list lost focus before selection")
+  case .selectAll(let list, let command):
+    guard args.last == "only file", NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+      let window = value(app, kAXFocusedWindowAttribute), CFEqual(window, panel),
+      let focused = value(app, kAXFocusedUIElementAttribute), CFEqual(focused, list)
+    else { stop("Lost the one-file list before Select All") }
+    result = AXUIElementPerformAction(command, kAXPressAction as CFString)
   }
   // Even a successful action must be confirmed by the open panel delegate.
   guard result == .success || result == .cannotComplete else {
@@ -236,6 +287,6 @@ if !selected {
   }
 }
 if prompt == "Send" && !selected { selectUpload(panel, selection: selection) }
-if selected && args[1] == "select" { exit(0) }
+if selected && ["focus", "select"].contains(args[1]) { exit(0) }
 guard button(panel, prompt) != nil else { stop("Waiting for \(prompt)") }
 report("ready", panel, allowing: [prompt, "Cancel"])

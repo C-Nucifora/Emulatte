@@ -210,9 +210,12 @@ sends Command-Delete.
   contents of the one-file folder. It searches the focused panel for
   the file, since another column can have keyboard focus. It selects the
   matching row through Accessibility. If no row is writable, the driver
-  can select a unique file icon with AXSelected or AXPick. If column
-  view offers neither, it presses Command-2 once to request list view.
-  It never repeats a selection. It checks the exact URL AppKit
+  can select a unique icon with AXSelected, AXPick or its list's
+  AXSelectedChildren. Otherwise it requests list view once with Command-2.
+  If the panel stays in column view, the driver can focus the file list
+  once. It uses **Edit > Select All** only after verifying keyboard focus
+  on the list and checking that the file is its only child. It never
+  repeats a selection. It checks the exact URL AppKit
   reports before pressing **Send**.
   The simulator returns its own names and checksums.
   Only the picture carries its original date.
