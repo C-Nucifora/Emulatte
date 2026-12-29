@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 from zipfile import ZipFile, ZipInfo
 
-from observations import observe, pressed
+from observations import observe, pressed, select_page
 
 FIXTURES = Path(__file__).resolve().parents[1] / "Fixtures/bundletool-1.18.3"
 PACKAGE = "org.example.emulatte.fixture"
@@ -50,15 +50,18 @@ def review(manager, tool, wait, texts, simulator):
         with pressed(tool, "click", manager, "Remove"):
             wait(f"Installer removed {name}", empty)
 
+    def system_windows():
+        return json.loads(tool("state", manager))["titles"].count("Android System")
+
     def closed():
-        return "Android System" not in json.loads(tool("state", manager))["titles"]
+        return system_windows() == 0
 
     def pending():
         observe(wait, "Android System in front", lambda: tool("focused-window", manager),
                 lambda title: title == "Android System")
         question = "Android is asking you to confirm the installation in the Android System window."
         wait("Installer points to the question",
-             lambda: question in texts("manager", presence=True)
+             lambda: system_windows() == 1 and question in texts("manager", presence=True)
              and "Show Android System" in buttons(presence=True))
 
     def install():
@@ -91,6 +94,22 @@ def review(manager, tool, wait, texts, simulator):
 
         wait("Installer explains incompatibility without Android’s private detail", incompatible)
 
+        # A window the person opened must survive the installer's question.
+        tool("menu", manager, "Show Android System")
+        wait("Opened one Android System window",
+             lambda: system_windows() == 1 and tool("focused-window", manager) == "Android System")
+        tool("menu", manager, "Open Library")
+        observe(wait, "Installer in front of Android System", lambda: tool("focused-window", manager),
+                lambda title: title and title != "Android System" and system_windows() == 1)
+        with pressed(tool, "click", manager, "Install…"):
+            pending()
+        simulator.call("test.confirmInstall", confirm=False)
+        wait("Android declined and kept the existing window open",
+             lambda: system_windows() == 1 and ready(False)
+             and "Installation was cancelled in Android." in texts("manager", presence=True))
+        tool("close", manager, "Android System")
+        wait("Closed the existing Android System window", closed)
+
         with pressed(tool, "click", manager, "Install…"):
             pending()
         tool("close", manager, "Android System")
@@ -104,6 +123,15 @@ def review(manager, tool, wait, texts, simulator):
         # A window reopened by hand belongs to the person after installation.
         tool("close", manager, "Android System")
         wait("Android System closed after installation", closed)
+
+        # The fixture has no launcher. Only app.info reports the replacement.
+        simulator.call("test.replaceInstalled", package=PACKAGE)
+        select_page(wait, tool, manager, "Applications")
+        wait("Ready to check the installed version", lambda: tool("enabled-button", manager, "Refresh"))
+        with pressed(tool, "click", manager, "Refresh"):
+            select_page(wait, tool, manager, "Installer")
+            wait("The replaced package is available to install again",
+                 lambda: ready(False) and "Installed" not in texts("manager"))
 
     # Adding the executable invalidates the signature. Only inspect these copies.
     with ZipFile(FIXTURES / "control.apks") as archive:

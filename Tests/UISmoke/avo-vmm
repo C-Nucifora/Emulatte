@@ -124,6 +124,7 @@ class WindowService(sim.Service):
             # The fixture has no launcher in the grid. The manager checks app.info.
             with engine.lock:
                 engine.installed[request["package"]] = parts
+                engine.replaced.discard(request["package"])
             self.reply({})
             raise Watching
         if request["op"] == "displays.watch":
@@ -159,6 +160,7 @@ class WindowSimulator(Simulator):
         self.window_watchers = set()
         self.install_locked = False
         self.install_answers = queue.SimpleQueue()
+        self.replaced = set()
         self.file_offer = None
         self.finish_file = threading.Event()
         self.densities = {}
@@ -401,6 +403,11 @@ class WindowSimulator(Simulator):
         if op == "test.incompatibleInstall":
             self.install_answers.put(dict(ok=False, error="install incompatible: private detail"))
             return {}
+        if op == "test.replaceInstalled":
+            if req["package"] not in self.installed:
+                raise ValueError("Cannot replace a package before installation")
+            self.replaced.add(req["package"])
+            return {}
         if op == "test.portrait":
             self.portrait_port = req.get("port")
             self.displays_changed()
@@ -495,7 +502,9 @@ class WindowSimulator(Simulator):
             self.log(launched=self.app["label"], paused=self.paused is not None, **screen.describe())
             return reply
         reply = super().request(op, req)
-        if op == "obb.list":
+        if op == "app.info" and req["package"] in self.replaced and "versionCode" in reply:
+            reply.update(versionName="2", versionCode=2)
+        elif op == "obb.list":
             self.log(expansions=reply["files"], package=req["package"])
         elif op == "obb.remove":
             self.log(removed=req["name"], package=req["package"])

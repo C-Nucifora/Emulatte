@@ -194,10 +194,15 @@ sends Command-Delete.
   manager. The installer selects the base and install-time asset pack for
   the first. The driver checks refusal while locked, cancellation in
   Android and an incompatible package. The last refusal must leave out
-  Android’s private detail. On retry it waits for Android System to come to the front,
+  Android’s private detail. With Android System already open behind the
+  library, the driver checks that the installer brings the same window
+  forward and leaves it open after cancellation. On retry the driver waits
+  for Android System to come to the front,
   closes it and reopens the pending question from the Installer. It confirms
-  in the simulator and waits for **Installed**. The installer explains why the
-  on-demand pack blocks the second file.
+  in the simulator and waits for **Installed**. The simulator then replaces
+  the app with a newer version. The app has no launcher, so a refresh must
+  check the version in Android before removing **Installed**. The installer
+  explains why the on-demand pack blocks the second file.
 * On the hosted Mac, [the Sharing walk](file_transfer_walk.py) sends a
   picture and a text file through the open panel. A [hosted test patch](panel-folder.patch)
   sets each panel's starting directory to a fresh test folder and checks
