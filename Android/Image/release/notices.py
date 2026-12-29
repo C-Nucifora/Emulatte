@@ -38,6 +38,7 @@ SUPPLEMENTS = {
     "ThirdParty/Android/libfuse/LICENSE": "b8832d9caaa075bbbd2aef24efa09f8b7ab66a832812d88c602da0c7b4397fad",
     "ThirdParty/Android/libfuse/LGPL2.txt": LGPL21_SHA256,
     "ThirdParty/Android/libfuse/NOTICE": "73b9a97e60aa9fe1daaae22ee303ea6669a6dff47389a5fbcce6596d235e70db",
+    "ThirdParty/Android/Composer/NOTICE": "7f2dfeb2acc800f553694fefdfd102ee67b45b9d196eda712badefc5659ac485",
     "ThirdParty/Android/FEC/NOTICE": "3af1b50a5cd19f0d8e02bf9f6f958f38c2939668f563770aaf55e79f68170066",
     "ThirdParty/Android/Boot.md": "7c003519fa6fd7e33d4741a6b34ef07eef1de8386c8276fea7c09afd103df527",
     "ThirdParty/Android/Kernel/COPYING": "fb5a425bd3b3cd6071a3a9aff9909a859e7c1158d54d32e07658398cd67eb6a0",

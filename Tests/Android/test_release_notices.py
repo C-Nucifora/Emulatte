@@ -133,7 +133,7 @@ class NoticeTests(unittest.TestCase):
             "Android/GuestService/LICENSE", "ThirdParty/Android/Protobuf/LICENSE",
             "ThirdParty/Android/Protobuf/LICENSE-APACHE", "ThirdParty/Android/Protobuf/NOTICE",
             "ThirdParty/Android/libfuse/LICENSE", "ThirdParty/Android/libfuse/LGPL2.txt",
-            "ThirdParty/Android/libfuse/NOTICE", "ThirdParty/Android/FEC/NOTICE",
+            "ThirdParty/Android/libfuse/NOTICE", "ThirdParty/Android/Composer/NOTICE", "ThirdParty/Android/FEC/NOTICE",
             "ThirdParty/Android/Boot.md",
             "ThirdParty/Android/Kernel/COPYING", "ThirdParty/Android/Kernel/NOTICE",
             "ThirdParty/Android/Kernel/LICENSES/preferred/GPL-2.0",
@@ -171,6 +171,32 @@ class NoticeTests(unittest.TestCase):
             self.assertEqual((android / name).read_bytes().count(b"\f"), 5)
         for name in ("Kernel/LICENSES/exceptions/Linux-syscall-note", "U-Boot/Licenses/Exceptions"):
             self.assertTrue((android / name).read_bytes().endswith(b"\n\n"))
+
+    def test_composer_notice_preserves_the_source_credits_and_terms(self):
+        data = (ROOT / "ThirdParty/Android/Composer/NOTICE").read_bytes()
+        # Each group lists the paths that share the next header. Hash each
+        # path, a newline and its original header in source path order.
+        blocks = data.split(b"\n\n")
+        for prefix, count, digest in (
+            (b"src/", 37, "8fd680e93f23975ede8f5db3e9d4fa75cae3de1de9d788ade9517c5bf1edb990"),
+            (b"source/", 6, "d4f1b3242e2dc3e3b6da547810abebcb4a9f6cb141818b121e07d62a1b2b76d3"),
+        ):
+            with self.subTest(prefix=prefix):
+                rows = []
+                for paths, header in zip(blocks, blocks[1:]):
+                    if paths.startswith(prefix):
+                        rows.extend(path + b"\n" + header + b"\n" for path in paths.splitlines())
+                self.assertEqual(len(rows), count)
+                self.assertEqual(hashlib.sha256(b"".join(sorted(rows))).hexdigest(), digest)
+
+        for source, size, digest in (
+            (b"LICENSE (MIT text)", 1083, "57c213850a25463f3e103225e89e02ff59d07b83741cfeff9fd238b043187278"),
+            (b"vk_dispatch_table.c", 1152, "a7027d48c41bf381cea654ceb16d7db5575644cc385237ae07562b83e0de38ae"),
+            (b"LICENSE", 1506, "2b2cc1180c7e6988328ad2033b04b80117419db9c4c584918bbb3cfec7e9364f"),
+        ):
+            with self.subTest(source=source):
+                text = data.split(b"\n" + source + b"\n\n", 1)[1][:size]
+                self.assertEqual(hashlib.sha256(text).hexdigest(), digest)
 
     def test_fec_notice_preserves_the_source_credits_and_terms(self):
         data = (ROOT / "ThirdParty/Android/FEC/NOTICE").read_bytes()
@@ -301,7 +327,7 @@ class NoticeTests(unittest.TestCase):
 
     def test_changed_licence_leaves_no_partial_review_or_staging_directory(self):
         for name in ("ThirdParty/Android/Protobuf/NOTICE", "ThirdParty/Android/libfuse/NOTICE",
-                     "ThirdParty/Android/FEC/NOTICE",
+                     "ThirdParty/Android/Composer/NOTICE", "ThirdParty/Android/FEC/NOTICE",
                      "ThirdParty/Android/Kernel/NOTICE", "ThirdParty/Android/U-Boot/Licenses/gpl-2.0.txt",
                      "ThirdParty/Android/Terminal/NOTICE", "ThirdParty/Android/Terminal/AVF/NOTICE",
                      "ThirdParty/Android/Terminal/Weston/COPYING", "ThirdParty/Android/Terminal/musl/COPYRIGHT",
@@ -319,18 +345,19 @@ class NoticeTests(unittest.TestCase):
                 self.assertFalse((self.fs / "review").exists())
                 self.assertEqual(list(self.fs.glob(".notices-*")), [])
 
-    def test_missing_kernel_exception_stops_the_export(self):
+    def test_missing_supplement_stops_the_export(self):
         checkout = self.fs.resolve() / "checkout"
-        missing = "ThirdParty/Android/Kernel/LICENSES/exceptions/Linux-syscall-note"
-        (checkout / missing).parent.mkdir(parents=True)
         for name in notices.SUPPLEMENTS:
-            if name != missing:
+            put(checkout / name, (ROOT / name).read_bytes())
+        for name in ("ThirdParty/Android/Composer/NOTICE",
+                     "ThirdParty/Android/Kernel/LICENSES/exceptions/Linux-syscall-note"):
+            with self.subTest(name=name), patch.object(notices, "CHECKOUT", checkout):
+                (checkout / name).unlink()
+                with self.assertRaisesRegex(FileNotFoundError, name):
+                    self.webview_report("--supplemental-notices", "review")
+                self.assertFalse((self.fs / "review").exists())
+                self.assertEqual(list(self.fs.glob(".notices-*")), [])
                 put(checkout / name, (ROOT / name).read_bytes())
-        with patch.object(notices, "CHECKOUT", checkout), \
-                self.assertRaisesRegex(FileNotFoundError, "Linux-syscall-note"):
-            self.webview_report("--supplemental-notices", "review")
-        self.assertFalse((self.fs / "review").exists())
-        self.assertEqual(list(self.fs.glob(".notices-*")), [])
 
     def test_linked_licence_directory_is_rejected_even_if_the_bytes_match(self):
         checkout = self.fs / "checkout"

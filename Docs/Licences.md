@@ -150,13 +150,17 @@ The guest service's JNI library matched the default build. It loads `libc` and `
 
 ### Code in the patched composer
 
-We traced the instructions of the service binary back to source files through its debug information. That covers all but 1% of the code. The pins are the ones in [inputs.ini](../Android/Image/composer/inputs.ini).
+We used debug line tables to identify the sources in [build 17174557](https://ci.android.com/builds/submitted/17174557/aosp_cf_arm64_only_phone-userdebug/1) and our [pinned build](../Android/Image/composer/inputs.ini). Entries with a source line number cover 303,292 of 307,864 bytes of `.text` in the stock service and 273,116 of 313,656 bytes in our build. The stripped and unstripped copies of our service have identical `.text` sections. The table can miss code without line numbers.
+
+The [repacker](../Android/Image/composer/apex.py) keeps the original `assets/NOTICE.html.gz` in the APEX. Both copies have SHA-256 `64d1123e7de44169ae2a92581abc4eff0b31f53b4ece7a2c98d1f09e68931a2e`. Its 52 texts include the project licences for Mesa and libyuv. They omit individual Mesa credits, [Intel’s notice for the generated Vulkan table](https://android.googlesource.com/platform/external/mesa3d/+/3881e3b53fbc3c8ffe3cc2e595f89014a8dca17d/src/vulkan/util/vk_dispatch_table_gen.py#1) and six libyuv credits dated after 2011.
+
+The [composer supplement](../ThirdParty/Android/Composer/NOTICE) preserves the original headers for 37 Mesa files, the generated table and those six libyuv files. The [offline export](../Android/Image/release/README.md#collect-supplemental-notices) also includes the [LLVM exception](../ThirdParty/Android/Terminal/LLVM/NOTICE) and [Rust library credits](../ThirdParty/Android/Terminal/Rust/COPYRIGHT-library.html).
 
 | Tree | Pin | Licence file | Licence | Distributor must |
 | --- | --- | --- | --- | --- |
 | `device/generic/goldfish` | `6d6774dfaa9a` | None for `hals/hwc3`. File headers. | Apache-2.0. `EdidInfo.cpp` has no header. | Text, Notice, Mark |
 | `external/mesa3d` | `3881e3b53fbc` | `LICENSE` | MIT in all 37 contributing files | Notice, Text |
-| `external/libyuv` | `bfa87b7dff1c` | `LICENSE` | BSD | Notice, Text |
+| `external/libyuv` | `bfa87b7dff1c` | `LICENSE`, `PATENTS` | BSD-3-Clause | Notice, Text |
 | `external/jsoncpp` | `97cca484243e` | `LICENSE` | Public domain or MIT | Notice, Text under MIT |
 | `bionic` | `1e1721d77f01` | `libc/NOTICE` | BSD in all 7 contributing files | Notice, Text |
 | `frameworks/native` | `593e3052380a` | `NOTICE` | Apache-2.0 | Text, Notice |
@@ -608,7 +612,7 @@ The developer script [fetch.py](../Tests/Compatibility/fetch.py) also downloads 
 
 - Which Rust version the first release will use. Each build records its compiler in `Engine/rust/rustc.txt` alongside the standard library notices.
 - Whether patched gfxstream, MoltenVK and goldfish files need a change notice inside each file. New files have copyright lines. Changed upstream files have no notice of the change.
-- Whether the stock notice of the composer module covers every tree in the composer table.
+- Whether the composer notices cover code with no source line number and files that supply only macros.
 - The applicable libfuse texts, notices and replacement procedure in MediaProvider, and which other files in APEX modules hold LGPL code.
 - Which terms permit distribution of the nine UprobeStats objects, and how to meet the terms for the statically linked elfutils code in each binary.
 - Whether we can distribute U-Boot with `libxbc`, and which additional file-level notices apply to the kernel, its modules and U-Boot.

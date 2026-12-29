@@ -876,6 +876,11 @@ Binder and 35 Rust dependencies of the Linux guest manager. Check the exact
 [guest runtime and linked libraries](../../../Docs/Licences.md#android-terminal-guest-media)
 before distributing the media.
 
+The [composer supplement](../../../ThirdParty/Android/Composer/NOTICE)
+preserves Mesa and libyuv credits missing from the stock APEX notice.
+It refers to the Terminal LLVM and Rust notices and the guest service
+licence.
+
 Keep the [Microdroid runtime credits](../../../ThirdParty/Android/Microdroid/LLVM/NOTICE)
 with the Terminal LLVM and native library notices and the guest service
 licence. The credits refer to texts in all three files.
