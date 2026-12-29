@@ -43,9 +43,27 @@ final class Fixture: Sendable {
     try #require(process.terminationStatus == 0)
   }
 
-  func make(_ sequence: Int = 1, superImage: Data? = nil) throws -> Server {
-    let tool = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-      .deletingLastPathComponent().appending(path: "Tools/Release/image-package.py")
+  private static let repository = URL(filePath: #filePath).deletingLastPathComponent()
+    .deletingLastPathComponent().deletingLastPathComponent()
+  private static let tool = repository.appending(path: "Tools/Release/image-package.py")
+
+  // Compress each common package once per process. Only unsigned bytes outlive the builder.
+  private static let first = Result { try Fixture().template(1) }
+  private static let second = Result { try Fixture().template(2) }
+
+  private func template(_ sequence: Int) throws -> [String: Data] {
+    try build(sequence, superImage: nil)
+    let chunks = "package-\(sequence)/chunks"
+    let names = try FileManager.default.contentsOfDirectory(atPath: root.appending(path: chunks).path)
+    var paths = ["source-\(sequence).facts.json", "package-\(sequence)/manifest.json"]
+    paths += Manifest.names.map { "source-\(sequence)/\($0)" }
+    paths += names.map { "\(chunks)/\($0)" }
+    var bytes = [String: Data]()
+    for path in paths { bytes[path] = try Data(contentsOf: root.appending(path: path)) }
+    return bytes
+  }
+
+  private func build(_ sequence: Int, superImage: Data?) throws {
     let images = root.appending(path: "source-\(sequence)")
     try FileManager.default.createDirectory(at: images, withIntermediateDirectories: false)
     for name in Manifest.names {
@@ -60,17 +78,34 @@ final class Fixture: Sendable {
       """, images.path])
     if let superImage { try superImage.write(to: images.appending(path: "super.img")) }
     let facts = root.appending(path: "source-\(sequence).facts.json")
-    let helper = tool.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-      .appending(path: "Tests/Fixtures/image_fixture.py")
+    let helper = Self.repository.appending(path: "Tests/Fixtures/image_fixture.py")
     try run(["python3", "-B", helper.path, images.path, facts.path, String(1000 + sequence)])
     let folder = root.appending(path: "package-\(sequence)")
     try run([
-      "python3", "-B", tool.path, "build", images.path, folder.path, "--key", "key.pem",
+      "python3", "-B", Self.tool.path, "build", images.path, folder.path, "--key", "key.pem",
       "--sequence", String(sequence), "--version", "test-\(sequence)", "--min-app-version", "1.2",
       "--chunk-mib", "1", "--facts", facts.path, "--replaces-from", "1",
     ])
-    var files = [String: Data]()
+  }
+
+  func make(_ sequence: Int = 1, superImage: Data? = nil) throws -> Server {
+    let folder = root.appending(path: "package-\(sequence)")
     let chunks = folder.appending(path: "chunks")
+    if superImage == nil, sequence == 1 || sequence == 2 {
+      let bytes = try (sequence == 1 ? Self.first : Self.second).get()
+      for directory in [root.appending(path: "source-\(sequence)"), folder, chunks] {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+      }
+      for (path, data) in bytes { try data.write(to: root.appending(path: path)) }
+      try run(["python3", "-B", "-c", """
+        import runpy, sys
+        sign = runpy.run_path(sys.argv[1])["sign"]
+        sign(sys.argv[2], sys.argv[2] + ".sig", "key.pem")
+        """, Self.tool.path, folder.appending(path: "manifest.json").path])
+    } else {
+      try build(sequence, superImage: superImage)
+    }
+    var files = [String: Data]()
     for url in try FileManager.default.contentsOfDirectory(at: chunks, includingPropertiesForKeys: nil) {
       files[url.lastPathComponent] = try Data(contentsOf: url)
     }

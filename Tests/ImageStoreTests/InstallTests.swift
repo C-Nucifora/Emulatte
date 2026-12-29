@@ -12,6 +12,30 @@ import TestSupport
 // and still ends a wait that would never return.
 @Suite("Signed image packages", .serialized, .timeLimit(.minutes(3)))
 struct InstallTests {
+  @Test func defaultPackagesKeepKeysFilesAndRequestsSeparate() async throws {
+    let first = try Fixture()
+    let second = try Fixture()
+    var original = try first.make()
+    let copy = try second.make()
+    let release = try await first.store(original).release(at: base)
+    #expect(await copy.requests.all.isEmpty)
+    #expect(try await second.store(copy).release(at: base) == release)
+    await #expect(throws: ImageStoreError.badSignature) {
+      try await first.store(copy).release(at: base)
+    }
+
+    let chunk = original.firstChunk
+    let packed = try #require(original.files[chunk])
+    original.files[chunk]!.append(0)
+    #expect(copy.files[chunk] == packed)
+    for path in ["source-1/boot.img", "source-1.facts.json", "package-1/chunks/\(chunk)"] {
+      let file = first.root.appending(path: path)
+      let bytes = try Data(contentsOf: file)
+      try Data().write(to: file)
+      #expect(try Data(contentsOf: second.root.appending(path: path)) == bytes)
+    }
+  }
+
   @Test func roundTrip() async throws {
     let fixture = try Fixture()
     let server = try fixture.make()
