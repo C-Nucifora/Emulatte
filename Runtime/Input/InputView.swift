@@ -507,7 +507,8 @@ public final class InputView: NSView, NSMenuItemValidation {
   public override func keyDown(with event: NSEvent) {
     guard canType() else { return }
     guard let event = KeyMap.keyPress(event, excluding: gameKeys()) else { return }
-    syncModifiers(with: event)
+    // An older press still waiting for its editor carries its own modifier state.
+    inOrder { $0.syncModifiers(with: event) }
     guard !event.modifierFlags.contains(.command) else { return super.keyDown(with: event) }
     if typeText(with: event) { return }
     if !sendKey(with: event) { super.keyDown(with: event) }
@@ -760,7 +761,7 @@ public final class InputView: NSView, NSMenuItemValidation {
     }
     guard videoRect.contains(point) else { return }
     liftPointer()
-    syncModifiers(with: event)
+    inOrder { $0.syncModifiers(with: event) }
     guard canStartTouch else { return }
     clickedContent = true
     lastClick = point

@@ -2010,6 +2010,43 @@
       #expect(view.typing.textKeys.isEmpty)
     }
 
+    @Test(arguments: [kVK_Return, kVK_ANSI_KeypadEnter], [false, true])
+    func shiftFollowsTheWaitingLetterOnce(key: Int, click: Bool) throws {
+      let window = KeyWindow(
+        contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: true)
+      window.isReleasedWhenClosed = false
+      window.contentView?.addSubview(view)
+      defer { view.removeFromSuperview() }
+      view.clickedContent = true
+      view.sourceSize = view.frame.size
+      _ = watchSecureInput()
+      let shifts = Recorder<Bool>()
+      view.typing.postKey = { key in
+        if key.code == 42 { shifts.values.append(key.isDown) }
+      }
+      _ = try queueLetterAfterRawReturn(key)
+      inputSettles()  // Return down. H still waits for Return up.
+      #expect(channel.calls.isEmpty)
+      if click {
+        let down = try #require(
+          NSEvent.mouseEvent(
+            with: .leftMouseDown, location: NSPoint(x: 50, y: 100), modifierFlags: .shift,
+            timestamp: 0, windowNumber: 0, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        view.mouseDown(with: down)
+        view.mouseUp(with: down)
+      } else {
+        let letter = try press(kVK_ANSI_I, "x", .shift)
+        view.keyDown(with: letter)
+        view.keyUp(with: letter)
+      }
+      inputSettles()
+      inputSettles()
+      #expect(shifts.values == [true])
+      view.releaseInput()
+      #expect(channel.calls == (click ? [.commit("h", 0)] : [.commit("h", 0), .commit("I", 0)]))
+      #expect(shifts.values == [true, false])
+    }
+
     @Test func aGuestThatDoesNotSayGetsTheLayoutsLettersUnderSecureInput() throws {
       let clock = ManualClock()
       view.typing.delay = clock.delay
