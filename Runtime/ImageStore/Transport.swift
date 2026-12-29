@@ -60,10 +60,14 @@ public struct ImageSession: ImageTransport {
     buffer.reserveCapacity(min(bufferSize, remaining))
     var iterator = bytes.makeAsyncIterator()
     while true {
-      let byte: UInt8
+      try Task.checkCancellation()
+      // Once the body reaches its limit, read at most one more byte to detect overflow.
+      let target = remaining == 0 ? 1 : min(bufferSize, remaining)
       do {
-        guard let next = try await iterator.next() else { break }
-        byte = next
+        while let byte = try await iterator.next() {
+          buffer.append(byte)
+          if buffer.count == target { break }
+        }
       } catch let error as URLError where DownloadRetry.passingCodes.contains(error.code) {
         // Even a connection that drops before one full buffer can advance a
         // range request. Never retry a failed body callback here.
@@ -71,19 +75,14 @@ public struct ImageSession: ImageTransport {
         if !buffer.isEmpty { try body(Data(buffer)) }
         throw error
       }
-      if remaining == 0 {
-        try body(Data([byte]))
-        throw ImageStoreError.tooLarge
-      }
-      buffer.append(byte)
-      remaining -= 1
-      if buffer.count == bufferSize || remaining == 0 {
-        try Task.checkCancellation()
-        try body(Data(buffer))
-        buffer.removeAll(keepingCapacity: true)
-      }
+      try Task.checkCancellation()
+      guard !buffer.isEmpty else { return }
+      try body(Data(buffer))
+      if remaining == 0 { throw ImageStoreError.tooLarge }
+      if buffer.count < target { return }
+      remaining -= target
+      buffer.removeAll(keepingCapacity: true)
     }
-    if !buffer.isEmpty { try body(Data(buffer)) }
   }
 }
 

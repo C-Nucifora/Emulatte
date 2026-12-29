@@ -74,6 +74,34 @@ struct HostileServerTests {
     #expect(writes == 1)
   }
 
+  @Test(arguments: [1, bufferSize + 1])
+  func cancellationStopsBeforeTheNextRead(limit: Int) async {
+    struct Bytes: AsyncSequence, AsyncIteratorProtocol {
+      func makeAsyncIterator() -> Self { self }
+      func next() async throws -> UInt8? {
+        if Task.isCancelled { throw ImageStoreError.download }
+        return 42
+      }
+    }
+    let task = Task {
+      try await ImageSession.receive(Bytes(), limit: limit) { _ in
+        withUnsafeCurrentTask { $0?.cancel() }
+      }
+    }
+    await #expect(throws: CancellationError.self) { try await task.value }
+  }
+
+  @Test func overflowDeliversOnlyOneExtraByte() async {
+    let (stream, sender) = AsyncStream.makeStream(of: UInt8.self)
+    for byte in [1, 2, 3, 4] as [UInt8] { sender.yield(byte) }
+    sender.finish()
+    var received = [Data]()
+    await #expect(throws: ImageStoreError.tooLarge) {
+      try await ImageSession.receive(stream, limit: 2) { received.append($0) }
+    }
+    #expect(received == [Data([1, 2]), Data([3])])
+  }
+
   private func startServer(in fixture: Fixture, input: Pipe? = nil) throws -> (Process, Int, Data) {
     try fixture.run([
       "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "tls.pem", "-out",
