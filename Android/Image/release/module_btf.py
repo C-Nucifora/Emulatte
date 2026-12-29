@@ -66,10 +66,14 @@ def decode(data, base):
         end = names.find(b"\0", start)
         if end < 0:
             raise ValueError("unknown BTF string")
+        if start and start == end:
+            raise ValueError("empty BTF name at a nonzero offset")
         return names[start:end]
 
     nodes = []
     for start, info, value, kind, extra in records(types):
+        if start and kind in (2, 3, 9, 10, 11, 13):
+            raise ValueError("expected a zero BTF name offset")
         links = []
 
         def ref(number):
@@ -129,14 +133,51 @@ def reordered(left, right):
             break
         previous = len(labels)
 
-    # Equal groups alone cannot prove equality. Check every field and edge
-    # against a concrete bijection. An ambiguous pairing may stay unresolved.
+    return match_groups(left, right, *groups)
+
+
+def match_groups(left, right, source, target):
+    """Follow ordered links to resolve ties, undoing a choice if it conflicts."""
     positions = defaultdict(list)
-    for index, label in enumerate(groups[1]):
+    for index, label in enumerate(target):
         positions[label].append(index)
-    mapping = [positions[label].pop() for label in groups[0]]
-    return all((fields, tuple(mapping[i] for i in links)) == right[mapping[index]]
-               for index, (fields, links) in enumerate(left))
+    mapping, used = {}, set()
+
+    def pair(a, b):
+        pending = [(a, b)]
+        while pending:
+            i, j = pending.pop()
+            if i in mapping:
+                if mapping[i] != j:
+                    return False
+                continue
+            if j in used or source[i] != target[j]:
+                return False
+            mapping[i] = j
+            used.add(j)
+            # Members of a group have identical fields and link counts.
+            pending.extend(zip(left[i][1], right[j][1], strict=True))
+        return True
+
+    order = sorted(range(len(left)), key=lambda i: len(positions[source[i]]))
+    choices = []
+    index = 0
+    while index < len(order):
+        choices.append((index, iter(positions[source[order[index]]]), len(mapping)))
+        while choices:
+            index, candidates, checkpoint = choices[-1]
+            while len(mapping) > checkpoint:
+                used.remove(mapping.popitem()[1])
+            candidate = next(candidates, None)
+            if candidate is None:
+                choices.pop()
+            elif pair(order[index], candidate):
+                break
+        else:
+            return False
+        while index < len(order) and order[index] in mapping:
+            index += 1
+    return True
 
 
 def compare(built, stock, base):

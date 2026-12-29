@@ -67,6 +67,25 @@ class TypeTests(unittest.TestCase):
         one_cycle = [("x", (i,)) for i in (1, 2, 3, 0)]
         self.assertFalse(btf.reordered(two_pairs, one_cycle))
 
+    def test_resolve_ties_using_the_references(self):
+        def pointers(first, second):
+            types = record(0, 2, first) + record(0, 2, second) + record(0, 2, 1) * 2
+            return module(section(types, b""))
+
+        report = btf.compare(pointers(4, 5), pointers(5, 4), self.base)
+        self.assertEqual(report["comparison"], "reordered")
+        # The first choice pairs a two-node cycle with a three-node cycle.
+        left = [("x", (i,)) for i in (1, 0, 3, 4, 2)]
+        right = [("x", (i,)) for i in (1, 2, 0, 4, 3)]
+        self.assertTrue(btf.reordered(left, right))
+
+    def test_pointer_name_must_be_zero_even_at_a_string_terminator(self):
+        for offset in (1, 4):
+            with self.subTest(offset=offset), self.assertRaisesRegex(ValueError, "name"):
+                btf.compare(module(section(record(offset, 2, 1), b"")), OTHER, self.base)
+        with self.assertRaisesRegex(ValueError, "empty BTF name"):
+            btf.decode(section(record(4, 4, 8, 1, 1, 0, count=1), b""), self.base)
+
     def test_ordered_links_constants_and_unused_strings_matter(self):
         def graph(first=2, second=3, count=5, pool=b""):
             types = record(0, 2, 1) + record(0, 2, 0) + record(0, 3, 0, first, second, count)
