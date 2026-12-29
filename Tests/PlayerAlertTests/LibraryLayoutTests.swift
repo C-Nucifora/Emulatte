@@ -32,6 +32,34 @@ struct LibraryLayoutTests {
     #expect(model.refreshTask == nil)
   }
 
+  @Test func anInterruptedLauncherRemovalAlsoRetriesThePackageLookup() async throws {
+    _ = NSApplication.shared
+    let model = LibraryModel(lock: nil)
+    let session = UUID()
+    model.refresh(reportsFailure: false) { _ in
+      Issue.record("The interrupted lookup should be cancelled")
+    }
+    let lookup = try #require(model.refreshTask)
+    let removal = Task<Void, Never> {}
+    model.syncTask = removal
+    model.pendingLauncherRemoval = ["test.notes"]
+    model.pauseRefresh(sessionID: session)
+    #expect(lookup.isCancelled)
+    #expect(removal.isCancelled)
+    #expect(!model.appManagement.refreshOnResume)
+    #expect(model.pendingLauncherRemoval == nil)
+    let check = try #require(model.launcherRecheck)
+    let now = SuspendingClock.now
+    var confirmed: Set<String>?
+    let timer = check.resume(
+      runningSession: { session }, now: now,
+      sleep: { deadline in #expect(deadline == now) },
+      confirm: { confirmed = $0 })
+    await timer?.value
+    await lookup.value
+    #expect(confirmed == ["test.notes"])
+  }
+
   @Test func failedListingKeepsAppsAndSkipsLauncherCleanup() async {
     _ = NSApplication.shared
     let model = LibraryModel(lock: nil)

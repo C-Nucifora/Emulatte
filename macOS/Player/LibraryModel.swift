@@ -126,26 +126,7 @@ final class LibraryModel: ObservableObject {
       self?.accessibilitySession?.setPaused(paused)
       guard let self else { return }
       if paused {
-        if let refresh = self.refreshTask {
-          // A launcher confirmation has its own timer. Retry other interrupted
-          // lists and package lookups as soon as Android can answer again.
-          if self.launcherRecheck?.confirming != true {
-            self.appManagement.refreshOnResume = true
-          }
-          refresh.cancel()
-          self.refreshTask = nil
-          self.refreshState = .idle
-        }
-        if let task = self.syncTask, let removed = self.pendingLauncherRemoval,
-          let id = self.session.record?.id
-        {
-          self.launcherRecheck = LauncherRecheck.interruptRemoval(
-            task, session: id, missing: removed)
-          self.syncTask = nil
-          self.pendingLauncherRemoval = nil
-        } else {
-          self.launcherRecheck?.pause()
-        }
+        self.pauseRefresh(sessionID: self.session.record?.id)
       } else if self.appManagement.refreshOnResume {
         self.appManagement.refreshOnResume = false
         self.refresh()
@@ -454,6 +435,28 @@ final class LibraryModel: ObservableObject {
   func cancelInstall() { installTask?.cancel() }
 
   func refresh() { refresh(reportsFailure: true) }
+
+  func pauseRefresh(sessionID: UUID?) {
+    let interrupted = refreshTask != nil
+    if let refreshTask {
+      refreshTask.cancel()
+      self.refreshTask = nil
+      refreshState = .idle
+    }
+    if let syncTask, let pendingLauncherRemoval, let sessionID {
+      // The delay already elapsed. The immediate recheck also retries any
+      // package lookups that were still in flight when Android paused.
+      launcherRecheck = LauncherRecheck.interruptRemoval(
+        syncTask, session: sessionID, missing: pendingLauncherRemoval)
+      self.syncTask = nil
+      self.pendingLauncherRemoval = nil
+    } else {
+      if interrupted, launcherRecheck?.confirming != true {
+        appManagement.refreshOnResume = true
+      }
+      launcherRecheck?.pause()
+    }
+  }
 
   func refresh(
     reportsFailure: Bool, confirming missing: Set<String>? = nil,
