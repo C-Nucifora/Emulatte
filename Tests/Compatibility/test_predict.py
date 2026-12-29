@@ -296,6 +296,24 @@ class TestPredictCorpus(unittest.TestCase):
             self.assertIn(text, line)
         self.assertNotIn("expected_to_fail", line)
 
+    def test_failed_es2_query_needs_a_driver_version(self):
+        app = next(app for app in self.apps if app["id"] == "shattered-pixel-dungeon")
+        for schema in (1, 2):
+            with self.subTest(schema=schema):
+                report = make_full_report(schema)
+                del report["graphics"]["es2"]
+                report["errors"].append({"path": "graphics.es2", "class": "java.lang.IllegalStateException",
+                                         "message": "createContext EGL error 0x3009"})
+                self.assertEqual(predict.predict_app(app, report)["status"], predict.STATUS_RUN)
+
+                del report["graphics"]["es3"]
+                report["errors"].append({"path": "graphics.es3", "class": "java.lang.IllegalStateException",
+                                         "message": "chooseConfig EGL error 0x3000"})
+                result = predict.predict_app(app, report)
+                self.assertEqual(result["status"], predict.STATUS_UNKNOWN)
+                self.assertEqual(result["reasons"][0]["probe_field"], "graphics.es2.version")
+                self.assertIn("createContext", result["reason"])
+
     def test_normal_phone_display_warns_for_tablet_only_krita(self):
         report = make_full_report(2)
         report["displays"][0]["width"] = 720

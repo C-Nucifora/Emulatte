@@ -356,13 +356,15 @@ def _check_gles(app: Dict[str, Any], report: Dict[str, Any], errors: Dict[str, D
                     )
                 ]
             return []
-        if declared is None:
+        err = _section_error(errors, "graphics.es2")
+        if declared is None or err:
+            detail = f" ({err})" if err else ""
             return [
                 _finding(
                     STATUS_UNKNOWN,
                     f"required_gles_version:{req_str}",
                     "graphics.es2.version",
-                    f"probe report is missing OpenGL ES version for required {req_str}",
+                    f"probe report is missing the driver version for required OpenGL ES {req_str}{detail}",
                 )
             ]
     return []
