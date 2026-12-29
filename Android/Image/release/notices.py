@@ -47,7 +47,7 @@ SUPPLEMENTS = {
     "ThirdParty/Android/Kernel/Microdroid/GPL-2.0": "f6b78c087c3ebdf0f3c13415070dd480a3f35d8fc76f3d02180a407c1c812f79",
     "ThirdParty/Android/Kernel/NOTICE": "5c715514e39ddcfe7ea31e1dbe5264c4c17fa906a6f8d7290731ad5e4555a80a",
     "ThirdParty/Android/Kernel/virtio-media/LICENSE": "3b8f1d358534badfd256d93143899d4d6ed5923ffe5b2a38fb8d464049cda6d1",
-    "ThirdParty/Android/Terminal/NOTICE": "10d1b3514206c2f6a980932ba8f86c0de4ccc287ff09acbdd90f6a26635b1169",
+    "ThirdParty/Android/Terminal/NOTICE": "c189c0cc61a49332ce8db0d065652d3a2c6ebc384b9b6c11ab462153154fccd7",
     "ThirdParty/Android/Terminal/AVF/NOTICE": "92f989d8bfd76f9593157e805642fbc4929a375445dfa4fec688a970523e89ff",
     "ThirdParty/Android/Terminal/Frameworks/NOTICE":
         "5f28c11f8b1b3f97b9d42c74b85371ebf4127f241b799279bcecd69f7ee542dc",
@@ -69,6 +69,7 @@ SUPPLEMENTS = {
         "ad9184594e0f476c9f30556d40b9875f42974dbd38cfc794807247f57e63ad2e",
     "ThirdParty/Android/Terminal/Weston/COPYING": "fdb65868f65d0fbdb05c2d3b779e10ce9969fa0c4b9262ba4f260e87086ab860",
     "ThirdParty/Android/Terminal/musl/COPYRIGHT": "b870108ec5e7790e9f9919064f1b9421d62d5f9b0e6c230c6adf7ea2da62e97b",
+    "ThirdParty/Android/Terminal/musl/NOTICE": "7603763e56d231b68605d7a70738bf00342e36662a78b90bb94955aa6b576a84",
     "ThirdParty/Android/U-Boot/LICENSE": "7e354ab349b7c11f1fe93639c3096bfe2bb4591659caaa712e2ee101299cf1d4",
     "ThirdParty/Android/U-Boot/Licenses/Exceptions": "ef1e9499f4a4f2a7a3bf35f18f5f9b0174eba9d6ec5489c4b73dc3889b304477",
     "ThirdParty/Android/U-Boot/Licenses/README": "79feed9f3865276aa9acb7fdc5ea2aba63d2f2502eda0327c10af03c8f639db2",

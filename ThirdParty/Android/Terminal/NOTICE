@@ -35,10 +35,10 @@ and permission notice from Weston at 015b3b4d4c05da44a22349ea6e651d1a8f678c59.
 Runtime libraries under review
 
 All nine other arm64 binaries in this image depend on libc_musl.so.
-musl/COPYRIGHT comes from Android external/musl at
-c2f20d4cea847d485c2921e289bfc30ccc28c204. The exact guest build manifest
-is still missing. Check that revision and the additional source notices
-for each linked component before distributing the media.
+Keep musl/COPYRIGHT and musl/NOTICE together. Both use Android
+external/musl at c2f20d4cea847d485c2921e289bfc30ccc28c204.
+The exact guest build manifest is still missing. Confirm that revision
+and the notices for each linked component before distributing the media.
 
 Native/NOTICE covers Android's base, logging and utility libraries,
 including fmt and the socket code, and Bionic code in libc_musl.so.

@@ -148,6 +148,7 @@ class NoticeTests(unittest.TestCase):
             "ThirdParty/Android/Terminal/Rust/compiler-builtins/libm/LICENSE.txt",
             "ThirdParty/Android/Terminal/Rust/crates/NOTICE",
             "ThirdParty/Android/Terminal/Weston/COPYING", "ThirdParty/Android/Terminal/musl/COPYRIGHT",
+            "ThirdParty/Android/Terminal/musl/NOTICE",
             "ThirdParty/Android/U-Boot/LICENSE", "ThirdParty/Android/U-Boot/Licenses/README",
             "ThirdParty/Android/U-Boot/Licenses/Exceptions", "ThirdParty/Android/U-Boot/Licenses/gpl-2.0.txt",
             "ThirdParty/Android/U-Boot/Licenses/bsd-2-clause.txt", "ThirdParty/Android/U-Boot/Licenses/bsd-3-clause.txt",
@@ -195,6 +196,22 @@ class NoticeTests(unittest.TestCase):
                 header = data.split(source + b"\n\n", 1)[1][:size]
                 self.assertEqual(hashlib.sha256(header).hexdigest(), digest)
 
+    def test_terminal_musl_notices_preserve_the_original_source_terms(self):
+        data = (ROOT / "ThirdParty/Android/Terminal/musl/NOTICE").read_bytes()
+        # The copyright summary omits the full terms, including a second
+        # notice partway through the source for crypt_md5.
+        for source, size, digest in (
+            (b"android/strtol_l.c", 1398, "ee74dfcc5ad84b6c197d61582232902982a83c43350c36cafd7c3decfbd1fb37"),
+            (b"src/crypt/crypt_des.c", 1929, "3e4472829fbc6c659692faf5df7082a846c3df38ecae54f50b6f89c4f8607a6a"),
+            (b"src/crypt/crypt_md5.c", 1359, "ec76f896119830b6adebcc34e3b0cddb819342280a28187389e0fe2c5096c491"),
+            (b"src/regex/regcomp.c", 1445, "a86da02f4ef9eb42e9062ef35d89802c23ac8efb392440085763810cd9320fb1"),
+            (b"src/math/__cos.c", 381, "16cd38a2d4dd0bf4b8a51ab4bd8779856a38d7ac96d4f8a3b092d8c707b0a021"),
+        ):
+            with self.subTest(source=source):
+                header = data.split(source + b"\n\n", 1)[1][:size]
+                self.assertEqual(hashlib.sha256(header).hexdigest(), digest)
+        self.assertIn(b"Copyright (c) 2012-2020, Arm Limited.", data)
+
     def test_guest_credits_preserve_separate_licences_and_attributions(self):
         root = ROOT / "ThirdParty/Android/Terminal/Rust"
         runtime = (root / "NOTICE").read_bytes()
@@ -240,6 +257,7 @@ class NoticeTests(unittest.TestCase):
                      "ThirdParty/Android/Kernel/NOTICE", "ThirdParty/Android/U-Boot/Licenses/gpl-2.0.txt",
                      "ThirdParty/Android/Terminal/NOTICE", "ThirdParty/Android/Terminal/AVF/NOTICE",
                      "ThirdParty/Android/Terminal/Weston/COPYING", "ThirdParty/Android/Terminal/musl/COPYRIGHT",
+                     "ThirdParty/Android/Terminal/musl/NOTICE",
                      "ThirdParty/Android/Terminal/Frameworks/NOTICE", "ThirdParty/Android/Terminal/Rust/NOTICE",
                      "ThirdParty/Android/Terminal/LLVM/NOTICE", "ThirdParty/Android/Terminal/Native/NOTICE",
                      "ThirdParty/Android/Terminal/Rust/crates/NOTICE",

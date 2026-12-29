@@ -312,10 +312,15 @@ Keep the [Terminal notices](../ThirdParty/Android/Terminal/NOTICE),
 [Apache licence](../Android/GuestService/LICENSE) and
 [Weston permission notice](../ThirdParty/Android/Terminal/Weston/COPYING) together.
 
-All nine other ELF files depend on `libc_musl.so`. The export includes the
-[musl copyright file](../ThirdParty/Android/Terminal/musl/COPYRIGHT) from the
-[Android 17 source tree](https://android.googlesource.com/platform/external/musl/+/c2f20d4cea847d485c2921e289bfc30ccc28c204/COPYRIGHT)
-for review. Confirm the guest revision and check individual source notices. The
+All nine other ELF files depend on `libc_musl.so`. Keep the
+[musl copyright file](../ThirdParty/Android/Terminal/musl/COPYRIGHT) with the
+[source notices](../ThirdParty/Android/Terminal/musl/NOTICE). These include
+the binary redistribution terms for regular expressions, maths and other
+library routines. The compiler checksums for 1,308 C files in the library's
+debug records match the
+[Android 17 source tree](https://android.googlesource.com/platform/external/musl/+/c2f20d4cea847d485c2921e289bfc30ccc28c204/).
+For the two Arm assembly files we could verify only the paths. Confirm the
+revision against the guest build manifest before distribution. The
 [runtime build](https://android.googlesource.com/platform/external/musl/+/c2f20d4cea847d485c2921e289bfc30ccc28c204/Android.bp#231)
 also links Bionic and LLVM code.
 

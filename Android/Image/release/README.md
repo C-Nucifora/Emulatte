@@ -783,7 +783,8 @@ The export includes the [LLVM notices](../../../ThirdParty/Android/Terminal/LLVM
 for the guest's C++ runtime and compiler support, plus notices for the
 Rust standard library and Unicode data. It also includes candidate notices
 for [native libraries](../../../ThirdParty/Android/Terminal/Native/NOTICE),
-musl, Binder and 35 Rust dependencies of the Linux guest manager. Check the exact
+the [musl C library](../../../ThirdParty/Android/Terminal/musl/NOTICE),
+Binder and 35 Rust dependencies of the Linux guest manager. Check the exact
 [guest runtime and linked libraries](../../../Docs/Licences.md#android-terminal-guest-media)
 before distributing the media.
 
