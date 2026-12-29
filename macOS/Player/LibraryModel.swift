@@ -57,6 +57,12 @@ final class LibraryModel: ObservableObject {
   @Published var selectedPackage: UUID?
   private var reportedLargeLibrary = false
   @Published private(set) var refreshState: RefreshState = .idle
+  private var installerInstance: UUID?
+  var showsInstallResult: Bool {
+    if session.record != nil { return true }
+    return session.settings.mode == .managed && installerInstance != nil
+      && installerInstance == session.settings.selection?.id
+  }
   @Published private(set) var installing: UUID?
   @Published private(set) var gameDataBytes: UInt64?
   @Published private(set) var installWait: InstallWait?
@@ -136,6 +142,8 @@ final class LibraryModel: ObservableObject {
     }
     session.onReady = { [weak self] record in
       guard let self else { return }
+      self.packages.reconnectInstaller(from: self.installerInstance, to: record.instance)
+      self.installerInstance = record.instance
       // The copy that had them may have quit since this one opened.
       self.claimLaunchers()
       // An Android System window opened during startup can ask for surfaces now.
@@ -187,6 +195,7 @@ final class LibraryModel: ObservableObject {
           self.packages[i].result = item.result.disconnected(
             installing: item.id == self.installing, copyingGameData: self.gameDataBytes != nil)
         }
+        self.clearInstall()
       }
     }
     session.onShowLibrary = { [weak self] in self?.configure() }
@@ -364,12 +373,11 @@ final class LibraryModel: ObservableObject {
     }
     installTask = Task {
       defer {
-        installing = nil
-        installTask = nil
-        gameDataBytes = nil
-        installWait = nil
-        closeInstallWindow()
-        session.pauseIfIdle()
+        // A cancelled transfer can finish after another instance starts.
+        if installWait?.id == attempt.id {
+          clearInstall()
+          session.pauseIfIdle()
+        }
       }
       guard session.record?.id == record.id, session.sdk == sdk,
         packages.contains(where: { $0.id == id && $0.archive === archive })
@@ -416,6 +424,14 @@ final class LibraryModel: ObservableObject {
         appManagement.refreshOnResume = true
       }
     }
+  }
+
+  private func clearInstall() {
+    installing = nil
+    installTask = nil
+    gameDataBytes = nil
+    installWait = nil
+    closeInstallWindow()
   }
 
   private func raiseInstallWindow() {

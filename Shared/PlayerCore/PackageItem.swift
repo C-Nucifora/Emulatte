@@ -74,6 +74,16 @@ package struct PackageItem: Identifiable, Sendable {
 }
 
 extension Array where Element == PackageItem {
+  /// Keep interruption warnings across a restart of the same Android. An attached
+  /// engine has no instance ID, so two connections can belong to different guests.
+  package mutating func reconnectInstaller(from previous: UUID?, to instance: UUID?) {
+    guard instance == nil || instance != previous else { return }
+    for index in indices {
+      self[index].result = .ready
+      self[index].lastCopy = nil
+    }
+  }
+
   /// Check listed apps and return the receipts that still need an app.info lookup.
   package mutating func reconcileReceipts(with apps: [LauncherApp]) -> [String: UUID] {
     guard contains(where: \.hasReceipt) else { return [:] }

@@ -119,7 +119,7 @@ struct InstallerView: View {
         .padding(24)
       }
       Divider()
-      if let message = item.result.message, model.installing != item.id {
+      if model.showsInstallResult, let message = item.result.message, model.installing != item.id {
         VStack(alignment: .leading, spacing: 8) {
           Label(message, systemImage: "exclamationmark.triangle.fill")
             .fixedSize(horizontal: false, vertical: true)

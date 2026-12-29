@@ -369,6 +369,61 @@ struct InstallResultTests {
     #expect(other.message == nil)
   }
 
+  @Test(arguments: [false, true])
+  func interruptedInstallStaysWithItsInstance(copyingGameData: Bool) throws {
+    let game = try zip([
+      ZipFile("base.apk", try makeAPK()),
+      ZipFile("Android/obb/\(playerPackage)/main.obb", Data([1])),
+    ])
+    try withFiles([("game.xapk", game)]) { urls in
+      var items = try inspectedItems(urls)
+      let archive = try #require(items.first?.archive)
+      let first = UUID()
+      let second = UUID()
+      items[0].result = .ready.disconnected(installing: true, copyingGameData: copyingGameData)
+      let message = try #require(items[0].result.message)
+      items.reconnectInstaller(from: first, to: first)
+      #expect(items[0].result.message == message)
+      #expect(items[0].result.needsCheck)
+
+      let switches: [(UUID?, UUID?)] = [(first, second), (first, nil), (nil, second), (nil, nil)]
+      for (previous, next) in switches {
+        var switched = items
+        switched.reconnectInstaller(from: previous, to: next)
+        #expect(switched[0].result.message == nil)
+        #expect(!switched[0].result.needsCheck)
+        #expect(!switched[0].result.complete)
+        #expect(switched[0].canInstall(archive, forSDK: PackageArchive.guestSDK))
+      }
+    }
+  }
+
+  @Test func switchingInstancesForgetsReceiptsAndCopiedFiles() throws {
+    let game = try zip([
+      ZipFile("base.apk", try makeAPK()),
+      ZipFile("Android/obb/\(playerPackage)/main.obb", Data([1])),
+      ZipFile("Android/obb/\(playerPackage)/patch.obb", Data([2])),
+    ])
+    try withFiles([("game.xapk", game), ("other.apk", try makeAPK("com.example.other"))]) { urls in
+      var items = try inspectedItems(urls)
+      let partial = GameDataFailure(
+        reason: .cancelled, confirmed: 1, total: 2, file: "patch.obb", copied: ["main.obb"])
+      items.recordInstall(.incomplete(partial), for: items[0].id)
+      items.recordInstall(.installed, for: items[1].id)
+      let previous = items
+      items.reconnectInstaller(from: UUID(), to: UUID())
+      #expect(previous[0].lastCopy?.copied == ["main.obb"])
+      #expect(previous[1].result.complete)
+      for i in items.indices {
+        #expect(items[i].id == previous[i].id)
+        #expect(items[i].archive === previous[i].archive)
+        #expect(items[i].lastCopy == nil)
+        #expect(items[i].result.message == nil)
+        #expect(!items[i].result.complete)
+      }
+    }
+  }
+
   @Test func partialCopiesKeepTheCountAndNeverPrintTheFileName() throws {
     for reason in [GameDataFailure.Reason.failed, .cancelled, .needsPermission, .needsRestart] {
       let failure = GameDataFailure(
