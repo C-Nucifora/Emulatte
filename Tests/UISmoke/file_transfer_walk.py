@@ -153,7 +153,7 @@ def walk(driver, manager, tool, wait, events, guest, env, reads):
         with obs.pressed(tool, "click", manager, "OK", ALERT):
             wait("Save error dismissed", lambda: ALERT not in json.loads(tool("texts", manager)))
 
-    def receive(mode):
+    def receive(mode, *, stop_android=False):
         path = Path(tempfile.mkdtemp(prefix="transfer-", dir=home)) / "Android note.txt"
         if mode == "existing":
             fixture(path, ORIGINAL)
@@ -181,6 +181,8 @@ def walk(driver, manager, tool, wait, events, guest, env, reads):
             elif mode == "cancel":
                 wait("Cancel after writing a partial file", lambda: copy_started()
                      and tool("enabled-button", manager, "Cancel"))
+                if stop_android:
+                    return path
                 with obs.pressed(tool, "click", manager, "Cancel"):
                     finished(f"Cancelled. Check whether “{path.name}” was saved on this Mac.")
             elif mode == "occupied":
@@ -210,3 +212,5 @@ def walk(driver, manager, tool, wait, events, guest, env, reads):
     send("note.txt", NOTE, image=False)
     for mode in ("save", "existing", "cancel", "occupied", "oversize"):
         receive(mode)
+    # Leave a second partial file for Stop Android to interrupt.
+    return receive("cancel", stop_android=True)

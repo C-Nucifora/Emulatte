@@ -223,7 +223,9 @@ sends Command-Delete.
   checks that an oversized offer leaves no file. It checks the contents
   and date of an existing file both before saving and when another file
   appears after the panel closes. If AppKit asks to replace a file, the
-  driver cancels that question.
+  driver cancels that question. It stops Android during a second partial
+  transfer, checks that the temporary file is gone and verifies that
+  restarting clears the warning and enables the next transfer.
 * The driver selects Start Android in the manager's status menu. The guest
   answers the app list request before the manager publishes its session.
   The driver builds launchers for the returned activities and passes the

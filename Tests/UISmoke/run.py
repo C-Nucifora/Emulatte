@@ -683,22 +683,30 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
         wait, "Sharing explains how to choose accessibility access", lambda: texts("manager", presence=True),
         lambda shown: "Turn on VoiceOver or Switch Control to choose whether to share Android text and controls."
         in shown)
-    if hosted and send_input:
-        import file_transfer_walk
-        file_transfer_walk.walk(driver, manager, tool, wait, events, first_guest, env, reads)
     instance_note = Path(first_boot["instance"]) / "Instance.json"
     wait("Local network access starts off", lambda: tool("toggle-state", manager, "allowLocalNetwork") == "0")
     check(tool("toggle", manager, "allowLocalNetwork"), "Missing network switch")
     wait("Local network access saved",
          lambda: tool("toggle-state", manager, "allowLocalNetwork") == "1"
          and json.loads(instance_note.read_text())["settings"].get("features", {}).get("allowLocalNetwork"))
+    interrupted = None
+    if hosted and send_input:
+        import file_transfer_walk
+        interrupted = file_transfer_walk.walk(driver, manager, tool, wait, events, first_guest, env, reads)
     wait("Menu offers mute again", lambda: "Mute Android" in items())
     Path(str(trace) + ".hold-output").touch()
     tool("menu", manager, "Mute Android")
     wait("Mute awaiting reply", lambda: any(e.get("heldOutput") == "output-mute on" for e in events()))
     tool("menu", manager, "Stop Android")
+    if interrupted:
+        wait("Stop question during a copy", lambda: tool("alert-ready", manager, "Stop Android", "Stop Android?"))
+        with observations.pressed(tool, "press", manager, "Stop Android", "Stop Android?"):
+            message = f"Android disconnected. Check whether “{interrupted.name}” was saved on this Mac."
+            wait("Stopped transfer explained", lambda: message in texts("manager", presence=True))
+        file_transfer_walk.contents(interrupted)
     wait("Android stopped", lambda: not session.exists() and "Start Android" in items())
-    close_library()
+    if not interrupted:
+        close_library()
     # Keep the window checks and their command counts on the second boot.
     trace.rename(output / "first-boot.jsonl")
     # The keyboard walk needs two rows separated by a category heading.
@@ -709,6 +717,11 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
     wait("Session published after restart", session.exists)
     if games:
         grid.unlink()
+    if interrupted:
+        wait("Files ready without the previous transfer",
+             lambda: tool("enabled-button", manager, "Receive a File…")
+             and not any(interrupted.name in line for line in texts("manager")))
+        close_library()
     wait("Android started muted", lambda: events() and events()[0].get("outputMuted") is True)
     wait("Menu bar offers unmute after restart",
          lambda: "output-level" in commands() and "Unmute Android" in items())

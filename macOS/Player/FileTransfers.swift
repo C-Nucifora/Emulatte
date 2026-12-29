@@ -2,7 +2,23 @@ import AppKit
 import PlayerCore
 import SwiftUI
 
-/// Moves only the files a person picks or drops. One transfer runs at a time.
+/// Data removal must wait for cancelled file work, even after a new session
+/// has taken over the Sharing page.
+@MainActor
+final class FileTasks {
+  private var count = 0
+  var busy: Bool { count > 0 }
+
+  func start(_ operation: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+    count += 1
+    return Task {
+      defer { count -= 1 }
+      await operation()
+    }
+  }
+}
+
+/// Moves only the files a person picks or drops. One transfer per session at a time.
 @MainActor
 final class FileTransfers: NSObject, ObservableObject, NSOpenSavePanelDelegate {
   @Published private(set) var busy = false
@@ -61,6 +77,7 @@ final class FileTransfers: NSObject, ObservableObject, NSOpenSavePanelDelegate {
   private func start(
     _ model: LibraryModel, operation: @escaping @MainActor (SessionRecord) async -> Void
   ) {
+    guard model.transfers === self else { return }
     guard !busy else {
       // Leave the running transfer's status in place.
       model.error = LibraryFailure(
@@ -79,11 +96,15 @@ final class FileTransfers: NSObject, ObservableObject, NSOpenSavePanelDelegate {
     disconnected = false
     chosen = nil
     sending = false
-    task = Task {
-      await operation(record)
+    task = model.fileTasks.start { [self] in
+      if Task.isCancelled {
+        status = nil
+      } else {
+        await operation(record)
+      }
       task = nil
       busy = false
-      model.session.pauseIfIdle()
+      if model.transfers === self { model.session.pauseIfIdle() }
     }
   }
 
@@ -153,7 +174,8 @@ final class FileTransfers: NSObject, ObservableObject, NSOpenSavePanelDelegate {
       var size: Int64?
       let progress = Task {
         for await count in counts {
-          guard !Task.isCancelled, let chosen else { return }
+          // Cancelling the copy doesn't cancel this reader until receive returns.
+          guard !Task.isCancelled, task?.isCancelled == false, let chosen else { return }
           status = Self.saving(chosen, count, of: size)
         }
       }
@@ -174,7 +196,8 @@ final class FileTransfers: NSObject, ObservableObject, NSOpenSavePanelDelegate {
         ? (disconnected ? "Android disconnected." : "Cancelled.")
         : model.session.connectionFailure(unfinished.cause)
       fail(
-        "Emulatte couldn’t delete an unfinished file", "\(reason) \(unfinished.advice)", model: model)
+        "Emulatte couldn’t delete an unfinished file", "\(reason) \(unfinished.advice)", model: model,
+        reportAfterDisconnect: true)
     } catch {
       if Task.isCancelled || error is CancellationError {
         let reason = disconnected ? "Android disconnected." : "Cancelled."
@@ -244,13 +267,15 @@ final class FileTransfers: NSObject, ObservableObject, NSOpenSavePanelDelegate {
   }
 
   private func isCurrent(_ record: SessionRecord, model: LibraryModel) -> Bool {
-    model.session.record?.id == record.id && model.session.ready
+    model.transfers === self && model.session.record?.id == record.id && model.session.ready
   }
 
   private func fail(
-    _ title: String, _ message: String, model: LibraryModel, recovery: LibraryFailure.Recovery? = nil
+    _ title: String, _ message: String, model: LibraryModel, recovery: LibraryFailure.Recovery? = nil,
+    reportAfterDisconnect: Bool = false
   ) {
     status = message
+    guard model.transfers === self || reportAfterDisconnect else { return }
     model.error = LibraryFailure(title, message, recovery: recovery)
     model.bringForward?()
   }

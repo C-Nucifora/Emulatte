@@ -48,8 +48,9 @@ final class LibraryModel: ObservableObject {
 
   let session = RuntimeManager()
   let notifications = NotificationRelay()
-  let transfers = FileTransfers()
-  let sharedFolder = SharedFolder()
+  @Published private(set) var transfers = FileTransfers()
+  let fileTasks: FileTasks
+  let sharedFolder: SharedFolder
   @Published var appManagement = AppManagement()
   @Published var focusSearch = false
   @Published var page: LibraryPage? = .apps
@@ -104,6 +105,9 @@ final class LibraryModel: ObservableObject {
   private(set) var iconCache = LauncherIconCache(previewPixels: 2 * LibraryModel.iconPoints)
 
   init(lock: LauncherLock?) {
+    let files = FileTasks()
+    fileTasks = files
+    sharedFolder = SharedFolder(tasks: files)
     launcherLock = lock
     session.hasSystemWindow = { [weak self] in self?.systemDisplay != nil }
     session.canPauseWhenIdle = { [weak self] in
@@ -144,6 +148,8 @@ final class LibraryModel: ObservableObject {
       guard let self else { return }
       self.packages.reconnectInstaller(from: self.installerInstance, to: record.instance)
       self.installerInstance = record.instance
+      // A cancelled copy can still be finishing. Keep its status only until the next session.
+      self.transfers = FileTransfers()
       // The copy that had them may have quit since this one opened.
       self.claimLaunchers()
       // An Android System window opened during startup can ask for surfaces now.

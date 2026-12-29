@@ -142,7 +142,7 @@ extension LibraryDelegate {
           guard model.launcherLock != nil, !model.hasLauncherWork,
             model.syncTask == nil,
             !model.changingLogin, model.opening.isEmpty,
-            !model.sharedFolder.active, !model.transfers.busy, GetApps.shared.downloadID == nil,
+            !model.fileTasks.busy, GetApps.shared.downloadID == nil,
             session.beginDataRemoval()
           else {
             throw PlayerError("Emulatte is busy. Wait for other tasks to finish and try again.")

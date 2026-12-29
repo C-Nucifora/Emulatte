@@ -16,32 +16,48 @@ final class SharedFolder: ObservableObject {
   @Published private(set) var state = State.off
   @Published private(set) var status: String?
 
+  private let tasks: FileTasks
   private var task: Task<Void, Never>?
   private var panel: NSOpenPanel?
   private var run = UUID()
-  private var disconnected = false
 
-  /// True from opening the chooser until the folder is closed again. Stopping
-  /// still counts, because Android's last file operation may be finishing.
+  init(tasks: FileTasks) {
+    self.tasks = tasks
+  }
+
+  /// During a session, stopping still counts as active while Android's last
+  /// file operation finishes.
   var active: Bool { state != .off }
 
   func choose(session: RuntimeManager) {
-    guard !active else { return }
     guard let record = session.record, session.ready, session.ownsEngine else {
-      status = "Start or resume Android before sharing a folder."
+      if !active { status = "Start or resume Android before sharing a folder." }
       return
     }
-    let run = UUID()
-    self.run = run
-    disconnected = false
+    guard let run = begin() else { return }
+    task = tasks.start { [self] in
+      let message = await share(record, session: session, run: run)
+      if finish(run, status: message) { session.pauseIfIdle() }
+    }
+  }
+
+  func begin() -> UUID? {
+    guard !active else { return nil }
     status = nil
     state = .choosing
-    task = Task {
-      status = await share(record, session: session, run: run)
-      task = nil
-      state = .off
-      session.pauseIfIdle()
-    }
+    return run
+  }
+
+  /// A cancelled task can finish after another Android session has started.
+  @discardableResult
+  func finish(_ run: UUID, status: String?) -> Bool {
+    guard run == self.run else { return false }
+    self.run = UUID()
+    self.status = status
+    task = nil
+    panel = nil
+    state = .off
+    return true
   }
 
   func stop() {
@@ -59,15 +75,13 @@ final class SharedFolder: ObservableObject {
       status = nil
       return
     }
-    disconnected = true
     stop()
+    finish(run, status: nil)
   }
 
   /// Returns the message to leave behind once the folder is closed.
   private func share(_ record: SessionRecord, session: RuntimeManager, run: UUID) async -> String? {
-    guard let folder = await pick() else {
-      return disconnected ? "Android disconnected. Nothing was shared." : nil
-    }
+    guard let folder = await pick(), run == self.run else { return nil }
     guard session.record?.id == record.id, session.ready, session.ownsEngine else {
       return "Nothing was shared. Android stopped or paused while you were choosing."
     }
@@ -97,7 +111,6 @@ final class SharedFolder: ObservableObject {
         return "“\(name)” is no longer shared. \(session.connectionFailure(error))"
       }
     }
-    if disconnected { return "Android disconnected. “\(name)” is no longer shared." }
     if Task.isCancelled { return "“\(name)” is no longer shared." }
     return "Android closed the connection. “\(name)” is no longer shared."
   }
@@ -121,7 +134,7 @@ final class SharedFolder: ObservableObject {
     panel.canCreateDirectories = true
     panel.allowsMultipleSelection = false
     self.panel = panel
-    defer { self.panel = nil }
+    defer { if self.panel === panel { self.panel = nil } }
     let response = await withCheckedContinuation { continuation in
       panel.begin { continuation.resume(returning: $0) }
       NSApp.activate()
