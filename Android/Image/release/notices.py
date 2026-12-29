@@ -48,6 +48,8 @@ SUPPLEMENTS = {
     "ThirdParty/Android/Kernel/Microdroid/GPL-2.0": "f6b78c087c3ebdf0f3c13415070dd480a3f35d8fc76f3d02180a407c1c812f79",
     "ThirdParty/Android/Kernel/NOTICE": "5c715514e39ddcfe7ea31e1dbe5264c4c17fa906a6f8d7290731ad5e4555a80a",
     "ThirdParty/Android/Kernel/virtio-media/LICENSE": "3b8f1d358534badfd256d93143899d4d6ed5923ffe5b2a38fb8d464049cda6d1",
+    "ThirdParty/Android/Microdroid/LLVM/NOTICE":
+        "869c33cf60f2270fe9583c220ac5bf93e1dc101e90987e53cbe6d381d2fda52d",
     "ThirdParty/Android/Terminal/NOTICE": "c189c0cc61a49332ce8db0d065652d3a2c6ebc384b9b6c11ab462153154fccd7",
     "ThirdParty/Android/Terminal/AVF/NOTICE": "92f989d8bfd76f9593157e805642fbc4929a375445dfa4fec688a970523e89ff",
     "ThirdParty/Android/Terminal/Frameworks/NOTICE":

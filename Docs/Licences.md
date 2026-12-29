@@ -296,9 +296,14 @@ matched 104 arm64 ELF files in the test-signed image to Android CI build
 `17174557`. The system contained 86 files, its runtime APEX another 11 and
 the crash dump ramdisk five. The two initrds each contained an identical
 copy of `init`. The 99 distinct hashes map to 94 build modules in 31 projects.
-Keep the module list and platform manifest with the report. Two build rules
-point to prebuilts, `libc++.so` and the HWASan runtime. We still need their
-original sources and notices.
+Keep the module list and platform manifest with the report.
+
+The [Clang build manifest](https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+/f2a51799ed27862d57ebe4e6411f4d6b41f89dd7/clang-r596125/aosp_manifest_15682573.xml)
+pins the LLVM and NDK revisions for `libc++.so` and
+`libclang_rt.hwasan-aarch64-android.so`. The
+[Microdroid runtime notice](../ThirdParty/Android/Microdroid/LLVM/NOTICE)
+identifies both prebuilts by ELF build ID and adds the DWARF and NDK
+startup credits. Check the linked objects and patches against the final build.
 
 Of the 86 system files, 68 also appeared byte for byte elsewhere in the
 signed phone image. The original phone build shared one more. The release

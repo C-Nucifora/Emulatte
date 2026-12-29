@@ -139,6 +139,7 @@ class NoticeTests(unittest.TestCase):
             "ThirdParty/Android/Kernel/LICENSES/preferred/GPL-2.0",
             "ThirdParty/Android/Kernel/LICENSES/exceptions/Linux-syscall-note",
             "ThirdParty/Android/Kernel/Microdroid/GPL-2.0", "ThirdParty/Android/Kernel/virtio-media/LICENSE",
+            "ThirdParty/Android/Microdroid/LLVM/NOTICE",
             "ThirdParty/Android/Terminal/NOTICE", "ThirdParty/Android/Terminal/AVF/NOTICE",
             "ThirdParty/Android/Terminal/Frameworks/NOTICE",
             "ThirdParty/Android/Terminal/LLVM/NOTICE", "ThirdParty/Android/Terminal/Native/NOTICE",
@@ -215,6 +216,33 @@ class NoticeTests(unittest.TestCase):
                 header = data.split(source + b"\n\n", 1)[1][:size]
                 self.assertEqual(hashlib.sha256(header).hexdigest(), digest)
 
+    def test_microdroid_runtime_credits_match_llvm_and_the_ndk(self):
+        android = ROOT / "ThirdParty/Android"
+        data = (android / "Microdroid/LLVM/NOTICE").read_bytes()
+        for name in (b"libc++.so", b"libclang_rt.hwasan-aarch64-android.so", b"Android/GuestService/LICENSE",
+                     b"ThirdParty/Android/Terminal/LLVM/NOTICE", b"ThirdParty/Android/Terminal/Native/NOTICE"):
+            self.assertIn(name, data)
+
+        # Rebuild the NDK's 2013 and 2015 BSD notices with the shared 2012 terms.
+        native = (android / "Terminal/Native/NOTICE").read_bytes()
+        header = native.split(b"bionic/libc/bionic/execinfo.cpp\n\n/*\n", 1)[1].split(b" */\n", 1)[0]
+        terms = b"\n".join(line[3:] for line in header.split(b"\n")[2:])
+        for source, size, suffix, digest in (
+            (b"libunwind/src/dwarf2.h", 184, b"",
+             "fafb5b06875ff03507f57a82f96a38215af9e37a8e828bdf7bbe9500b26a87fc"),
+            (b"crtend_so.S", 72, terms,
+             "ad5c1daaf01a1c7cc4304af52354f32a3a90f6b0a47caf4c782e930a1850fed3"),
+            (b"crtbrand.S", 72, terms,
+             "92e9caff08eb254f5bc310008487e53d569a49752c633f0ee5d726d15f4caf87"),
+            (b"pthread_atfork.h", 577, b"",
+             "48498518edab7c8c1d85427b75fee05df56a8287f8eb573a46c4ce0289f2c1b0"),
+            (b"bionic_asm_arm64.h", 1583, b"",
+             "930ba474337c498c475678847f5a15f8862cbe53c6b06ada3465cca80d70c91f"),
+        ):
+            with self.subTest(source=source):
+                credit = data.split(source + b"\n\n", 1)[1][:size]
+                self.assertEqual(hashlib.sha256(credit + suffix).hexdigest(), digest)
+
     def test_terminal_musl_notices_preserve_the_original_source_terms(self):
         data = (ROOT / "ThirdParty/Android/Terminal/musl/NOTICE").read_bytes()
         # The copyright summary omits the full terms, including a second
@@ -280,6 +308,7 @@ class NoticeTests(unittest.TestCase):
                      "ThirdParty/Android/Terminal/musl/NOTICE",
                      "ThirdParty/Android/Terminal/Frameworks/NOTICE", "ThirdParty/Android/Terminal/Rust/NOTICE",
                      "ThirdParty/Android/Terminal/LLVM/NOTICE", "ThirdParty/Android/Terminal/Native/NOTICE",
+                     "ThirdParty/Android/Microdroid/LLVM/NOTICE",
                      "ThirdParty/Android/Terminal/Rust/crates/NOTICE",
                      "ThirdParty/Android/Terminal/Rust/compiler-builtins/LICENSE.txt",
                      "ThirdParty/Android/U-Boot/NOTICE", "ThirdParty/Android/U-Boot/libxbc/COPYING"):

@@ -876,6 +876,10 @@ Binder and 35 Rust dependencies of the Linux guest manager. Check the exact
 [guest runtime and linked libraries](../../../Docs/Licences.md#android-terminal-guest-media)
 before distributing the media.
 
+Keep the [Microdroid runtime credits](../../../ThirdParty/Android/Microdroid/LLVM/NOTICE)
+with the Terminal LLVM and native library notices and the guest service
+licence. The credits refer to texts in all three files.
+
 Choose a new directory outside both the checkout and the image folder.
 Use the same offline tools as above. Add
 `--compare-sdk` when the original target files are in the cache.

@@ -1,0 +1,93 @@
+Microdroid compiler runtimes
+Android CI build 17174557, AArch64
+
+Android prebuilts/clang/host/linux-x86 at
+f2a51799ed27862d57ebe4e6411f4d6b41f89dd7
+
+clang-r596125/android_libc++/platform/aarch64/lib/libc++.so
+ELF build ID fe143b011fdea286b58da5013d3db8b5cfe9e2c1
+
+clang-r596125/lib/clang/22/lib/linux/libclang_rt.hwasan-aarch64-android.so
+ELF build ID 60a9356856d16b243ea6f6712d7c8fdd0a803fb6
+
+See ThirdParty/Android/Terminal/LLVM/NOTICE for the licences and credits
+for libc++, libc++abi, Ryu, libunwind and compiler-rt.
+
+DWARF constants in the HWASan unwinder
+Android toolchain/llvm-project at de03d430485c884861198b25459851f429cbdbad
+libunwind/src/dwarf2.h
+
+/*
+   These constants were taken from version 3 of the DWARF standard,
+   which is Copyright (c) 2005 Free Standards Group, and
+   Copyright (c) 1992, 1993 UNIX International, Inc.
+*/
+
+Startup code in both libraries
+Android NDK r29, build 14206865, API 30
+Android toolchain/prebuilts/ndk/releases at
+fe7dffc28e346df68199eefc0f1f3b6dbe6a669e, r29/NOTICE
+
+The 2012 notices for crtbegin_so.c, __dso_handle_so.h and atexit.h match
+the execinfo.cpp header in ThirdParty/Android/Terminal/Native/NOTICE.
+The next two credits share its redistribution conditions and disclaimer.
+
+bionic/libc/arch-common/bionic/crtend_so.S
+
+Copyright (C) 2013 The Android Open Source Project
+All rights reserved.
+
+ndk/sources/crt/crtbrand.S
+
+Copyright (C) 2015 The Android Open Source Project
+All rights reserved.
+
+For pthread_atfork.h, see the Apache License in Android/GuestService/LICENSE.
+
+bionic/libc/arch-common/bionic/pthread_atfork.h
+
+Copyright (C) 2015 The Android Open Source Project
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+     http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+bionic/libc/private/bionic_asm_arm64.h
+
+Copyright (c) 1990 The Regents of the University of California.
+All rights reserved.
+
+This code is derived from software contributed to Berkeley by
+William Jolitz.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+3. Neither the name of the University nor the names of its contributors
+   may be used to endorse or promote products derived from this software
+   without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE REGENTS AND CONTRIBUTORS ``AS IS'' AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED.  IN NO EVENT SHALL THE REGENTS OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+SUCH DAMAGE.
