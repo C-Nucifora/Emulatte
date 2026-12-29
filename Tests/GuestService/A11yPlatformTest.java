@@ -24,6 +24,7 @@ final class A11yPlatformTest {
         BRIDGE.onServiceConnected();
         try {
             readLimit();
+            prefetch();
             webFocus();
             passwordBesideMissingView();
             metadata();
@@ -94,6 +95,76 @@ final class A11yPlatformTest {
             }
         });
         check(read().contains("\"truncated\":true") && calls[0] == 2_499);
+    }
+
+    private static void readGroup(AccessibilityNodeInfo root) {
+        // Password marks belong to the window. Keep each fixture independent.
+        A11yBridge bridge = new A11yBridge();
+        bridge.ids = new A11yIds();
+        bridge.windows.put(7, List.of(new AccessibilityWindowInfo(42, 7, root)));
+        new A11yReader(bridge).read(7, new A11yRead(7));
+    }
+
+    /** Only a short run of ordinary leaves is worth a sibling prefetch. */
+    private static void prefetch() {
+        class Group extends AccessibilityNodeInfo {
+            final java.util.ArrayList<Integer> requests = new java.util.ArrayList<>();
+            Group(int count) {
+                super(42, 801, "Group");
+                for (int i = 0; i < count; i++) {
+                    children.add(new AccessibilityNodeInfo(42, 802 + i, "Item"));
+                }
+            }
+            @Override public AccessibilityNodeInfo getChild(int i, int flags) {
+                if ((flags & FLAG_PREFETCH_SIBLINGS) != 0) {
+                    requests.add(i);
+                }
+                check((flags & ~FLAG_PREFETCH_SIBLINGS) == FLAG_PREFETCH_DESCENDANTS_HYBRID);
+                return super.getChild(i, flags);
+            }
+            void expect(Integer... positions) {
+                AccessibilityNodeInfo root = new AccessibilityNodeInfo(42, 800, "Root");
+                root.children.add(this);
+                readGroup(root);
+                check(requests.equals(List.of(positions)));
+            }
+        }
+        new Group(3).expect();
+        new Group(4).expect(2);
+        new Group(50).expect(2);
+        new Group(51).expect();
+        Group mixed = new Group(6);
+        mixed.children.get(1).children.add(new AccessibilityNodeInfo(42, 911, "Nested"));
+        mixed.expect(4);
+        Group duplicate = new Group(5);
+        duplicate.children.set(1, duplicate.children.get(0));
+        duplicate.expect();
+        Group missing = new Group(5);
+        missing.children.set(1, null);
+        missing.expect();
+        Group password = new Group(6);
+        password.children.get(1).password = true;
+        password.expect();
+        Group sensitive = new Group(5);
+        sensitive.children.set(0, new AccessibilityNodeInfo(42, 910, "Private") {
+            @Override public boolean isAccessibilityDataSensitive() { return true; }
+        });
+        sensitive.expect();
+        Group leash = new Group(5);
+        leash.children.get(2).parent = leash.id;
+        leash.children.get(2).window = 665;
+        leash.expect();
+        Group root = new Group(5);
+        readGroup(root);
+        check(root.requests.isEmpty());
+        Group end = new Group(4);
+        AccessibilityNodeInfo parent = new AccessibilityNodeInfo(42, 800, "List");
+        for (int i = 0; i < A11yTree.MAX_NODES - 5; i++) {
+            parent.children.add(new AccessibilityNodeInfo(42, 1000 + i, "Before"));
+        }
+        parent.children.add(end);
+        readGroup(parent);
+        check(end.requests.isEmpty());
     }
 
     private static final class Web extends AccessibilityNodeInfo {

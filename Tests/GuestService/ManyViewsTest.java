@@ -9,7 +9,7 @@ import java.util.List;
 
 /** Run the fixture's child lists through the guest reader with the host framework doubles. */
 final class ManyViewsTest {
-    private static int childReads;
+    private static int childReads, siblingRequests;
 
     private static final class View extends AccessibilityNodeInfo {
         View(VirtualIds ids) {
@@ -40,6 +40,7 @@ final class ManyViewsTest {
         @Override public List<AccessibilityAction> getActionList() { return List.of(); }
         @Override public AccessibilityNodeInfo getChild(int index, int flags) {
             childReads++;
+            if ((flags & FLAG_PREFETCH_SIBLINGS) != 0) siblingRequests++;
             return super.getChild(index, flags);
         }
     }
@@ -70,9 +71,10 @@ final class ManyViewsTest {
         A11yBridge bridge = new A11yBridge();
         bridge.ids = new A11yIds();
         bridge.windows.put(7, List.of(new AccessibilityWindowInfo(42, 7, host)));
-        childReads = 0;
+        childReads = siblingRequests = 0;
         var tree = new A11yReader(bridge).read(7, new A11yRead(7));
         assert childReads + 1 == expected; // Include the root.
+        assert siblingRequests == (mixed ? 48 : grouped ? 50 : 0);
         assert !tree.truncated() && tree.nodes().size() == 2_404;
         for (int i = 0; i < 2_400; i++) {
             assert tree.nodes().get(i + 4).node.key.view() == i;

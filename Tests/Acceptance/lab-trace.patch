@@ -80,10 +80,10 @@ diff --git a/Android/GuestService/src/org/local/emulatte/guest/A11yReader.java b
 -        AccessibilityNodeInfo root = ask(() -> windowInfo.getRoot(PREFETCH));
 +        AccessibilityNodeInfo root = ask(() -> windowInfo.getRoot(PREFETCH), Fetch.ROOT);
          if (root == null) {
-@@ -347,3 +385,3 @@ final class A11yReader {
+@@ -360,3 +398,3 @@ final class A11yReader {
              int index = i;
--            AccessibilityNodeInfo child = ask(() -> info.getChild(index, PREFETCH));
-+            AccessibilityNodeInfo child = ask(() -> info.getChild(index, PREFETCH), Fetch.CHILD);
+-            AccessibilityNodeInfo child = ask(() -> info.getChild(index, flags));
++            AccessibilityNodeInfo child = ask(() -> info.getChild(index, flags), Fetch.CHILD);
              if (child == null) {
 --- a/Android/GuestService/src/org/local/emulatte/guest/A11yBudget.java
 +++ b/Android/GuestService/src/org/local/emulatte/guest/A11yBudget.java

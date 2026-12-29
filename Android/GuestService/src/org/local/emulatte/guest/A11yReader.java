@@ -336,6 +336,12 @@ final class A11yReader {
             return;
         }
         int count = info.getChildCount();
+        // A row of leaves otherwise costs a round trip per item. Ask Android to cache
+        // siblings once, after two consecutive leaves and only if more than one remains.
+        boolean trySiblings = depth > 1 && count >= 4
+                && count <= AccessibilityNodeInfo.MAX_NUMBER_OF_PREFETCHED_NODES
+                && node.key.window() == node.key.realWindow() && !node.isSecret() && !node.dataSensitive;
+        int leaves = 0;
         for (int i = 0; i < count; i++) {
             if (mHung || mFull || stopped()
                     || mViewsRead == MAX_READ || depth == MAX_READ_DEPTH) {
@@ -344,8 +350,15 @@ final class A11yReader {
             }
             // A missing, duplicate or rejected child still costs a call.
             mViewsRead++;
+            boolean siblings = trySiblings && leaves == 2 && !mCut && i + 1 < count
+                    && count - i - 1 <= MAX_READ - mViewsRead
+                    && info.getChildId(i) != AccessibilityNodeInfo.LEASHED_NODE_ID;
+            if (siblings) {
+                trySiblings = false;
+            }
+            int flags = siblings ? PREFETCH | AccessibilityNodeInfo.FLAG_PREFETCH_SIBLINGS : PREFETCH;
             int index = i;
-            AccessibilityNodeInfo child = ask(() -> info.getChild(index, PREFETCH));
+            AccessibilityNodeInfo child = ask(() -> info.getChild(index, flags));
             if (child == null) {
                 // An immediate null also leaves this read incomplete. Only
                 // a timeout warrants skipping the rest of the app's views.
@@ -355,6 +368,11 @@ final class A11yReader {
             boolean leashed = info.getChildId(i) == AccessibilityNodeInfo.LEASHED_NODE_ID;
             if (accepts(node, info, child, leashed)) {
                 visit(node, child, host, depth + 1);
+                if (trySiblings) {
+                    trySiblings = !leashed && !mCut && node.children.size() == i + 1
+                            && !node.children.get(i).isSecret() && !node.children.get(i).dataSensitive;
+                    leaves = child.getChildCount() == 0 ? leaves + 1 : 0;
+                }
             } else {
                 mCut = true;
             }

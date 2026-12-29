@@ -7,7 +7,9 @@ import java.util.List;
 
 /** A view can change identity, text or input focus during an Android call. */
 public class AccessibilityNodeInfo {
-    public static final int FLAG_PREFETCH_DESCENDANTS_HYBRID = 1;
+    public static final int FLAG_PREFETCH_SIBLINGS = 1 << 1;
+    public static final int FLAG_PREFETCH_DESCENDANTS_HYBRID = 1 << 2;
+    public static final int MAX_NUMBER_OF_PREFETCHED_NODES = 50;
     public static final int EXPANDED_STATE_COLLAPSED = 1, EXPANDED_STATE_PARTIAL = 2,
             EXPANDED_STATE_FULL = 3;
     public static final long LEASHED_NODE_ID = -2;
