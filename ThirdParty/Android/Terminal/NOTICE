@@ -40,6 +40,11 @@ c2f20d4cea847d485c2921e289bfc30ccc28c204. The exact guest build manifest
 is still missing. Check that revision and the additional source notices
 for each linked component before distributing the media.
 
+Native/NOTICE covers Android's base, logging and utility libraries,
+including fmt and the socket code, and Bionic code in libc_musl.so.
+LLVM/NOTICE includes the C++ runtime, unwinder and compiler support
+notices. The guest's libc++.so matches Android's clang-r596125 prebuilt.
+
 Android Terminal uses three Binder shared libraries and Rust Binder code.
 Frameworks/NOTICE comes from Android frameworks/native at
 593e3052380a5890d9c5fcefcda1e7275f6a2c01. The upstream notice covers

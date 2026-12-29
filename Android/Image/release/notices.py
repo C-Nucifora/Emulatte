@@ -47,10 +47,14 @@ SUPPLEMENTS = {
     "ThirdParty/Android/Kernel/Microdroid/GPL-2.0": "f6b78c087c3ebdf0f3c13415070dd480a3f35d8fc76f3d02180a407c1c812f79",
     "ThirdParty/Android/Kernel/NOTICE": "5c715514e39ddcfe7ea31e1dbe5264c4c17fa906a6f8d7290731ad5e4555a80a",
     "ThirdParty/Android/Kernel/virtio-media/LICENSE": "3b8f1d358534badfd256d93143899d4d6ed5923ffe5b2a38fb8d464049cda6d1",
-    "ThirdParty/Android/Terminal/NOTICE": "4e09a9a4051de0d6b6d149a1efc88452f7c8f4be4a71c9c71f44dcdb3d6d96e0",
+    "ThirdParty/Android/Terminal/NOTICE": "10d1b3514206c2f6a980932ba8f86c0de4ccc287ff09acbdd90f6a26635b1169",
     "ThirdParty/Android/Terminal/AVF/NOTICE": "92f989d8bfd76f9593157e805642fbc4929a375445dfa4fec688a970523e89ff",
     "ThirdParty/Android/Terminal/Frameworks/NOTICE":
         "5f28c11f8b1b3f97b9d42c74b85371ebf4127f241b799279bcecd69f7ee542dc",
+    "ThirdParty/Android/Terminal/LLVM/NOTICE":
+        "28e3f2f2090174c817053faabf63914265287930c6f30e3bbd8c1aa1819642b4",
+    "ThirdParty/Android/Terminal/Native/NOTICE":
+        "d0184a8d917f9d525d62d470f20fb38916c828c71c5d33837913f99aaf4f4045",
     "ThirdParty/Android/Terminal/Rust/COPYRIGHT-library.html":
         "592ea218c47b2b50c8d8c53bf44512856fc93942e6686cca55e64311363681c0",
     "ThirdParty/Android/Terminal/Rust/NOTICE":

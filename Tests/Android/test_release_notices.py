@@ -140,6 +140,7 @@ class NoticeTests(unittest.TestCase):
             "ThirdParty/Android/Kernel/Microdroid/GPL-2.0", "ThirdParty/Android/Kernel/virtio-media/LICENSE",
             "ThirdParty/Android/Terminal/NOTICE", "ThirdParty/Android/Terminal/AVF/NOTICE",
             "ThirdParty/Android/Terminal/Frameworks/NOTICE",
+            "ThirdParty/Android/Terminal/LLVM/NOTICE", "ThirdParty/Android/Terminal/Native/NOTICE",
             "ThirdParty/Android/Terminal/Rust/COPYRIGHT-library.html",
             "ThirdParty/Android/Terminal/Rust/NOTICE",
             "ThirdParty/Android/Terminal/Rust/Unicode-3.0.txt",
@@ -175,6 +176,24 @@ class NoticeTests(unittest.TestCase):
         notice = data[start:data.index(b"\n\n", start) + 1]
         self.assertEqual(hashlib.sha256(notice).hexdigest(),
                          "8489e404c9870601301717f2423d430304ae6025a191a58c46709c6c512c845a")
+
+    def test_terminal_notices_preserve_native_source_headers(self):
+        root = ROOT / "ThirdParty/Android/Terminal"
+        native = (root / "Native/NOTICE").read_bytes()
+        llvm = (root / "LLVM/NOTICE").read_bytes()
+        for data, source, size, digest in (
+            (native, b"system/core/libcutils/sockets.cpp", 1398,
+             "94bfaa113c0abdbcc9c5a3e84d0899514cf4d48228d603da40eb83a43ebcfc8e"),
+            (native, b"bionic/libc/bionic/execinfo.cpp", 1398,
+             "e62a242304a0b3a78227d9ebac5625cf611cb68136a7181ed2109b274dd47d82"),
+            (native, b"bionic/libc/upstream-openbsd/lib/libc/net/base64.c", 2274,
+             "fdffb353ff69bcd719b5a5e4ada064610ba285c4bcefc8c70a6b6743b36ff24f"),
+            (llvm, b"libcxx/src/ryu/d2s.cpp", 1958,
+             "63d2aed9d127212bf9e83c20da1a54f7829ae3ab239a3aa9eca0e3e9e43c603e"),
+        ):
+            with self.subTest(source=source):
+                header = data.split(source + b"\n\n", 1)[1][:size]
+                self.assertEqual(hashlib.sha256(header).hexdigest(), digest)
 
     def test_guest_credits_preserve_separate_licences_and_attributions(self):
         root = ROOT / "ThirdParty/Android/Terminal/Rust"
@@ -222,6 +241,7 @@ class NoticeTests(unittest.TestCase):
                      "ThirdParty/Android/Terminal/NOTICE", "ThirdParty/Android/Terminal/AVF/NOTICE",
                      "ThirdParty/Android/Terminal/Weston/COPYING", "ThirdParty/Android/Terminal/musl/COPYRIGHT",
                      "ThirdParty/Android/Terminal/Frameworks/NOTICE", "ThirdParty/Android/Terminal/Rust/NOTICE",
+                     "ThirdParty/Android/Terminal/LLVM/NOTICE", "ThirdParty/Android/Terminal/Native/NOTICE",
                      "ThirdParty/Android/Terminal/Rust/crates/NOTICE",
                      "ThirdParty/Android/Terminal/Rust/compiler-builtins/LICENSE.txt",
                      "ThirdParty/Android/U-Boot/NOTICE", "ThirdParty/Android/U-Boot/libxbc/COPYING"):

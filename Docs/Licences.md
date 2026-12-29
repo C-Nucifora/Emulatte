@@ -317,7 +317,18 @@ All nine other ELF files depend on `libc_musl.so`. The export includes the
 [Android 17 source tree](https://android.googlesource.com/platform/external/musl/+/c2f20d4cea847d485c2921e289bfc30ccc28c204/COPYRIGHT)
 for review. Confirm the guest revision and check individual source notices. The
 [runtime build](https://android.googlesource.com/platform/external/musl/+/c2f20d4cea847d485c2921e289bfc30ccc28c204/Android.bp#231)
-also links Bionic and LLVM code. The
+also links Bionic and LLVM code.
+
+The guest's `libc++.so` matches Android's
+[clang-r596125 arm64 musl library](https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+/f2a51799ed27862d57ebe4e6411f4d6b41f89dd7/clang-r596125/lib/aarch64-unknown-linux-musl/libc%2B%2B.so)
+byte for byte. The [LLVM notices](../ThirdParty/Android/Terminal/LLVM/NOTICE)
+include the C++ runtime, unwinder, compiler support and Ryu conversion code.
+Debug records identify fmt in `libbase.so` and Bionic code in `libc_musl.so`.
+The [native library notices](../ThirdParty/Android/Terminal/Native/NOTICE)
+use the phone build's source revisions for those libraries, `libcutils.so`,
+`libutils.so` and `liblog.so`. Check them against guest build `16043602`.
+
+The
 [manager build](https://android.googlesource.com/platform/packages/modules/Virtualization/+/52a278e3355aeffb1bd87e355a17a76a75d228a6/guest/linux_vm_manager/Android.bp)
 prefers Rust libraries linked into the executable.
 
