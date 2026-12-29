@@ -78,6 +78,59 @@ struct ButtonTests {
     #expect(change.events == [.up(800, 400), .down(300, 100)])
   }
 
+  @Test(arguments: [false, true])
+  func changingDirectionWhileWaitingLeavesTheContactForTheNewButton(pinch: Bool) throws {
+    var gesture = pinch ? pinchControl() : joystick(travelTime: 0, stick: nil)
+    gesture.setBindings([.controller(.dpadUp)], for: pinch ? .zoomIn : .up)
+    gesture.setBindings([.controller(.dpadRight)], for: pinch ? .zoomOut : .right)
+    var rig = try Rig([
+      gesture, tapButton("jump", 0.8, 0.8, .controller(.a)),
+      tapButton("run", 0.3, 0.2, .controller(.b)),
+    ])
+    rig.send(.reserveContacts(ControlEngine.contactLimit - (pinch ? 2 : 1)))
+    rig.send(.controller(ControllerState(buttons: [.a, .dpadUp])))
+    let change = rig.send(.controller(ControllerState(buttons: [.b, .dpadRight])))
+    #expect(change.events == [.up(800, 400), .down(300, 100)])
+    let retry = rig.send(.controller(ControllerState(buttons: [.dpadRight])))
+    #expect(retry.phases == (pinch ? [.up, .down, .down] : [.up, .down, .move]))
+  }
+
+  @Test(arguments: [false, true])
+  func centeringAStickFreesTheContactForAButton(look: Bool) throws {
+    var rig = try Rig([
+      look ? mouseLook(stick: .left) : joystick(travelTime: 0),
+      tapButton("jump", 0.8, 0.8, .controller(.a)),
+    ])
+    rig.send(.reserveContacts(ControlEngine.contactLimit - 1))
+    rig.send(.controller(ControllerState(leftX: 1)))
+    let change = rig.send(.controller(ControllerState(buttons: [.a])))
+    #expect(change.events == [.up(look ? 750 : 300, 250), .down(800, 400)])
+  }
+
+  @Test func releasingABlockedDiagonalDoesNotStartIt() throws {
+    var stick = joystick(travelTime: 0, stick: nil)
+    stick.setBindings([.controller(.dpadUp)], for: .up)
+    stick.setBindings([.controller(.dpadRight)], for: .right)
+    var rig = try Rig([stick, tapButton("jump", 0.8, 0.8, .controller(.a))])
+    rig.send(.reserveContacts(ControlEngine.contactLimit))
+    rig.send(.controller(ControllerState(buttons: [.dpadUp, .dpadRight])))
+    rig.send(.reserveContacts(ControlEngine.contactLimit - 1))
+    let change = rig.send(.controller(ControllerState(buttons: [.a])))
+    #expect(change.events == [.down(800, 400)])
+  }
+
+  @Test func simultaneousBindingsTurnOffAToggleBeforeAnotherButtonPresses() throws {
+    var rig = try Rig([
+      toggle([.controller(.b), .trigger(.right)]),
+      tapButton("jump", 0.8, 0.8, .controller(.a)),
+    ])
+    rig.send(.reserveContacts(ControlEngine.contactLimit - 1))
+    rig.send(.controller(ControllerState(rightTrigger: 1)))
+    rig.send(.controller(ControllerState()))
+    let change = rig.send(.controller(ControllerState(buttons: [.a, .b], rightTrigger: 1)))
+    #expect(change.events == [.up(500, 250), .down(800, 400)])
+  }
+
   @Test func theFirstControlThatBindsAnInputWins() throws {
     var rig = try Rig([
       tapButton("first", 0.1, 0.2, .key(Keys.e)), tapButton("second", 0.9, 0.2, .key(Keys.e)),

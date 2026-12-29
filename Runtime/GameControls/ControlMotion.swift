@@ -65,16 +65,25 @@ extension ControlEngine {
   static let longestPointerDelta = 4000.0
   private static let tolerance = 1e-9
 
-  mutating func advance() {
+  // Before a controller report, move existing fingers through the elapsed time.
+  // A gesture still waiting for contacts must use the new report to start.
+  mutating func advance(startGestures: Bool = true) {
     for index in states.indices {
-      switch profile.controls[index].kind {
-      case .turbo(let body): updateTurbo(index, body)
-      case .joystick(let body): updateJoystick(index, body)
-      case .mouseLook(let body): updateStickLook(index, body)
-      case .pinchRotate(let body): updatePinch(index, body)
-      case .tap, .toggle, .fire, .swipe, .macro, .tilt, .shake: break
+      if case .turbo(let body) = profile.controls[index].kind {
+        updateTurbo(index, body)
+      } else if startGestures || states[index].finger != nil {
+        updateGesture(index)
       }
       updatePlayback(index)
+    }
+  }
+
+  mutating func updateGesture(_ index: Int) {
+    switch profile.controls[index].kind {
+    case .joystick(let body): updateJoystick(index, body)
+    case .mouseLook(let body): updateStickLook(index, body)
+    case .pinchRotate(let body): updatePinch(index, body)
+    default: break
     }
   }
 
@@ -174,7 +183,8 @@ extension ControlEngine {
       return
     }
     states[index].isMoving = true
-    if !states[index].isStickEngaged {
+    // A blocked stick has no finger to drag. Start timing when it gets one.
+    if !states[index].isStickEngaged || states[index].finger == nil {
       states[index].isStickEngaged = true
       states[index].moved = now
       if states[index].finger == nil {

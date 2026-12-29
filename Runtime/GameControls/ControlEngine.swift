@@ -125,7 +125,11 @@ public struct ControlEngine: Sendable {
   public mutating func handle(_ input: GameInput, at time: TimeInterval) -> EngineResponse {
     output = []
     if time.isFinite { now = max(now, time) }
-    if input != .focusLost { advance() }
+    switch input {
+    case .focusLost: break
+    case .controller: advance(startGestures: false)
+    default: advance()
+    }
     let consumed = apply(input)
     return EngineResponse(updates: output, consumed: consumed, motion: motion.sample(at: now))
   }
@@ -425,6 +429,13 @@ public struct ControlEngine: Sendable {
     }
   }
 
+  private func drivesGesture(_ claim: Claim) -> Bool {
+    switch profile.controls[claim.index].kind {
+    case .joystick, .pinchRotate: true
+    default: false
+    }
+  }
+
   private mutating func update(controller state: ControllerState) {
     let old = controller
     controller = state
@@ -454,10 +465,25 @@ public struct ControlEngine: Sendable {
     // and releasing a diagonal never leaves just one direction held.
     let starts = pressed.compactMap { claim($0) }
     let ends = released.compactMap { claims.removeValue(forKey: $0) }
-    // Free contacts before a new press can need them.
-    for claim in ends { finishRelease(claim) }
-    for (claim, wasHeld) in starts { finishPress(claim, wasHeld: wasHeld) }
-    // The sticks.
-    advance()
+
+    // A waiting gesture must not take a contact while other controls release.
+    for claim in ends where !drivesGesture(claim) { finishRelease(claim) }
+    var buttons: [(claim: Claim, wasHeld: Bool)] = []
+    for start in starts where !drivesGesture(start.claim) {
+      let index = start.claim.index
+      let type = profile.controls[index].type
+      // Capture decides whether a resting look stick lifts. A toggle can also lift.
+      if type == .mouseLook || (type == .toggle && states[index].finger != nil) {
+        finishPress(start.claim, wasHeld: start.wasHeld)
+      } else {
+        buttons.append(start)
+      }
+    }
+
+    // Update existing fingers with the final directions, including sticks at rest.
+    // Give buttons the freed contacts before starting gestures that can retry.
+    for index in states.indices where states[index].finger != nil { updateGesture(index) }
+    for (claim, wasHeld) in buttons { finishPress(claim, wasHeld: wasHeld) }
+    for index in states.indices where states[index].finger == nil { updateGesture(index) }
   }
 }

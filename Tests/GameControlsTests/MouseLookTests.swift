@@ -158,6 +158,27 @@ struct MouseLookTests {
     #expect(!rig.engine.needsTicks)
   }
 
+  @Test func aBlockedLookStickStartsAtTheCenterWhenTheButtonLifts() throws {
+    var rig = try Rig([mouseLook(), tapButton("jump", 0.8, 0.8, .controller(.a))])
+    rig.send(.reserveContacts(ControlEngine.contactLimit - 1))
+    rig.send(.controller(ControllerState(buttons: [.a], rightX: 1)))
+    let change = rig.send(.controller(ControllerState(rightX: -1)), at: 0.1)
+    #expect(change.events == [.up(800, 400), .down(750, 250)])
+    let turn = rig.tick(0.2)
+    #expect(turn.events == [.move(700, 250)])
+  }
+
+  @Test func endingCaptureFreesTheLastContactForAButton() throws {
+    var look = mouseLook()
+    look.setBindings([.key(Keys.grave), .trigger(.right)], for: .main)
+    var rig = try captured([look, tapButton("jump", 0.8, 0.8, .controller(.a))])
+    rig.send(.reserveContacts(ControlEngine.contactLimit - 1))
+    rig.send(.pointerDelta(dx: 20, dy: 0))
+    let change = rig.send(.controller(ControllerState(buttons: [.a], rightTrigger: 1)))
+    #expect(change.events == [.up(760, 250), .down(800, 400)])
+    #expect(!rig.engine.isMouseLookCaptured)
+  }
+
   @Test func stickLookDoesNotJumpAfterAStall() throws {
     var rig = try Rig([mouseLook()])
     rig.send(.controller(ControllerState(rightX: 1)), at: 0)
