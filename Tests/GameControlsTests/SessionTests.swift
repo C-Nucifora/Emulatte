@@ -79,6 +79,32 @@ struct SessionTests {
     #expect(sink.sent == [center, [2: Spot(0.2, 0.3)], [:], center, [2: Spot(0.3, 0.5)], [:]])
   }
 
+  @Test func releasingADiagonalTogetherLiftsWithoutTurning() throws {
+    var stick = joystick(travelTime: 0, stick: nil)
+    stick.setBindings([.controller(.dpadUp)], for: .up)
+    stick.setBindings([.controller(.dpadRight)], for: .right)
+    let session = try makeSession([stick])
+    _ = session.handle(ControllerState(buttons: [.dpadUp, .dpadRight]), at: 0)
+    let diagonal = try #require(sink.down[2])
+    #expect(diagonal.x > 0.2 && diagonal.y < 0.5)
+
+    sink.sent = []
+    _ = session.handle(ControllerState(), at: 0.1)
+    #expect(sink.sent == [[:]])
+  }
+
+  @Test func switchingDirectionsInOneReportKeepsTheSameTouch() throws {
+    var stick = joystick(travelTime: 0, stick: nil)
+    stick.setBindings([.controller(.dpadUp)], for: .up)
+    stick.setBindings([.trigger(.right)], for: .right)
+    let session = try makeSession([stick])
+    _ = session.handle(ControllerState(buttons: [.dpadUp]), at: 0)
+    sink.sent = []
+    _ = session.handle(ControllerState(rightTrigger: 1), at: 0.1)
+    _ = session.handle(ControllerState(buttons: [.dpadUp]), at: 0.2)
+    #expect(sink.sent == [[2: Spot(0.3, 0.5)], [2: Spot(0.2, 0.3)]])
+  }
+
   @Test func sendsTheLastSwipePositionBeforeLifting() throws {
     let steps = [MacroStep.swipe(from: point(0, 0), to: point(1, 1), duration: 0.01)]
     let control = Control(

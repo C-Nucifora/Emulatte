@@ -98,6 +98,22 @@ struct MotionSessionTests {
     #expect(!controls.needsTicks)
   }
 
+  @Test func releasingBothDirectionsKeepsTheLastTiltWhenReturnIsOff() throws {
+    let body = TiltControl(
+      left: [.trigger(.left)], forward: [.controller(.dpadUp)], returnsToRest: false)
+    let tilt = Control(id: "t", label: "Tilt", kind: .tilt(body))
+    let controls = try session(ControlProfile(name: "", controls: [tilt]))
+    _ = controls.handle(ControllerState(buttons: [.dpadUp], leftTrigger: 1), at: 0)
+    controls.tick(at: 0.25)
+    let diagonal = try #require(sink.readings.last)
+    #expect(diagonal.acceleration.x > 0 && diagonal.acceleration.z > 0)
+
+    _ = controls.handle(ControllerState(), at: 0.3)
+    controls.tick(at: 0.55)
+    #expect(sink.resets == 0)
+    #expect(sink.readings.last == diagonal)
+  }
+
   @Test func mouseOnlySteersWhileHeldAndCanLeaveThePhoneTilted() throws {
     let body = TiltControl(mouse: [.key(Keys.space)], returnsToRest: false)
     let control = Control(id: "t", label: "Tilt", kind: .tilt(body))

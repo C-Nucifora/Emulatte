@@ -274,13 +274,23 @@ public struct ControlEngine: Sendable {
     claims.values.contains(Claim(index: index, role: role))
   }
 
+  private mutating func claim(_ binding: InputBinding) -> (claim: Claim, wasHeld: Bool)? {
+    guard let claim = owner(of: binding) else { return nil }
+    let wasHeld = isHeld(claim.role, of: claim.index)
+    claims[binding] = claim
+    return (claim, wasHeld)
+  }
+
   private mutating func press(_ binding: InputBinding) -> Bool {
     // A repeat of an input that is already down changes nothing.
     if claims[binding] != nil { return true }
-    guard let claim = owner(of: binding) else { return false }
+    guard let (claim, wasHeld) = claim(binding) else { return false }
+    finishPress(claim, wasHeld: wasHeld)
+    return true
+  }
+
+  private mutating func finishPress(_ claim: Claim, wasHeld: Bool) {
     let index = claim.index
-    let wasHeld = isHeld(claim.role, of: index)
-    claims[binding] = claim
     switch profile.controls[index].kind {
     case .tap(let body), .fire(let body):
       if states[index].finger == nil { states[index].finger = down(at: pixels(body.at)) }
@@ -310,11 +320,15 @@ public struct ControlEngine: Sendable {
       }
     case .pinchRotate(let body): updatePinch(index, body)
     }
-    return true
   }
 
   private mutating func release(_ binding: InputBinding) -> Bool {
     guard let claim = claims.removeValue(forKey: binding) else { return false }
+    finishRelease(claim)
+    return true
+  }
+
+  private mutating func finishRelease(_ claim: Claim) {
     let index = claim.index
     let isStillHeld = isHeld(claim.role, of: index)
     switch profile.controls[index].kind {
@@ -335,7 +349,6 @@ public struct ControlEngine: Sendable {
       }
     case .toggle, .mouseLook, .swipe, .macro, .shake: break
     }
-    return true
   }
 
   mutating func flip(_ index: Int, at point: ControlPoint) {
@@ -415,29 +428,35 @@ public struct ControlEngine: Sendable {
   private mutating func update(controller state: ControllerState) {
     let old = controller
     controller = state
-    // Releases first, so their contacts are free for the presses.
+    var released: [InputBinding] = []
+    var pressed: [InputBinding] = []
     for button in ControllerButton.allCases
-    where old.buttons.contains(button) && !state.buttons.contains(button) {
-      _ = release(.controller(button))
+    where old.buttons.contains(button) != state.buttons.contains(button) {
+      if state.buttons.contains(button) {
+        pressed.append(.controller(button))
+      } else {
+        released.append(.controller(button))
+      }
     }
-    var pressedTriggers: [ControllerSide] = []
     for side in ControllerSide.allCases {
       let value = side == .left ? state.leftTrigger : state.rightTrigger
       if pulledTriggers.contains(side) {
         if !(value >= Self.triggerRelease) {
           pulledTriggers.remove(side)
-          _ = release(.trigger(side))
+          released.append(.trigger(side))
         }
       } else if value >= Self.triggerPress {
         pulledTriggers.insert(side)
-        pressedTriggers.append(side)
+        pressed.append(.trigger(side))
       }
     }
-    for button in ControllerButton.allCases
-    where state.buttons.contains(button) && !old.buttons.contains(button) {
-      _ = press(.controller(button))
-    }
-    for side in pressedTriggers { _ = press(.trigger(side)) }
+    // A controller report is one change. A turn keeps the same finger down,
+    // and releasing a diagonal never leaves just one direction held.
+    let starts = pressed.compactMap { claim($0) }
+    let ends = released.compactMap { claims.removeValue(forKey: $0) }
+    // Free contacts before a new press can need them.
+    for claim in ends { finishRelease(claim) }
+    for (claim, wasHeld) in starts { finishPress(claim, wasHeld: wasHeld) }
     // The sticks.
     advance()
   }

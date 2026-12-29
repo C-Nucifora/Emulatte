@@ -56,6 +56,28 @@ struct ButtonTests {
     #expect(last.phases == [.up])
   }
 
+  @Test func switchingBindingsOfOneButtonKeepsTheTouchDown() throws {
+    var rig = try Rig([
+      tapButton("jump", 0.8, 0.8, .controller(.a), .trigger(.right))
+    ])
+    rig.send(.controller(ControllerState(buttons: [.a])))
+    let change = rig.send(.controller(ControllerState(rightTrigger: 1)))
+    let end = rig.send(.controller(ControllerState()))
+    #expect(change.isEmpty)
+    #expect(end.events == [.up(800, 400)])
+  }
+
+  @Test func aDifferentButtonCanReuseTheLastContactInOneReport() throws {
+    var rig = try Rig([
+      tapButton("jump", 0.8, 0.8, .trigger(.right)),
+      tapButton("run", 0.3, 0.2, .controller(.a)),
+    ])
+    rig.send(.reserveContacts(ControlEngine.contactLimit - 1))
+    rig.send(.controller(ControllerState(rightTrigger: 1)))
+    let change = rig.send(.controller(ControllerState(buttons: [.a])))
+    #expect(change.events == [.up(800, 400), .down(300, 100)])
+  }
+
   @Test func theFirstControlThatBindsAnInputWins() throws {
     var rig = try Rig([
       tapButton("first", 0.1, 0.2, .key(Keys.e)), tapButton("second", 0.9, 0.2, .key(Keys.e)),
