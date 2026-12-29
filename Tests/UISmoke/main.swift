@@ -21,7 +21,7 @@ func press(_ element: AXUIElement) -> AXError {
 func isObservation() -> Bool {
   let args = CommandLine.arguments
   switch args[1] {
-  case "state", "inspect", "app-grid", "buttons", "texts", "enabled-button", "bar", "status",
+  case "state", "inspect", "window-ids", "app-grid", "buttons", "texts", "enabled-button", "bar", "status",
     "instance-state", "toggle-state", "sheets", "row-state", "button-state", "button-selection",
     "name-value", "alert-ready", "full-screen-state", "window-texts", "focused-window",
     "library-visible", "macro-fields", "macro-speed-state": return true
@@ -955,7 +955,7 @@ case "make":
   print(launcher.url.path)
 case "android-snapshot":
   try readAndroidWindow(pid_t(args[2])!, sequence: args[3])
-case "inspect":
+case "inspect", "window-ids":
   let pids = args.dropFirst(2).compactMap { pid_t($0) }
   guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
                                                kCGNullWindowID) as? [[String: Any]]
@@ -970,6 +970,13 @@ case "inspect":
         let layer = window["kCGWindowLayer"] as? Int
       else { return false }
       return layer == NSWindow.Level.normal.rawValue || layer == NSWindow.Level.floating.rawValue
+    }
+    if args[1] == "window-ids" {
+      // Window numbers are available even when macOS withholds the titles.
+      let ids = windows.compactMap { $0["kCGWindowNumber"] as? CGWindowID }
+      guard ids.count == windows.count else { unavailable() }
+      print(String(decoding: try JSONEncoder().encode(ids), as: UTF8.self))
+      exit(0)
     }
     var row: [String: Any] = ["pid": pid, "bundle": bundle, "count": windows.count]
     row["copies"] =

@@ -53,6 +53,9 @@ def review(manager, tool, wait, texts, simulator):
     def system_windows():
         return json.loads(tool("state", manager))["titles"].count("Android System")
 
+    def window_ids():
+        return set(json.loads(tool("window-ids", manager)))
+
     def closed():
         return system_windows() == 0
 
@@ -96,16 +99,18 @@ def review(manager, tool, wait, texts, simulator):
 
         # A window the person opened must survive the installer's question.
         tool("menu", manager, "Show Android System")
-        wait("Opened one Android System window",
-             lambda: system_windows() == 1 and tool("focused-window", manager) == "Android System")
+        original = observe(wait, "Opened one Android System window", window_ids,
+                           lambda ids: len(ids) == 2 and system_windows() == 1
+                           and tool("focused-window", manager) == "Android System")
         tool("menu", manager, "Open Library")
         observe(wait, "Installer in front of Android System", lambda: tool("focused-window", manager),
                 lambda title: title and title != "Android System" and system_windows() == 1)
         with pressed(tool, "click", manager, "Install…"):
             pending()
+            wait("The existing Android System window shows the question", lambda: window_ids() == original)
         simulator.call("test.confirmInstall", confirm=False)
         wait("Android declined and kept the existing window open",
-             lambda: system_windows() == 1 and ready(False)
+             lambda: window_ids() == original and system_windows() == 1 and ready(False)
              and "Installation was cancelled in Android." in texts("manager", presence=True))
         tool("close", manager, "Android System")
         wait("Closed the existing Android System window", closed)
