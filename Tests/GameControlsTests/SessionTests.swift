@@ -488,6 +488,45 @@ struct SessionTests {
   }
 
   @Test(arguments: [true, false])
+  func disablingControlsKeepsTheSticksLiveAcrossReconnect(reconnectFirst: Bool) throws {
+    let session = try makeSession([joystick(travelTime: 0)])
+    var pad = GamepadReport()
+    var guest: [GamepadReport] = []
+    let routing = GamepadRouting(
+      mappedTriggerRelease: ControlEngine.triggerRelease,
+      redirect: { report in
+        session.handle(ControllerState(leftX: Double(report.leftX)), at: 0)
+      }, post: { guest.append($0) })
+    session.onControllerReset = { [weak routing] in
+      routing?.reset(holding: pad, mappedTriggerRelease: $0)
+    }
+
+    routing.select(pad)
+    pad.leftX = 1
+    routing.send(pad)
+    #expect(sink.down.count == 1)
+    pad = GamepadReport()
+    routing.send(pad)  // Disconnect.
+    #expect(sink.down.isEmpty)
+
+    if !reconnectFirst { session.setEnabled(false) }
+    pad.leftX = 1
+    pad.rightY = -0.5
+    let sticks = pad
+    pad.buttons = [.a]
+    pad.hatY = 1
+    pad.leftTrigger = 1
+    routing.select(pad)
+    if reconnectFirst { session.setEnabled(false) }
+
+    #expect(sink.down.isEmpty)
+    #expect(guest == [GamepadReport(), sticks])
+    routing.send(GamepadReport())
+    routing.send(pad)
+    #expect(guest.last == pad)
+  }
+
+  @Test(arguments: [true, false])
   func switchingControllerOwnersDoesNotTransferPresses(backtick: Bool) throws {
     let toggleA = ButtonControl(at: point(0.5, 0.5), bindings: [.controller(.a)])
     let session = try makeSession([

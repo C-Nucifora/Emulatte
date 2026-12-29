@@ -26,12 +26,14 @@ final class GamepadRouting {
     send(report)
   }
 
-  /// The old mapping has already lifted its fingers. Release raw input now,
+  /// The old mapping has already lifted its fingers. Update Android now,
   /// even if the controller never sends another change.
   func reset(holding report: GamepadReport, mappedTriggerRelease: Double?) {
     // Switching a keyboard-only layout leaves Android's controller alone.
     guard self.mappedTriggerRelease != nil || mappedTriggerRelease != nil else { return }
     self.mappedTriggerRelease = mappedTriggerRelease
+    // As on reconnect, send the stick positions without replaying held presses.
+    if mappedTriggerRelease == nil { return select(report) }
     held = report
     sendToGuest(GamepadReport())
   }
