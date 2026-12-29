@@ -204,6 +204,26 @@ class SearchTests(unittest.TestCase):
         here.resume(kept)
         self.assertEqual((here.key(), [here.state(x) for x in "ab"], here.machine.tree()), (key, states, here.tree))
 
+    def test_a_competing_start_retries_the_lock_without_sleeping(self):
+        here = self.steps(("start", "a"))
+        instances = here.machine.instances
+        lock, busy = instances.fcntl.flock, []
+
+        def attempt(file, flags):
+            try:
+                return lock(file, flags)
+            except BlockingIOError:
+                busy.append(file)
+                raise
+
+        with unittest.mock.patch.object(instances, "sleep") as pause, \
+                unittest.mock.patch.object(instances.fcntl, "flock", attempt):
+            self.assertTrue(update_search.step_while(here, "update", "a", 0, ["start a r1 ours never"]))
+            self.assertEqual(here.heard, [("refused busy", "same")])
+            self.assertEqual(len(busy), 20)
+            pause.assert_not_called()
+            self.assertIs(instances.sleep, pause)
+
     def test_another_worker_cannot_reuse_a_saved_ticket(self):
         def worker(root):
             return update_machines.Remembered(update_machines.Simulator(root))

@@ -209,6 +209,12 @@ impl Server {
         if let Some((at, commands)) = during {
             let (heard, root) = (heard.clone(), self.root.clone());
             OTHER.set(Some((at, Box::new(move || {
+                // The lock holder is on this stack. Keep trying the real lock,
+                // but it cannot be released until these commands return.
+                fn retry() {
+                    BUSY.set(Some(Box::new(retry)));
+                }
+                let previous = BUSY.replace(Some(Box::new(retry)));
                 let mut other = Server { root, running: None };
                 for command in commands {
                     let before = other.tree();
@@ -216,6 +222,7 @@ impl Server {
                     other.running = None;
                     heard.borrow_mut().push(format!("{said}\t{}", if other.tree() == before { "same" } else { "changed" }));
                 }
+                BUSY.set(previous);
             }))));
         }
         LEFT.set(Some(cut.unwrap_or(MANY)));

@@ -12,6 +12,7 @@ import shutil
 import socket
 import subprocess
 import sys
+from unittest.mock import patch
 
 from update_model import KEY, LONG, MANIFEST, OTHER_KEY, release_tags
 
@@ -300,6 +301,9 @@ class Simulator(Files):
         previous = Simulator.working
         heard, self.made, self.left, Simulator.working = [], 0, cut, self
         if during:
+            # The holder cannot release its lock until other() returns.
+            # Only skip the delay between lock attempts in these commands.
+            @patch.object(self.instances, "sleep", lambda seconds: None)
             def other():
                 made, held = self.made, self.held
                 for one in during[1]:

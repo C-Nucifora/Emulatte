@@ -28,7 +28,7 @@ import re
 import shutil
 import stat
 import struct
-import time
+from time import sleep
 
 VBMETA = ("vbmeta.img", "vbmeta_system.img", "vbmeta_system_dlkm.img", "vbmeta_vendor_dlkm.img")
 SYSTEM = ("boot.img", "init_boot.img", "vendor_boot.img", "super.img") + VBMETA
@@ -1001,7 +1001,7 @@ class Held:
             try:
                 return fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError:
-                time.sleep(0.005)
+                sleep(0.005)
         raise Refusal(81, "instance", "busy", "an engine or an update holds vm.lock")
 
     def release(self):
