@@ -754,7 +754,7 @@ public final class InputView: NSView, NSMenuItemValidation {
       if pictureRect.contains(point) { onClickWithoutLayout?() }
       return
     }
-    guard videoRect.contains(point) else { return }
+    guard videoRect.contains(point), let contact = mapping.contact(id: 1, at: point) else { return }
     liftPointer()
     inOrder { $0.syncModifiers(with: event) }
     guard canStartTouch else { return }
@@ -763,37 +763,36 @@ public final class InputView: NSView, NSMenuItemValidation {
     typing.releaseHeld()
     typing.interrupt()
     isMouseDown = true
-    if let onPointerDown, let contact = mapping.contact(id: 1, at: point) {
-      onPointerDown(contact, event.timestamp)
-    }
-    typing.post(.down(point))
+    onPointerDown?(contact, event.timestamp)
+    typing.post(.down(contact))
     gamepad.setActive(true)
     onContentClick?()
   }
 
   public override func mouseDragged(with event: NSEvent) {
-    if isMouseDown { typing.post(.move(convert(event.locationInWindow, from: nil))) }
+    guard isMouseDown else { return }
+    let point = convert(event.locationInWindow, from: nil)
+    if let contact = mapping.contact(id: 1, at: point) { typing.post(.move(contact)) }
   }
 
   public override func mouseUp(with event: NSEvent) {
     guard isMouseDown else { return }
     isMouseDown = false
     let point = convert(event.locationInWindow, from: nil)
-    typing.post(.move(point))
+    let contact = mapping.contact(id: 1, at: point)
+    if let contact { typing.post(.move(contact)) }
     typing.post(.up)
-    if let onPointerUp, let contact = mapping.contact(id: 1, at: point) {
-      onPointerUp(contact, event.timestamp)
-    }
+    if let contact { onPointerUp?(contact, event.timestamp) }
   }
 
   /// A step of a click whose turn has come.
   private func click(_ step: KeyGate.Touch) {
     switch step {
-    case .down(let point):
+    case .down(let contact):
       if isScrolling { liftPointer() }
-      touch(point)
-    case .move(let point):
-      if pointerTouch != nil && !isScrolling { touch(point) }
+      touch(contact)
+    case .move(let contact):
+      if pointerTouch != nil && !isScrolling { touch(contact) }
     case .up:
       if !isScrolling { liftPointer() }
     }
@@ -810,7 +809,10 @@ public final class InputView: NSView, NSMenuItemValidation {
 
   /// Puts the finger at a point in view coordinates, or moves it there.
   private func touch(_ point: CGPoint) {
-    guard let contact = mapping.contact(id: 1, at: point) else { return }
+    if let contact = mapping.contact(id: 1, at: point) { touch(contact) }
+  }
+
+  private func touch(_ contact: TouchContact) {
     guard pointerTouch != nil || reservePointerContact() else { return }
     pointerTouch = contact
     postTouches()

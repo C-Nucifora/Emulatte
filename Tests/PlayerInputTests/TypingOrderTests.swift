@@ -1,6 +1,4 @@
-#if canImport(CoreGraphics)
-  import CoreGraphics
-#endif
+import EngineClient
 import Foundation
 import Testing
 import TestSupport
@@ -207,7 +205,7 @@ struct TypingWaitTests {
     let touches = Recorder<KeyGate.Touch>()
     typing.postTouch = { [touches] in touches.values.append($0) }
     typing.editorChanged(notes, restarted: false)
-    let field = CGPoint(x: 1, y: 2)
+    let field = TouchContact(id: 1, x: 0.25, y: 0.5)
     // Nothing is on its way, so the click goes at once.
     typing.post(.down(field))
     typing.post(.up)

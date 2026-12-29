@@ -1,3 +1,4 @@
+import EngineClient
 import Foundation
 import Testing
 
@@ -123,11 +124,12 @@ struct AccessibilityTypingTests {
     typing.insert("a", replacing: noRange)
     var touches: [KeyGate.Touch] = []
     typing.postTouch = { touches.append($0) }
-    typing.post(.down(.zero))
+    let contact = TouchContact(id: 1, x: 0.5, y: 0.5)
+    typing.post(.down(contact))
     typing.cancelAccessibilityTyping()
     #expect(touches.isEmpty)
     typing.applied(through: channel.sequence)
-    #expect(touches == [.down(.zero)])
+    #expect(touches == [.down(contact)])
     #expect(!typing.hasAccessibilityTyping)
   }
 }

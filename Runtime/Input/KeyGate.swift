@@ -1,7 +1,4 @@
-import Foundation
-#if canImport(CoreGraphics)
-  import CoreGraphics
-#endif
+import EngineClient
 
 /// Puts key presses and text operations in one order, and lets each go to Android only when
 /// what came before it has been dealt with.
@@ -22,10 +19,10 @@ struct KeyGate {
     var isDown: Bool
   }
 
-  /// A step of a click, in the view's coordinates.
+  /// Capture display coordinates before waiting for text. The Mac window can resize meanwhile.
   enum Touch: Equatable {
-    case down(CGPoint)
-    case move(CGPoint)
+    case down(TouchContact)
+    case move(TouchContact)
     case up
   }
 

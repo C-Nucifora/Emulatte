@@ -1,3 +1,4 @@
+import EngineClient
 import Foundation
 import Testing
 
@@ -7,6 +8,7 @@ import Testing
 @MainActor
 struct InputDoubtTests {
   private let channel = RecordingChannel()
+  private let contact = TouchContact(id: 1, x: 0.5, y: 0.5)
   private let typing = TextTyping()
   private let keys = Recorder<KeyGate.Key>()
   private let done = Recorder<String>()
@@ -146,7 +148,7 @@ struct InputDoubtTests {
   }
 
   @Test func aClickIsAskedAboutOnceItHasReachedTheApp() {
-    typing.post(.down(.zero))
+    typing.post(.down(contact))
     #expect(press("a"))
     typing.post(.up)
     #expect(channel.questions.isEmpty)
@@ -161,8 +163,8 @@ struct InputDoubtTests {
     let touches = Recorder<KeyGate.Touch>()
     typing.postTouch = { [touches] in touches.values.append($0) }
     typing.insert("a", replacing: noRange)
-    typing.post(.down(.zero))
-    typing.post(.move(.zero))
+    typing.post(.down(contact))
+    typing.post(.move(contact))
     if released { typing.post(.up) }
     let shift = KeyGate.Key(code: 42, isDown: true)
     typing.post(shift)
@@ -187,15 +189,15 @@ struct InputDoubtTests {
     let touches = Recorder<KeyGate.Touch>()
     typing.postTouch = { [touches] in touches.values.append($0) }
     typing.insert("a", replacing: noRange)
-    typing.post(.down(.zero))
+    typing.post(.down(contact))
     typing.post(.up)
-    typing.post(.down(.zero))
+    typing.post(.down(contact))
     #expect(press("b"))
     guestAnswers()
     clock.advance(by: TextTyping.clickTravel)
     #expect(channel.questions.isEmpty)
     typing.post(.up)
-    #expect(touches.values == [.down(.zero), .up, .down(.zero), .up])
+    #expect(touches.values == [.down(contact), .up, .down(contact), .up])
     clock.advance(by: TextTyping.clickTravel)
     #expect(channel.questions == [2])
     guestAnswers()

@@ -1782,7 +1782,7 @@
       view.sourceSize = CGSize(width: 100, height: 200)
       focusEditor()
       view.insertText("a", replacementRange: noRange)
-      view.typing.post(.down(CGPoint(x: 50, y: 100)))
+      view.typing.post(.down(TouchContact(id: 1, x: 0.5, y: 0.5)))
       view.typing.post(.up)
       // A key after the click goes after it.
       view.typing.post(KeyGate.Key(code: 1, isDown: true))
@@ -1793,11 +1793,44 @@
       #expect(lines[2] == "key 1 1")
     }
 
+    @Test func aQueuedDragKeepsItsPositionDuringLiveResize() async throws {
+      let window = KeyWindow(
+        contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: true)
+      window.isReleasedWhenClosed = false
+      window.contentView?.addSubview(view)
+      defer { view.removeFromSuperview() }
+      #expect(window.makeFirstResponder(view))
+      view.clickedContent = true
+      view.onGamepadReport = { _ in true }
+      view.sourceSize = view.frame.size
+      focusEditor()
+      view.insertText("a", replacementRange: noRange)
+      try #require(channel.calls == [.commit("a", 0)])
+
+      func mouse(_ type: NSEvent.EventType, x: CGFloat, y: CGFloat) throws -> NSEvent {
+        try #require(
+          NSEvent.mouseEvent(
+            with: type, location: NSPoint(x: x, y: y), modifierFlags: [],
+            timestamp: 0, windowNumber: 0, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+      }
+      view.mouseDown(with: try mouse(.leftMouseDown, x: 25, y: 150))
+      view.mouseDragged(with: try mouse(.leftMouseDragged, x: 50, y: 100))
+      view.mouseUp(with: try mouse(.leftMouseUp, x: 75, y: 50))
+      // AppKit scales the same Android picture while the user drags the window edge.
+      view.setFrameSize(NSSize(width: 300, height: 200))
+      inputSettles()
+      // The first click also resets the controller to neutral.
+      let lines = try await engine.lines(5).filter { $0.hasPrefix("touch ") }
+      #expect(lines == [
+        "touch 3 1:8192:8192", "touch 3 1:16384:16384", "touch 3 1:24575:24575", "touch 3",
+      ])
+    }
+
     @Test func aQueuedClickCannotLandOnTheNextPicture() async throws {
       view.sourceSize = CGSize(width: 100, height: 200)
       focusEditor()
       view.insertText("a", replacementRange: noRange)
-      view.typing.post(.down(CGPoint(x: 50, y: 100)))
+      view.typing.post(.down(TouchContact(id: 1, x: 0.5, y: 0.5)))
       view.typing.post(.up)
       // The window was covered and now has a new layout.
       view.sourceSize = .zero
