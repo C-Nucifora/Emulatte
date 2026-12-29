@@ -88,6 +88,21 @@ class Pins(Scratch):
             "a composer patch changed. Build it from an empty base and patched folder with --unpinned, then update "
             "[patched] in Android/Image/composer/inputs.ini. The composer README has the steps")
 
+    def test_composer_patches_mark_every_changed_file(self):
+        # The optional display patch applies after the default patch. A file
+        # touched by both should carry just one notice.
+        changed = set()
+        marked = []
+        for name in ("goldfish-hwc3.patch", "goldfish-external-display.patch"):
+            files = re.split(r"^\+\+\+ b/", (IMAGE / name).read_text(), flags=re.M)[1:]
+            self.assertTrue(files, name)
+            for file in files:
+                path, diff = file.split("\n", 1)
+                changed.add(path)
+                marked.extend(path for line in diff.splitlines()
+                              if line.startswith("+// Modified by Emulatte "))
+            self.assertCountEqual(marked, changed)
+
     def test_malformed_pins(self):
         text = (TOOL / "inputs.ini").read_text()
         goldfish = re.search(r"^device/generic/goldfish = (\w+) (\w+) (\S+)$", text, re.M)

@@ -150,6 +150,8 @@ The guest service's JNI library matched the default build. It loads `libc` and `
 
 ### Code in the patched composer
 
+The [goldfish patch](../Android/Image/goldfish-hwc3.patch) marks each of the 22 files it changes. The optional [external display patch](../Android/Image/goldfish-external-display.patch) reuses the notice in `Display.cpp`.
+
 We used debug line tables to identify the sources in [build 17174557](https://ci.android.com/builds/submitted/17174557/aosp_cf_arm64_only_phone-userdebug/1) and our [pinned build](../Android/Image/composer/inputs.ini). Entries with a source line number cover 303,292 of 307,864 bytes of `.text` in the stock service and 273,116 of 313,656 bytes in our build. The stripped and unstripped copies of our service have identical `.text` sections. The table can miss code without line numbers.
 
 The [repacker](../Android/Image/composer/apex.py) keeps the original `assets/NOTICE.html.gz` in the APEX. Both copies have SHA-256 `64d1123e7de44169ae2a92581abc4eff0b31f53b4ece7a2c98d1f09e68931a2e`. Its 52 texts include the project licences for Mesa and libyuv. They omit individual Mesa credits, [Intel’s notice for the generated Vulkan table](https://android.googlesource.com/platform/external/mesa3d/+/3881e3b53fbc3c8ffe3cc2e595f89014a8dca17d/src/vulkan/util/vk_dispatch_table_gen.py#1) and six libyuv credits dated after 2011.
@@ -611,7 +613,7 @@ The developer script [fetch.py](../Tests/Compatibility/fetch.py) also downloads 
 ## Not established
 
 - Which Rust version the first release will use. Each build records its compiler in `Engine/rust/rustc.txt` alongside the standard library notices.
-- Whether patched gfxstream, MoltenVK and goldfish files need a change notice inside each file. New files have copyright lines. Changed upstream files have no notice of the change.
+- The gfxstream and MoltenVK patches leave changed upstream files unmarked.
 - Whether the composer notices cover code with no source line number and files that supply only macros.
 - The applicable libfuse texts, notices and replacement procedure in MediaProvider, and which other files in APEX modules hold LGPL code.
 - Which terms permit distribution of the nine UprobeStats objects, and how to meet the terms for the statically linked elfutils code in each binary.
