@@ -460,9 +460,84 @@ the size in the footer and the signed digest. It compares `sha256` over
 the original kernel bytes with Android CI. For the crash dump kernel and
 U-Boot the comparison covers each entire file.
 
-A match identifies the binaries in this image. We still need to rebuild
-them from [source](../../../Docs/Licences.md#kernel-and-modules) and prepare
-the source and notices for distribution.
+The hashes identify the binaries in this image. The next two sections
+cover the nested kernels and U-Boot. The [phone kernel and its drivers](../../../Docs/Licences.md#kernel-and-modules)
+have their own build. Keep the sources, build scripts and notices for
+each component with the release.
+
+### Rebuild both nested kernels
+
+The [offline rebuild](rebuild_avf_kernels.py) checks the two ARM64 Linux
+kernels inside Android's full virtualisation module. Each uses its own
+kernel sources, Rust toolchain and build timestamp. Neither enables Rust,
+but the compiler probes affect the recorded configuration. Both builds
+use the same Clang, NDK sysroot and five host files. Those five files have
+identical contents in both manifests.
+
+On x86-64 Linux, use Bash, GNU Make, a C development environment, Python
+3.10 or later, Perl, Flex, Bison, bc, pigz, Git, curl, GNU tar and GNU
+coreutils. Start in the Emulatte checkout. Set `WORK` to a new absolute
+path outside the checkout, free of whitespace and colons. The two source
+trees, shared tools and outputs used about 5.6 GiB on Ubuntu 22.04.
+Allow additional space for the bare Git repository and downloads.
+
+Fetch the inputs once. The kernel exports use Git so the build directory
+contains only the tracked source files.
+
+```bash
+set -euo pipefail
+mkdir "$WORK"
+android=https://android.googlesource.com
+ci=https://ci.android.com/builds/submitted
+git init --bare -q "$WORK/kernel.git"
+
+export_kernel_source() {
+    local dir="$WORK/$1" build=$2 commit=$3
+    mkdir -p "$dir/common"
+    curl -fLsS "$ci/$build/kernel_${1}_aarch64/1/raw/manifest_$build.xml" -o "$dir/manifest.xml"
+    git --git-dir="$WORK/kernel.git" fetch --depth=1 --no-tags "$android/kernel/common" "$commit"
+    git --git-dir="$WORK/kernel.git" archive "$commit" | tar -x -C "$dir/common"
+}
+export_kernel_source microdroid 15373265 6302a0abb9ea64263f0297145ba7c13819e4313e
+export_kernel_source crashdump 14882719 9d9c7472ef9e4400d2d360e19df0fade98591607
+
+export_kernel_tool() {
+    mkdir -p "$WORK/$1"
+    curl -fLsS "$android/$2/+archive/$3.tar.gz" | tar -xz -C "$WORK/$1"
+}
+export_kernel_tool tools/clang-r536225 platform/prebuilts/clang/host/linux-x86 77c95e8253c2c82ffd4fee92c0ad9f5ac1e8ca04/clang-r536225
+export_kernel_tool tools/ndk-26 toolchain/prebuilts/ndk/r26 e535051ebc04204cec44bde38f62385d63180388/toolchains/llvm/prebuilt/linux-x86_64/sysroot
+export_kernel_tool microdroid/rust platform/prebuilts/rust 4c613cfb8c5ca9689614fb2110bfd03a2a2f641a/linux-x86/1.82.0.p1
+export_kernel_tool crashdump/rust platform/prebuilts/rust 8d38f3f31e9a0c9a5cb537b9f73da400bedb9a75/linux-x86/1.82.0
+
+host="$WORK/tools/avf"
+mkdir -p "$host/bin" "$host/lib64"
+export_kernel_file() {
+    curl -fLsS "$android/$1/+/$2/linux-x86/$3?format=TEXT" | base64 -d > "$host/$3"
+    chmod +x "$host/$3"
+}
+export_kernel_file platform/prebuilts/clang-tools c03d5bc912878cdcbdc38fcb003e94116b978956 bin/bindgen
+for file in bin/dtc bin/pahole lib64/libc++.so lib64/libfdt.so; do
+    export_kernel_file kernel/prebuilts/build-tools 811c6e2938d53b3c318d7635b03931601a68c765 "$file"
+done
+```
+
+Run either build offline. The script checks the manifest and SHA-256 Git
+trees before running the tools. It creates a fresh `out` directory under
+the selected kernel. Keep the relative output path as shown. It appears
+in debug data that affects the vDSO build ID. Use pigz for the embedded
+configuration, since GNU gzip produced different bytes.
+
+```bash
+python3 -B Android/Image/release/rebuild_avf_kernels.py microdroid "$WORK"
+python3 -B Android/Image/release/rebuild_avf_kernels.py crashdump "$WORK"
+```
+
+The script checks the expanded configuration before and after compilation,
+then compares `out/android16-6.12/common/arch/arm64/boot/Image` with
+[Android's hashes](../../../Docs/Licences.md#the-virtualisation-module).
+On 29 December 2026 both outputs matched the complete kernel payloads.
+This check leaves the phone images and their verified boot metadata untouched.
 
 ### Rebuild the stock bootloader
 

@@ -229,7 +229,13 @@ On 28 December 2026 the [offline comparison](../Android/Image/release/README.md#
 | [Crash dump Image](https://ci.android.com/builds/submitted/14882719/kernel_crashdump_aarch64/1/raw/multiple.intoto.jsonl) | `045ecd68cd1e3272464621d3d95d72ffb76323a0ebf2a51fdf39909ea43dc5ec` |
 | [u-boot.bin](https://ci.android.com/builds/submitted/16106771/u-boot_crosvm_aarch64/1/raw/multiple.intoto.jsonl) | `0c667c876f822bc6effbec47d6b10489b8654f45364402450077134614095080` |
 
-The [standalone rebuild](../Android/Image/release/README.md#rebuild-the-stock-bootloader)
+On 29 December 2026 the [two kernel rebuilds](../Android/Image/release/README.md#rebuild-both-nested-kernels)
+matched all 12,783,624 bytes of the Microdroid kernel and all 4,509,704 bytes
+of the crash dump kernel. The comparison covers the unsigned kernel payload
+before Android adds its verified boot metadata. Keep both source trees,
+their manifests, build scripts and configurations available for distribution.
+
+The [bootloader rebuild](../Android/Image/release/README.md#rebuild-the-stock-bootloader)
 matched the complete U-Boot binary and symbol map. Its link map places
 both boot configuration functions in `libxbc/libxbc.o`. Android marks the
 prebuilt GPL-2.0-only and the library Apache-2.0. Resolve the
@@ -490,7 +496,7 @@ The developer script [fetch.py](../Tests/Compatibility/fetch.py) also downloads 
 - WebView's full third-party list.
 - Licences of the rest of the userspace in the Microdroid image.
 - Whether the Android SDK agreement or Google's CI build terms limit redistribution.
-- That rebuilding from the listed commits gives the shipped kernel.
+- Whether the phone kernel and its drivers rebuild from the listed commits.
 - Native library licences in the microG variant.
 
 ## Open decisions
