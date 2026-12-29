@@ -9,6 +9,9 @@ from observations import observe, pressed, select_page
 
 FIXTURES = Path(__file__).resolve().parents[1] / "Fixtures/bundletool-1.18.3"
 PACKAGE = "org.example.emulatte.fixture"
+PROMPT = ("Confirm or cancel the installation in Android System. "
+          "Android may first ask if Emulatte Guest Service can install apps.")
+INTERRUPTED = "Android disconnected before Emulatte could confirm the installation."
 
 
 def review(manager, tool, wait, texts, simulator):
@@ -62,10 +65,8 @@ def review(manager, tool, wait, texts, simulator):
     def pending():
         observe(wait, "Android System in front", lambda: tool("focused-window", manager),
                 lambda title: title == "Android System")
-        question = ("Confirm or cancel the installation in Android System. "
-                    "Android may first ask if Emulatte Guest Service can install apps.")
         wait("Installer points to the question",
-             lambda: system_windows() == 1 and question in texts("manager", presence=True)
+             lambda: system_windows() == 1 and PROMPT in texts("manager", presence=True)
              and "Show Android System" in buttons(presence=True))
 
     def install():

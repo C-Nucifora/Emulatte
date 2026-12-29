@@ -18,6 +18,7 @@ import time
 from unittest.mock import patch
 from uuid import UUID, uuid4
 
+import installer
 import instances
 import observations
 
@@ -290,22 +291,38 @@ def walk(driver, program, output, home, stack, *, hosted=False):
 
     sessions = set()
 
-    def stop(active=None, *, launcher=None):
+    def stop(active=None, *, launcher=None, installing=False):
         # Each boot publishes its own session, independent of the instance UUID.
         active = active or instance
         check(UUID(record(active)["id"]) == UUID(active.name), record(active))
-        boot = UUID(json.loads(session.read_text())["id"])
+        current = json.loads(session.read_text())
+        check(current["instance"] == active.name, f"Expected {active.name}, running {current['instance']}")
+        boot = UUID(current["id"])
         check(boot != UUID(active.name) and boot not in sessions, f"Reused UUID {boot}")
         sessions.add(boot)
         tool("menu", manager, "Stop Android")
-        if launcher is not None:
-            wait("Stop question while Plum is open",
+        if launcher is not None or installing:
+            wait("Stop Android asks for confirmation",
                  lambda: tool("alert-ready", manager, "Stop Android", "Stop Android?"))
             with observations.pressed(tool, "press", manager, "Stop Android", "Stop Android?"):
+                wait("Android withdrew the session", lambda: not session.exists())
+            if launcher is not None:
                 wait("Stopping Android closed Plum", lambda: launcher.poll() is not None)
                 check(launcher.returncode == 0, f"Plum exited with {launcher.returncode}")
         wait("Android stopped", lambda: not session.exists() and events()[-1].get("stopped"))
         wait("Start offered again", lambda: menu().get("Start Android") and enabled("Start Android"))
+
+    def check_installer(action, *, warning):
+        observations.select_page(wait, tool, manager, "Installer")
+
+        def ready():
+            shown = texts()
+            return (installer.PACKAGE in shown and (installer.INTERRUPTED in shown) == warning
+                    and enabled(action))
+
+        visibility = "shows" if warning else "hides"
+        wait(f"Installer {visibility} the warning and offers {action}", ready)
+        observations.select_page(wait, tool, manager, "Android Runtime")
 
     def installed(folder, sequence):
         note = record(folder)
@@ -474,7 +491,19 @@ def walk(driver, program, output, home, stack, *, hosted=False):
     wait("The app says that it went back",
          lambda: any("went back to the previous version" in text for text in texts(presence=True)))
     check(len(list(instance.glob("disks-*"))) == 1, "The refused release stayed")
-    stop()
+
+    # Leave the same package open through the restart and the change of instance.
+    if hosted:
+        tool("open-package", manager, installer.FIXTURES / "install-time.apks")
+        wait("Installer reviewed the package", lambda: installer.PACKAGE in texts(presence=True))
+        with click("Install…"):
+            wait("Android is waiting for an install decision",
+                 lambda: installer.PROMPT in texts(presence=True)
+                 and tool("focused-window", manager) == "Android System")
+    stop(installing=hosted)
+    if hosted:
+        wait("Installer reports the interruption", lambda: installer.INTERRUPTED in texts(presence=True))
+        observations.select_page(wait, tool, manager, "Android Runtime")
 
     # An update whose Android waits at its lock, so its service never answers.
     with install_update(4, "behaviour=locked"):
@@ -504,7 +533,11 @@ def walk(driver, program, output, home, stack, *, hosted=False):
         check(record()["wentBack"]["automatic"] is False, record())
     wait("Old release runs once more", lambda: session.exists() and runs(2))
     wait("No way back after reverting", rollback_cleared)
+    if hosted:
+        check_installer("Install Again…", warning=True)
     stop()
+    if hosted:
+        check_installer("Start Android", warning=True)
 
     # Mark the simulated data disk beyond the bytes that Android writes at boot.
     disk = next(instance.glob("disks-*/userdata.img"))
@@ -529,6 +562,8 @@ def walk(driver, program, output, home, stack, *, hosted=False):
         second = wait("Second Android instance", lambda: next(
             (p.parent for p in support.glob("Instances/*/Instance.json") if p.parent != instance), None))
         wait("Second download installed and selected", lambda: installed(second, 5))
+    if hosted:
+        check_installer("Start Android", warning=False)
     tool("menu", manager, "Start Android")
     wait("Second Android running", session.exists)
     check(state(second)["label"] == releases.identities[5], state(second))
@@ -537,6 +572,7 @@ def walk(driver, program, output, home, stack, *, hosted=False):
          lambda: selected(second.name, ready=False)
          and tool("button-state", manager, "Remove Instance…") == "disabled")
     if hosted:
+        check_installer("Install…", warning=False)
         import launchers
         plum = home / "Applications/Emulatte" / launchers.key(second.name, *launchers.PLUM)
         launcher = wait("Second Android saved Plum's launcher",
