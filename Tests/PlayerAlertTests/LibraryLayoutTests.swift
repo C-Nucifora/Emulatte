@@ -7,6 +7,36 @@ import Testing
 
 @MainActor
 struct LibraryLayoutTests {
+  @Test func eachUnfinishedDownloadKeepsItsOwnCleanupWarning() throws {
+    _ = NSApplication.shared
+    let model = LibraryModel(lock: nil)
+    model.reportUnfinishedFile("First path")
+    let first = try #require(model.failures.first)
+    model.reportUnfinishedFile("Second path")
+    #expect(model.failures == [first])
+    model.dismissFailure(first)
+    #expect(model.failures.map(\.message) == ["Second path"])
+    model.dismissFailure(first)
+    let second = try #require(model.failures.first)
+    model.dismissFailure(second)
+    #expect(model.failures.isEmpty)
+  }
+
+  @Test func ordinaryFailuresCanArriveWhileCleanupAdviceIsOnScreen() throws {
+    _ = NSApplication.shared
+    let model = LibraryModel(lock: nil)
+    model.reportUnfinishedFile("Saved path")
+    let warning = try #require(model.failures.first)
+    let failure = LibraryFailure("Couldn’t send the files", "No file was sent.")
+    model.error = failure
+    #expect(model.failures == [failure, warning])
+    model.dismissFailure(warning)
+    #expect(model.failures == [failure])
+    model.reportUnfinishedFile("Next path")
+    model.dismissFailure(failure)
+    #expect(model.failures.map(\.message) == ["Next path"])
+  }
+
   @Test func pausingDuringARefreshSchedulesOneFreshListOnResume() async throws {
     _ = NSApplication.shared
     let model = LibraryModel(lock: nil)

@@ -73,6 +73,7 @@ final class LibraryModel: ObservableObject {
   @Published var icons: [String: CGImage] = [:]
   @Published private(set) var changingLogin = false
   @Published var error: LibraryFailure?
+  @Published private var unfinishedFiles: [LibraryFailure] = []
   var bringForward: (() -> Void)?
   private var notificationWatch: AnyCancellable?
   weak var libraryWindow: NSWindow?
@@ -233,6 +234,25 @@ final class LibraryModel: ObservableObject {
     Task {
       await BackgroundLogin.setEnabled(enabled)
       changingLogin = false
+    }
+  }
+
+  // A cancelled download can finish cleaning up after the next session starts.
+  // Keep each path until the person has dismissed its warning.
+  var failures: [LibraryFailure] {
+    [error, unfinishedFiles.first].compactMap { $0 }
+  }
+
+  func reportUnfinishedFile(_ message: String) {
+    unfinishedFiles.append(LibraryFailure("Emulatte couldn’t delete an unfinished file", message))
+    bringForward?()
+  }
+
+  func dismissFailure(_ failure: LibraryFailure) {
+    if error == failure {
+      error = nil
+    } else if unfinishedFiles.first == failure {
+      unfinishedFiles.removeFirst()
     }
   }
 

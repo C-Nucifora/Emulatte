@@ -195,9 +195,9 @@ final class FileTransfers: NSObject, ObservableObject, NSOpenSavePanelDelegate {
         cancelled
         ? (disconnected ? "Android disconnected." : "Cancelled.")
         : model.session.connectionFailure(unfinished.cause)
-      fail(
-        "Emulatte couldn’t delete an unfinished file", "\(reason) \(unfinished.advice)", model: model,
-        reportAfterDisconnect: true)
+      let message = "\(reason) \(unfinished.advice)"
+      status = message
+      model.reportUnfinishedFile(message)
     } catch {
       if Task.isCancelled || error is CancellationError {
         let reason = disconnected ? "Android disconnected." : "Cancelled."
@@ -271,11 +271,10 @@ final class FileTransfers: NSObject, ObservableObject, NSOpenSavePanelDelegate {
   }
 
   private func fail(
-    _ title: String, _ message: String, model: LibraryModel, recovery: LibraryFailure.Recovery? = nil,
-    reportAfterDisconnect: Bool = false
+    _ title: String, _ message: String, model: LibraryModel, recovery: LibraryFailure.Recovery? = nil
   ) {
     status = message
-    guard model.transfers === self || reportAfterDisconnect else { return }
+    guard model.transfers === self else { return }
     model.error = LibraryFailure(title, message, recovery: recovery)
     model.bringForward?()
   }

@@ -144,7 +144,7 @@ struct LibraryView: View {
   }
 
   private var errors: [LibraryFailure] {
-    [runtimeFailure, model.error].compactMap { $0 }
+    [runtimeFailure].compactMap { $0 } + model.failures
   }
 
   /// Shows one error at a time. The session's comes first, because a stopped engine
@@ -162,8 +162,8 @@ struct LibraryView: View {
   private func alertClosed() {
     if runtimeFailure == shownError {
       session.error = nil
-    } else if model.error == shownError {
-      model.error = nil
+    } else if let shownError {
+      model.dismissFailure(shownError)
     }
     shownError = nil
     updateAlert()
