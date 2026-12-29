@@ -176,7 +176,10 @@ package struct InstallWait: Sendable {
   package mutating func begin(confirmedPrompt: Bool, active: Bool) -> Action {
     guard prompt == nil else { return .none }
     prompt = confirmedPrompt
-      ? "Android is asking you to confirm the installation in the Android System window."
+      ? """
+        Confirm or cancel the installation in Android System. \
+        Android may first ask if Emulatte Guest Service can install apps.
+        """
       : "Check the Android System window for an installation prompt."
     deferred = !active
     return active ? .raise : .notify

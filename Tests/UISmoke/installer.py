@@ -62,7 +62,8 @@ def review(manager, tool, wait, texts, simulator):
     def pending():
         observe(wait, "Android System in front", lambda: tool("focused-window", manager),
                 lambda title: title == "Android System")
-        question = "Android is asking you to confirm the installation in the Android System window."
+        question = ("Confirm or cancel the installation in Android System. "
+                    "Android may first ask if Emulatte Guest Service can install apps.")
         wait("Installer points to the question",
              lambda: system_windows() == 1 and question in texts("manager", presence=True)
              and "Show Android System" in buttons(presence=True))

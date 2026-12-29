@@ -13,7 +13,10 @@ struct InstallResultTests {
     let first = wait.begin(confirmedPrompt: true, active: true)
     #expect(first == .raise)
     let question = wait.message
-    #expect(question?.contains("confirm the installation") == true)
+    // The guest only reports the first prompt, which can be about the source.
+    #expect(question?.contains("may first ask") == true)
+    #expect(question?.contains("Emulatte Guest Service") == true)
+    #expect(question?.contains("Confirm or cancel the installation") == true)
     wait.window = .closed
     #expect(wait.message?.contains("Reopen Android System") == true)
     wait.window = .minimized
@@ -28,15 +31,22 @@ struct InstallResultTests {
     #expect(returned == .none)
   }
 
-  @Test func inactiveInstallCallsForAttentionOnceAndWaitsForActivation() {
+  @Test(arguments: [true, false])
+  func inactiveInstallCallsForAttentionOnceAndWaitsForActivation(confirmedPrompt: Bool) {
     var wait = InstallWait()
-    let first = wait.begin(confirmedPrompt: false, active: false)
+    let first = wait.begin(confirmedPrompt: confirmedPrompt, active: false)
     #expect(first == .notify)
-    #expect(wait.message?.hasPrefix("Check the Android System window") == true)
-    let duplicate = wait.begin(confirmedPrompt: false, active: false)
+    let question = wait.message
+    if confirmedPrompt {
+      #expect(question?.contains("Emulatte Guest Service") == true)
+    } else {
+      #expect(question?.hasPrefix("Check the Android System window") == true)
+    }
+    let duplicate = wait.begin(confirmedPrompt: confirmedPrompt, active: false)
     #expect(duplicate == .none)
     let returned = wait.becameActive()
     #expect(returned == .raise)
+    #expect(wait.message == question)
     let again = wait.becameActive()
     #expect(again == .none)
     var retry = InstallWait()
