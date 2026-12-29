@@ -46,6 +46,7 @@ final class TextInputServiceTest {
 
     private static final class Editor implements InputConnection {
         String text = "";
+        String marked = "";
         boolean renew = true;
         boolean refuse;
         boolean batch;
@@ -55,7 +56,18 @@ final class TextInputServiceTest {
         public boolean commitText(CharSequence value, int cursor) {
             check(batch && cursor == 1);
             if (refuse) return false;
+            marked = "";
             text += value;
+            return true;
+        }
+        public boolean setComposingText(CharSequence value, int cursor) {
+            check(batch && cursor == 1);
+            marked = value.toString();
+            return true;
+        }
+        public boolean finishComposingText() {
+            text += marked;
+            marked = "";
             return true;
         }
         public int getCursorCapsMode(int modes) { return 0; }
@@ -304,7 +316,53 @@ final class TextInputServiceTest {
         }
     }
 
+    private void typeAndClose(String mark, String commit) throws Exception {
+        FakeMac.Pipe keys = new FakeMac.Pipe();
+        if (mark != null) {
+            Wire.writeReply(keys.output, new JSONObject(Map.of("v", 1, "op", "compose",
+                    "seq", 1, "text", mark)).toString());
+        }
+        if (commit != null) {
+            Wire.writeReply(keys.output, new JSONObject(Map.of("v", 1, "op", "commit",
+                    "seq", 2, "text", commit)).toString());
+        }
+        keys.end();
+        try (FakeMac.Input input = new FakeMac.Input(keys)) {
+            TextInputSession.attach(ime, new Displays(ime), new JSONObject(Map.of("port", 0)),
+                    input, new ByteArrayOutputStream());
+        }
+        Looper.drain(); // Attach, submit and detach before the editor answers.
+    }
+
+    private void reopen(String commit) throws Exception {
+        // The primary display keeps its editor when the Mac window closes.
+        ime.display = ime.displays.getDisplay(0);
+        ime.onCreate();
+        try {
+            EditorInfo info = new EditorInfo();
+            info.inputType = 1;
+            ime.connection = first;
+            ime.onStartInput(info, false);
+            String mark = "e\u0301🇯🇵";
+            typeAndClose(mark, commit);
+            check(first.text.isEmpty() && first.marked.isEmpty());
+            String emoji = "👩🏽‍💻";
+            typeAndClose(null, emoji);
+            Looper.take().run(); // The initial probe lets both windows' edits through.
+            Looper.drain();
+            Looper.take().run(); // The editor confirms them together.
+            Looper.drain();
+            check(first.text.equals((commit == null ? mark : commit) + emoji));
+        } finally {
+            ime.onDestroy();
+            Looper.drain();
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        new TextInputServiceTest().reopen("é");
+        new TextInputServiceTest().reopen("");
+        new TextInputServiceTest().reopen(null);
         for (Change change : Change.values()) {
             try {
                 new TextInputServiceTest().run(change);

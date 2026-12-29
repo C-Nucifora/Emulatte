@@ -226,8 +226,15 @@ public final class TextInputService extends InputMethodService {
 
     static void detached(TextInputSession session) {
         sSessions.remove(session);
+        finishIfDetached(session);
+    }
+
+    // A socket can close with edits still waiting for a key or an editor. Let this session's
+    // next edit replace or cancel the mark, but finish it before another session types.
+    private static void finishIfDetached(TextInputSession session) {
         TextInputService service = sService;
-        if (service != null && service.mComposer == session
+        if (service != null && service.mComposer == session && !sSessions.contains(session)
+                && (sPending.isEmpty() || sPending.getFirst().session() != session)
                 && session.accepts(service.mEditorDisplay)) {
             service.settle();
         }
@@ -293,6 +300,7 @@ public final class TextInputService extends InputMethodService {
                     Pending next = sPending.removeFirst();
                     next.session().taken(next.operation());
                     A11yWatch.Commit commit = apply(next.session(), next.operation());
+                    finishIfDetached(next.session());
                     sUnconfirmed.addLast(commit == null ? next
                             : new Pending(next.session(), next.operation(), next.since(), commit));
                 }
