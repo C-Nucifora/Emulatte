@@ -53,7 +53,7 @@ final class TextTyping {
 
   private struct Held {
     /// The press may type, so it has to wait. Others only keep their place behind one.
-    let waits: Bool
+    let waits: () -> Bool
     let run: () -> Void
   }
 
@@ -409,7 +409,12 @@ final class TextTyping {
   /// Keeps `run` for later if it `waits` for an editor, or if something before it does. Returns
   /// false if it can happen now.
   func hold(waits: Bool, _ run: @escaping () -> Void) -> Bool {
-    guard !isReplaying, !held.isEmpty || (waits && mustWait) else { return false }
+    hold(checking: { waits }, run)
+  }
+
+  /// An earlier press can change whether a queued repeat types into an editor.
+  func hold(checking waits: @escaping () -> Bool, _ run: @escaping () -> Void) -> Bool {
+    guard !isReplaying, !held.isEmpty || (mustWait && waits()) else { return false }
     held.append(Held(waits: waits, run: run))
     askWhetherSettled()
     if holdEnd == nil { startHold() }
@@ -438,7 +443,7 @@ final class TextTyping {
   private func replayHeld() {
     guard !isReplaying else { return }
     isReplaying = true
-    while let first = held.first, !(first.waits && mustWait) {
+    while let first = held.first, !(mustWait && first.waits()) {
       held.removeFirst()
       first.run()
     }

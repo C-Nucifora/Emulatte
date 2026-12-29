@@ -96,6 +96,24 @@ struct InputDoubtTests {
     #expect(done.values == ["a", "b"])
   }
 
+  @Test(arguments: [false, true])
+  func aRepeatFollowsTheRouteTakenByTheQueuedPress(typed: Bool) {
+    tab()
+    let original = typing.hold(waits: true) { [typing] in
+      if typed { typing.textKeys.insert(36) }
+      typing.post(KeyGate.Key(code: 15, isDown: true))
+    }
+    let repeatHeld = typing.hold(checking: { [typing] in typing.textKeys.contains(36) }) { [done] in
+      done.values.append("repeat")
+    }
+    let release = follow { [done] in done.values.append("up") }
+    #expect(original && repeatHeld && release)
+    guestAnswers()
+    #expect(done.values == (typed ? [] : ["repeat", "up"]))
+    guestAnswers()
+    #expect(done.values == ["repeat", "up"])
+  }
+
   @Test func anEditorActionCanMoveInputToo() {
     typing.editorChanged(search, restarted: false)
     typing.insert("\n", replacing: noRange)

@@ -546,6 +546,13 @@ public final class InputView: NSView, NSMenuItemValidation {
     return true
   }
 
+  private func keyState(for keyCode: UInt16) -> TextKeyRouter.State {
+    TextKeyRouter.State(
+      hasEditor: typing.hasEditor, isComposing: typing.isComposing,
+      isHeldAsKey: KeyMap.code(for: keyCode).map(keysDown.contains) ?? false,
+      isHeldAsText: typing.textKeys.contains(keyCode))
+  }
+
   /// Offers a key press to macOS's text input system if an Android editor has input. Returns
   /// false if Android should get the press as a key: there is no editor, the press is a
   /// shortcut, or the text system handed it back as a command such as an arrow or Return.
@@ -555,17 +562,20 @@ public final class InputView: NSView, NSMenuItemValidation {
   func typeText(with event: NSEvent) -> Bool {
     let press = TextKeyRouter.Press(
       keyCode: event.keyCode, modifiers: event.modifierFlags, isRepeat: event.isARepeat)
-    let state = TextKeyRouter.State(
-      hasEditor: typing.hasEditor, isComposing: typing.isComposing,
-      isHeldAsKey: KeyMap.code(for: event.keyCode).map(keysDown.contains) ?? false,
-      isHeldAsText: typing.textKeys.contains(event.keyCode))
+    let state = keyState(for: press.keyCode)
     if state.isHeldAsKey && event.isARepeat { return false }
     let route = TextKeyRouter.route(press, state)
     let typesNothing = TextKeyRouter.typesNothing(press)
     // Any other press ends Android's repeat of a held key. A letter reaches Android as text, so
     // a Backspace still held would go on and delete it. Touches are not keys and stay down.
     if route == .text && !typesNothing && !event.isARepeat { releaseKeys() }
-    if typing.hold(waits: route == .text && !typesNothing, { [weak self] in self?.replay(event) }) {
+    // A queued Return can move to the next field before its first repeat.
+    // By then the original press may have become a text key.
+    let waitsForEditor = { [weak self] in
+      guard let self, !typesNothing else { return false }
+      return TextKeyRouter.route(press, self.keyState(for: press.keyCode)) == .text
+    }
+    if typing.hold(checking: waitsForEditor, { [weak self] in self?.replay(event) }) {
       return true
     }
     guard route == .text, !(typing.isUnsure && typesNothing) else { return false }

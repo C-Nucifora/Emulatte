@@ -1934,6 +1934,28 @@
       #expect(!view.hasMarkedText())
     }
 
+    @Test(arguments: [kVK_Return, kVK_ANSI_KeypadEnter])
+    func queuedReturnRepeatUsesTheNextEditorsAction(key: Int) throws {
+      var first = bank
+      first.imeOptions = 5  // Next
+      focusEditor()
+      #expect(view.sendKey(with: try press(kVK_Tab, "\t")))
+      let characters = key == kVK_Return ? "\r" : "\u{3}"
+      let down = try press(key, characters)
+      #expect(view.typeText(with: down))
+      #expect(view.typeText(with: try press(key, characters, isRepeat: true)))
+      view.keyUp(with: down)
+      #expect(channel.calls.isEmpty)
+      focusEditor(first)
+      inputSettles()
+      #expect(channel.calls == [.action(5)])
+      #expect(view.typing.textKeys.contains(UInt16(key)))
+      focusEditor(bank)
+      inputSettles()
+      #expect(channel.calls == [.action(5), .action(6)])
+      #expect(view.typing.textKeys.isEmpty)
+    }
+
     @Test func aGuestThatDoesNotSayGetsTheLayoutsLettersUnderSecureInput() throws {
       let clock = ManualClock()
       view.typing.delay = clock.delay
