@@ -1,4 +1,5 @@
 import APKInspector
+import AppLaunchers
 import Foundation
 import Testing
 
@@ -199,6 +200,74 @@ struct InstallResultTests {
     }
   }
 
+  @Test(arguments: [InstallResult.cancelled, .unconfirmed, .declined])
+  func aRefreshCanDisproveTheOldReceiptWithoutConfirmingTheUpdate(_ outcome: InstallResult) throws {
+    let upgrade = try zip([
+      ZipFile("base.apk", try makeAPK(version: 8)),
+      ZipFile("fr.apk", try makeAPK(split: "config.fr", version: 8)),
+    ])
+    let other = "com.example.other"
+    try withFiles([
+      ("player.apk", try makeAPK(version: 7)), ("upgrade.apks", upgrade),
+      ("other.apk", try makeAPK(other)),
+    ]) { urls in
+      var items = try inspectedItems(urls)
+      let previous = items[0].id
+      items.recordInstall(.installed, for: previous)
+      items.recordInstall(.installed, for: items[2].id)
+      items.recordInstall(outcome, for: items[1].id)
+      let unrelated = LauncherApp(
+        owner: .attached, package: other, activity: ".Main", label: "Other", versionCode: 7)
+      func player(_ version: Int64, _ activity: String = ".Main") -> LauncherApp {
+        LauncherApp(
+          owner: .attached, package: playerPackage, activity: activity, label: "Player",
+          versionCode: version)
+      }
+      for apps in [[player(7)], [player(0)], [player(7), player(8, ".Second")]] {
+        let missing = items.reconcileReceipts(with: apps + [unrelated])
+        #expect(missing.isEmpty)
+        #expect(items[0].result.complete)
+        #expect(items[1].result.message == outcome.message)
+      }
+
+      var launcherless = items
+      let missing = launcherless.reconcileReceipts(with: [unrelated])
+      #expect(missing == [playerPackage: previous])
+      launcherless.checkReceipt(for: previous, installedVersion: 7)
+      #expect(launcherless[0].result.complete)
+      launcherless.checkReceipt(for: previous, installedVersion: 8)
+      let remaining = items.reconcileReceipts(with: [player(8), player(8, ".Second"), unrelated])
+      #expect(remaining.isEmpty)
+      for refreshed in [items, launcherless] {
+        #expect(!refreshed[0].result.complete)
+        #expect(refreshed[1].result.message == outcome.message)
+        #expect(!refreshed[1].result.complete)
+        #expect(refreshed[2].result.complete)
+      }
+    }
+  }
+
+  @Test func aVersionChangeForgetsCopiedFilesButKeepsTheRetryError() throws {
+    let archive = try zip([
+      ZipFile("base.apk", try makeAPK(version: 7)),
+      ZipFile("Android/obb/\(playerPackage)/main.obb", Data([1])),
+      ZipFile("Android/obb/\(playerPackage)/patch.obb", Data([2])),
+    ])
+    try withFiles([("game.xapk", archive)]) { urls in
+      var items = try inspectedItems(urls)
+      let id = items[0].id
+      let partial = GameDataFailure(
+        reason: .cancelled, confirmed: 1, total: 2, file: "patch.obb", copied: ["main.obb"])
+      items.recordInstall(.incomplete(partial), for: id)
+      items.recordInstall(.rejected, for: id)
+      items.checkReceipt(for: id, installedVersion: 0)
+      #expect(items[0].lastCopy?.copied == ["main.obb"])
+      items.checkReceipt(for: id, installedVersion: 8)
+      #expect(items[0].lastCopy == nil)
+      #expect(items[0].result.message == InstallResult.rejected.message)
+    }
+  }
+
   @Test func onlyUnlistedReceiptsNeedAnAndroidLookup() throws {
     let other = "com.example.other"
     try withFiles([
@@ -211,11 +280,17 @@ struct InstallResultTests {
       items.recordInstall(.installed, for: original)
       items.recordInstall(.rejected, for: retry)
       items.recordInstall(.installed, for: items[2].id)
-      #expect(items.receiptsMissing(from: [other]) == [playerPackage: original])
-      #expect(items.receiptsMissing(from: [playerPackage, other]).isEmpty)
+      let listed = LauncherApp(owner: .attached, package: other, activity: ".Main", label: "Other")
+      let player = LauncherApp(
+        owner: .attached, package: playerPackage, activity: ".Main", label: "Player")
+      let missing = items.reconcileReceipts(with: [listed])
+      #expect(missing == [playerPackage: original])
+      let present = items.reconcileReceipts(with: [player, listed])
+      #expect(present.isEmpty)
 
-      items.clearReceipt(for: original)
-      #expect(items.receiptsMissing(from: [other]).isEmpty)
+      items.checkReceipt(for: original, installedVersion: nil)
+      let remaining = items.reconcileReceipts(with: [listed])
+      #expect(remaining.isEmpty)
       #expect(!items[0].result.complete)
       #expect(items[1].result.message == InstallResult.rejected.message)
       #expect(items[2].result.complete)
@@ -240,17 +315,18 @@ struct InstallResultTests {
       items.recordInstall(.incomplete(interrupted), for: first)
       items.recordInstall(.rejected, for: first)
       #expect(items[0].lastCopy?.copied == ["main.obb"])
-      #expect(items.receiptsMissing(from: []) == [playerPackage: first])
+      let missing = items.reconcileReceipts(with: [])
+      #expect(missing == [playerPackage: first])
 
       let installed = items.recordInstall(.incomplete(interrupted), for: second)
       #expect(installed == playerPackage)
       #expect(items[0].lastCopy == nil)
       #expect(items[0].result.message == nil)
-      items.clearReceipt(for: first)
+      items.checkReceipt(for: first, installedVersion: nil)
       #expect(items[1].lastCopy?.copied == ["main.obb"])
       #expect(!items[1].result.complete)
 
-      items.clearReceipt(for: second)
+      items.checkReceipt(for: second, installedVersion: nil)
       #expect(items[1].lastCopy == nil)
       #expect(items[1].result.message == nil)
     }

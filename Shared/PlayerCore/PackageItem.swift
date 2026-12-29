@@ -1,4 +1,5 @@
 import APKInspector
+import AppLaunchers
 import Foundation
 
 package struct PackageItem: Identifiable, Sendable {
@@ -56,23 +57,44 @@ package struct PackageItem: Identifiable, Sendable {
     archive === reviewed && !needsInspection(forSDK: sdk)
       && !reviewed.summary.compatibility(forSDK: sdk).contains(where: \.isBlocking)
   }
+
+  /// A different version disproves a receipt. The same version can't confirm
+  /// a new one because two installs can have different splits or game data.
+  fileprivate mutating func checkReceipt(installedVersion: Int64?) {
+    guard hasReceipt else { return }
+    if let installedVersion {
+      // Older guests and packages without a version code use zero.
+      guard let recorded = archive?.summary.versionCode, recorded > 0,
+        installedVersion > 0, recorded != installedVersion
+      else { return }
+    }
+    if result.complete || result.gameDataFailure != nil { result = .ready }
+    lastCopy = nil
+  }
 }
 
 extension Array where Element == PackageItem {
-  package func receiptsMissing(from listed: Set<String>) -> [String: UUID] {
+  /// Check listed apps and return the receipts that still need an app.info lookup.
+  package mutating func reconcileReceipts(with apps: [LauncherApp]) -> [String: UUID] {
+    guard contains(where: \.hasReceipt) else { return [:] }
+    // An app can have several launchers. Ignore conflicting version reports.
+    let versions = Dictionary(apps.lazy.map { ($0.package, $0.versionCode) }) { $0 == $1 ? $0 : 0 }
     var receipts = [String: UUID]()
-    for item in self where item.hasReceipt {
-      if let package = item.archive?.summary.packageName, !listed.contains(package) {
-        receipts[package] = item.id
+    for index in indices where self[index].hasReceipt {
+      guard let package = self[index].archive?.summary.packageName else { continue }
+      if let version = versions[package] {
+        self[index].checkReceipt(installedVersion: version)
+      } else {
+        receipts[package] = self[index].id
       }
     }
     return receipts
   }
 
-  package mutating func clearReceipt(for id: UUID) {
-    guard let index = firstIndex(where: { $0.id == id && $0.hasReceipt }) else { return }
-    self[index].result = .ready
-    self[index].lastCopy = nil
+  /// Pass nil only when Android confirmed the package is absent.
+  package mutating func checkReceipt(for id: UUID, installedVersion: Int64?) {
+    guard let index = firstIndex(where: { $0.id == id }) else { return }
+    self[index].checkReceipt(installedVersion: installedVersion)
   }
 
   /// Returns the package whose APKs Android confirmed, if any.

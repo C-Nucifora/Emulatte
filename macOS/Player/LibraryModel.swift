@@ -479,13 +479,14 @@ final class LibraryModel: ObservableObject {
         try Task.checkCancellation()
         cancelLaunches { !session.library.contains($0) }
         // Ask Android again for the icons of the apps that changed.
-        for app in settled.changed(in: session.library.map({ launcherApp($0) })) {
+        let launchers = session.library.map { launcherApp($0) }
+        for app in settled.changed(in: launchers) {
           iconResults.forget(app.package)
         }
         // A launcher removal can proceed while we check launcherless packages.
         refreshState = .idle
         syncLaunchers(confirming: missing)
-        await reconcileReceipts()
+        await reconcileReceipts(with: launchers)
       } catch is CancellationError {
         return
       } catch {
@@ -505,14 +506,15 @@ final class LibraryModel: ObservableObject {
     }
   }
 
-  private func reconcileReceipts() async {
+  private func reconcileReceipts(with launchers: [LauncherApp]) async {
     // Packages can disappear during replacement. The install refreshes the list again.
     guard installing == nil, let record = session.record, session.ready else { return }
-    let listed = Set(session.library.map(\.package))
-    let receipts = packages.receiptsMissing(from: listed)
-    let pending = appManagement.pendingRemovals.subtracting(listed)
-    for package in pending where receipts[package] == nil {
-      clearInstalledFlag(for: package)
+    let receipts = packages.isEmpty ? [:] : packages.reconcileReceipts(with: launchers)
+    if !appManagement.pendingRemovals.isEmpty {
+      let pending = appManagement.pendingRemovals.subtracting(launchers.lazy.map(\.package))
+      for package in pending where receipts[package] == nil {
+        clearInstalledFlag(for: package)
+      }
     }
 
     // The list only includes launchers. Ask Android before discarding a receipt.
@@ -523,18 +525,21 @@ final class LibraryModel: ObservableObject {
       guard current(), appManagement.supported else { return }
       guard packages.contains(where: { $0.id == id }) else { continue }
       let installation = settled.installation(of: package)
+      let version: Int64?
       do {
-        _ = try await record.guest.appInfo(package: package)
+        version = try await record.guest.appInfo(package: package).versionCode
       } catch GuestAppError.notInstalled {
-        guard current() else { return }
-        guard installation == settled.installation(of: package) else { continue }
-        packages.clearReceipt(for: id)
-        appManagement.pendingRemovals.remove(package)
+        version = nil
       } catch GuestAppError.unsupported {
         return
       } catch {
         // An inconclusive reply leaves the receipt for the next refresh.
+        continue
       }
+      guard current() else { return }
+      guard installation == settled.installation(of: package) else { continue }
+      packages.checkReceipt(for: id, installedVersion: version)
+      if version == nil { appManagement.pendingRemovals.remove(package) }
     }
   }
 
