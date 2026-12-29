@@ -562,9 +562,7 @@ public final class InputView: NSView, NSMenuItemValidation {
   func typeText(with event: NSEvent) -> Bool {
     let press = TextKeyRouter.Press(
       keyCode: event.keyCode, modifiers: event.modifierFlags, isRepeat: event.isARepeat)
-    let state = keyState(for: press.keyCode)
-    if state.isHeldAsKey && event.isARepeat { return false }
-    let route = TextKeyRouter.route(press, state)
+    let route = TextKeyRouter.route(press, keyState(for: press.keyCode))
     let typesNothing = TextKeyRouter.typesNothing(press)
     // Any other press ends Android's repeat of a held key. A letter reaches Android as text, so
     // a Backspace still held would go on and delete it. Touches are not keys and stay down.

@@ -1956,6 +1956,60 @@
       #expect(view.typing.textKeys.isEmpty)
     }
 
+    /// The first Return becomes a raw key. Typing H will release it, which
+    /// can move input again before the Mac knows where H belongs.
+    private func queueLetterAfterRawReturn(_ key: Int) throws -> NSEvent {
+      let us: LayoutKeys.Layout = try #require(LayoutKeys.Layout.named("com.apple.keylayout.US"))
+      view.passwordLayout = us
+      var raw = bank
+      raw.imeOptions = 1  // No editor action
+      focusEditor(raw)
+      #expect(view.sendKey(with: try press(kVK_Tab, "\t")))
+      let down = try press(key, key == kVK_Return ? "\r" : "\u{3}")
+      let letter = try press(kVK_ANSI_H, "x")
+      #expect(view.typeText(with: down))
+      #expect(view.typeText(with: letter))
+      view.keyUp(with: down)
+      view.keyUp(with: letter)
+      inputSettles()
+      #expect(channel.calls.isEmpty)
+      #expect(view.typing.isUnsure)
+      return down
+    }
+
+    @Test(arguments: [kVK_Return, kVK_ANSI_KeypadEnter])
+    func aSecondReturnCanRepeatBehindTheFirstRelease(key: Int) throws {
+      let down = try queueLetterAfterRawReturn(key)
+      #expect(view.typeText(with: down))
+      let characters = try #require(down.characters)
+      #expect(view.typeText(with: try press(key, characters, isRepeat: true)))
+      view.keyUp(with: down)
+      var next = bank
+      next.imeOptions = 5
+      focusEditor(next)
+      inputSettles()  // Return down
+      inputSettles()  // Return up
+      #expect(channel.calls == [.commit("h", 0), .action(5)])
+      focusEditor(bank)
+      inputSettles()
+      #expect(channel.calls == [.commit("h", 0), .action(5), .action(6)])
+      #expect(view.typing.textKeys.isEmpty)
+    }
+
+    @Test(arguments: [kVK_Return, kVK_ANSI_KeypadEnter])
+    func releasingReturnDuringReplayKeepsTheLetterOutOfTheInputMethod(key: Int) throws {
+      _ = try queueLetterAfterRawReturn(key)
+      focusEditor()
+      let before = channel.questions.count
+      inputSettles()
+      #expect(channel.questions.count == before + 1)
+      #expect(channel.calls.isEmpty)
+      focusEditor(bank)
+      inputSettles()
+      #expect(channel.calls == [.commit("h", 0)])
+      #expect(view.typing.textKeys.isEmpty)
+    }
+
     @Test func aGuestThatDoesNotSayGetsTheLayoutsLettersUnderSecureInput() throws {
       let clock = ManualClock()
       view.typing.delay = clock.delay

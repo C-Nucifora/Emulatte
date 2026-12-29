@@ -114,6 +114,29 @@ struct InputDoubtTests {
     #expect(done.values == ["repeat", "up"])
   }
 
+  @Test(arguments: ["answer", "timeout", "focus lost"])
+  func aReleaseDuringReplayCanMakeTheSameLetterWaitAgain(outcome: String) {
+    tab()
+    let original = typing.hold(waits: true) { [typing, done] in
+      typing.post(KeyGate.Key(code: 28, isDown: false))
+      let kept = typing.hold(waits: true) {
+        done.values.append(typing.typesPassword ? "layout" : "text")
+      }
+      #expect(kept)
+    }
+    let release = follow { [done] in done.values.append("up") }
+    #expect(original && release)
+    guestAnswers()
+    #expect(channel.questions == [1, 2])
+    #expect(done.values.isEmpty)
+    if outcome == "focus lost" { typing.focusLost() }
+    if outcome == "answer" { guestAnswers() }
+    clock.advance(by: TextTyping.holdPatience)
+    guestAnswers()
+    let first = outcome == "timeout" ? "layout" : "text"
+    #expect(done.values == (outcome == "focus lost" ? [] : [first, "up"]))
+  }
+
   @Test func anEditorActionCanMoveInputToo() {
     typing.editorChanged(search, restarted: false)
     typing.insert("\n", replacing: noRange)

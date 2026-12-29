@@ -414,7 +414,14 @@ final class TextTyping {
 
   /// An earlier press can change whether a queued repeat types into an editor.
   func hold(checking waits: @escaping () -> Bool, _ run: @escaping () -> Void) -> Bool {
-    guard !isReplaying, !held.isEmpty || (mustWait && waits()) else { return false }
+    if isReplaying {
+      // Releasing a raw key during replay can move input again. Keep the
+      // current press ahead of its release until the guest answers.
+      guard mustWait && waits() else { return false }
+      held.insert(Held(waits: waits, run: run), at: 0)
+      return true
+    }
+    guard !held.isEmpty || (mustWait && waits()) else { return false }
     held.append(Held(waits: waits, run: run))
     askWhetherSettled()
     if holdEnd == nil { startHold() }
