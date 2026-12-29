@@ -206,6 +206,8 @@ def parse_args(argv):
                        help="group the 2,400 text views in mac-commit under 50 layout nodes")
     views.add_argument("--mixed-views", action="store_const", dest="view_layout", const="mixed",
                        help="mix nested and flat siblings in the mac-commit text views")
+    views.add_argument("--nested-views", action="store_const", dest="view_layout", const="nested",
+                       help="put 1,600 mac-commit text views in 50 groups with nested rows")
     cases.add_argument("--burst", choices=("window", "manager"),
                        help="in mac-commit, type ten letters on one connection through 5702 or 5701")
     cases.add_argument("--frame-times", action="store_true",

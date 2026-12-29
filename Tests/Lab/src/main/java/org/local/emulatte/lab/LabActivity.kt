@@ -56,6 +56,7 @@ class LabActivity : ComponentActivity() {
             "views" -> setContentView(manyViews(this, animated,
                 grouped = intent.getBooleanExtra("grouped", false),
                 mixed = intent.getBooleanExtra("mixedViews", false),
+                nested = intent.getBooleanExtra("nestedViews", false),
                 token = intent.getIntExtra("typingToken", 0)))
             "long-text" -> setContentView(longText(this))
             "web", "web-list" -> {

@@ -45,8 +45,8 @@ final class ManyViewsTest {
         }
     }
 
-    private static String snapshot(boolean grouped, boolean mixed, int expected) {
-        VirtualIds ids = new VirtualIds(grouped, mixed, -1);
+    private static String snapshot(boolean grouped, boolean mixed, boolean nested, int expected) {
+        VirtualIds ids = new VirtualIds(grouped, mixed, nested, -1);
         assert ids.children(-2) == null && ids.children(expected - 5) == null;
         int[] roots = ids.children(-1);
         if (mixed) {
@@ -58,6 +58,18 @@ final class ManyViewsTest {
                 assert children.length == 50 && ids.children(children[0]).length == 49;
                 assert ids.firstLeaf(section) == 48 + 98 * i;
                 assert children[49] == 48 + 98 * i + 97;
+            }
+        } else if (nested) {
+            assert roots.length == 50 && ids.leafCount == 1_600;
+            for (int i = 0; i < roots.length; i++) {
+                int[] section = ids.children(roots[i]);
+                assert section.length == 12 && section[0] == i * 32 && section[1] == i * 32 + 1;
+                assert ids.firstLeaf(roots[i]) == i * 32 && ids.lastLeaf(roots[i]) == i * 32 + 31;
+                for (int j = 2; j < section.length; j++) {
+                    int[] row = ids.children(section[j]);
+                    assert row.length == 3 && ids.firstLeaf(section[j]) == row[0]
+                            && ids.lastLeaf(section[j]) == row[2];
+                }
             }
         } else if (grouped) {
             assert roots.length == 50;
@@ -75,17 +87,18 @@ final class ManyViewsTest {
         var tree = new A11yReader(bridge).read(7, new A11yRead(7));
         assert childReads + 1 == expected; // Include the root.
         assert siblingRequests == (mixed ? 22 : grouped ? 48 : 0);
-        assert !tree.truncated() && tree.nodes().size() == 2_404;
-        for (int i = 0; i < 2_400; i++) {
+        assert !tree.truncated() && tree.nodes().size() == ids.leafCount + 4;
+        for (int i = 0; i < ids.leafCount; i++) {
             assert tree.nodes().get(i + 4).node.key.view() == i;
         }
         return A11yJson.body(tree);
     }
 
     public static void main(String[] args) {
-        String flat = snapshot(false, false, 2_405);
-        assert flat.equals(snapshot(true, false, 2_455));
-        assert flat.equals(snapshot(false, true, 2_453));
-        assert flat.equals(snapshot(true, true, 2_453));
+        String flat = snapshot(false, false, false, 2_405);
+        assert flat.equals(snapshot(true, false, false, 2_455));
+        assert flat.equals(snapshot(false, true, false, 2_453));
+        assert flat.equals(snapshot(true, true, false, 2_453));
+        snapshot(false, false, true, 2_155);
     }
 }

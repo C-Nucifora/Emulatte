@@ -404,9 +404,16 @@ def measure(cases, displays):
     summary = reads(log, displays)
     if layout:
         # An older lab APK silently ignores the intent extra. Verify every display.
-        count = {"grouped": 2455, "mixed": 2453}[layout]
-        seen = {int(display) for display in re.findall(rf"(?m)^(\d+) viewsRead {count}$", log)}
-        require(seen.issuperset(displays), f"Expected {count:,} views on each display with --{layout}-views")
+        def on_each_display(counter, value):
+            seen = re.findall(rf"(?m)^(\d+) {counter} {value}$", log)
+            return set(map(int, seen)).issuperset(displays)
+
+        count = {"grouped": 2455, "mixed": 2453, "nested": 2155}[layout]
+        require(on_each_display("viewsRead", count),
+                f"Expected {count:,} views on each display with --{layout}-views")
+        if layout == "nested":
+            require(on_each_display("nodesSent", 1604),
+                    "Expected 1,604 snapshot nodes on each display with --nested-views")
         summary[layout + "Views"] = True
     active = reads(log, displays[:1])
     profiles = read_profiles(log, displays)

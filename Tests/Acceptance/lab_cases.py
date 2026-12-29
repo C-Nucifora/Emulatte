@@ -165,7 +165,7 @@ def launch_command(display, kind, revealed=False, animated=False, signup=False, 
         if typing_token is not None:
             command += ["--ei", "typingToken", str(typing_token)]
         if layout:
-            extra = {"grouped": "grouped", "mixed": "mixedViews"}[layout]
+            extra = {"grouped": "grouped", "mixed": "mixedViews", "nested": "nestedViews"}[layout]
             command += ["--ez", extra, "true"]
     return command
 

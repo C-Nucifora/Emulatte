@@ -9,15 +9,17 @@ public final class VirtualIds {
     private static final int GROUP_SIZE = 48;
     private static final int[] EMPTY = {};
 
+    public final int leafCount;
     private final int host;
     private final int[] roots;
     private final int[][] groups;
-    private final int[] mixedParents;
+    private final int[] parents;
 
-    /** Mixed takes precedence if both extras are set. */
-    public VirtualIds(boolean grouped, boolean mixed, int host) {
+    /** If extras overlap, mixed takes precedence over grouped, then nested. */
+    public VirtualIds(boolean grouped, boolean mixed, boolean nested, int host) {
         this.host = host;
         if (mixed) {
+            leafCount = COUNT;
             // Each section starts with a 50-node subtree (layout + 49 leaves), then 49 siblings.
             // Put the 48 spare leaves first so the initial prefetch can't take all 24 sections.
             int half = 49;
@@ -33,39 +35,66 @@ public final class VirtualIds {
                         IntStream.range(middle, middle + half)).toArray();
                 groups[sections + i] = IntStream.range(first, middle).toArray();
             }
-            mixedParents = new int[COUNT + groups.length];
-            Arrays.fill(mixedParents, host);
+        } else if (nested && !grouped) {
+            // Prefetching siblings after two leaves can skip the rows' descendants.
+            int sections = 50;
+            int rows = 10;
+            int size = 2 + rows * 3;
+            leafCount = sections * size;
+            roots = IntStream.range(leafCount, leafCount + sections).toArray();
+            groups = new int[sections * (1 + rows)][];
+            for (int i = 0; i < sections; i++) {
+                int first = i * size;
+                int row = sections + i * rows;
+                groups[i] = IntStream.concat(IntStream.range(first, first + 2),
+                        IntStream.range(leafCount + row, leafCount + row + rows)).toArray();
+                for (int j = 0; j < rows; j++) {
+                    int start = first + 2 + j * 3;
+                    groups[row + j] = IntStream.range(start, start + 3).toArray();
+                }
+            }
+        } else {
+            leafCount = COUNT;
+            parents = EMPTY;
+            groups = new int[grouped ? COUNT / GROUP_SIZE : 0][];
+            roots = grouped ? IntStream.range(COUNT, COUNT + groups.length).toArray()
+                            : IntStream.range(0, COUNT).toArray();
             for (int i = 0; i < groups.length; i++) {
-                for (int child : groups[i]) mixedParents[child] = COUNT + i;
+                int first = i * GROUP_SIZE;
+                groups[i] = IntStream.range(first, first + GROUP_SIZE).toArray();
             }
             return;
         }
-        mixedParents = EMPTY;
-        groups = new int[grouped ? COUNT / GROUP_SIZE : 0][];
-        roots = grouped ? IntStream.range(COUNT, COUNT + groups.length).toArray()
-                        : IntStream.range(0, COUNT).toArray();
+        parents = new int[leafCount + groups.length];
+        Arrays.fill(parents, host);
         for (int i = 0; i < groups.length; i++) {
-            int first = i * GROUP_SIZE;
-            groups[i] = IntStream.range(first, first + GROUP_SIZE).toArray();
+            for (int child : groups[i]) parents[child] = leafCount + i;
         }
     }
 
     /** Return null for an unknown ID, an empty array for a leaf. */
     public int[] children(int id) {
         if (id == host) return roots;
-        if (id >= 0 && id < COUNT) return EMPTY;
-        if (id >= COUNT && id < COUNT + groups.length) return groups[id - COUNT];
+        if (id >= 0 && id < leafCount) return EMPTY;
+        if (id >= leafCount && id < leafCount + groups.length) return groups[id - leafCount];
         return null;
     }
 
     public int parent(int id) {
-        if (id >= 0 && id < mixedParents.length) return mixedParents[id];
-        return groups.length > 0 && id >= 0 && id < COUNT ? COUNT + id / GROUP_SIZE : host;
+        if (id >= 0 && id < parents.length) return parents[id];
+        return groups.length > 0 && id >= 0 && id < leafCount ? leafCount + id / GROUP_SIZE : host;
     }
 
-    /** Only the first child of a layout can itself be a layout. */
     public int firstLeaf(int id) {
-        while (id >= COUNT) id = groups[id - COUNT][0];
+        while (id >= leafCount) id = groups[id - leafCount][0];
+        return id;
+    }
+
+    public int lastLeaf(int id) {
+        while (id >= leafCount) {
+            int[] children = groups[id - leafCount];
+            id = children[children.length - 1];
+        }
         return id;
     }
 }

@@ -13,7 +13,6 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
-import org.local.emulatte.lab.VirtualIds.COUNT
 
 private const val COLUMNS = 40
 
@@ -24,7 +23,9 @@ private val TEXT = "語".repeat(144)
  * A button, a field and as many text views as the guest reads, all on screen. The line at the top
  * changes ten times a second for two seconds of every three, so the guest also gets quiet moments.
  */
-fun manyViews(context: Context, animated: Boolean, grouped: Boolean, mixed: Boolean, token: Int) = LinearLayout(context).apply {
+fun manyViews(
+    context: Context, animated: Boolean, grouped: Boolean, mixed: Boolean, nested: Boolean, token: Int
+) = LinearLayout(context).apply {
     orientation = LinearLayout.VERTICAL
     fitsSystemWindows = true
     var clicks = 0
@@ -40,7 +41,7 @@ fun manyViews(context: Context, animated: Boolean, grouped: Boolean, mixed: Bool
         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         isSingleLine = true
     })
-    addView(VirtualViews(context, grouped, mixed), LinearLayout.LayoutParams(-1, 0, 1f))
+    addView(VirtualViews(context, grouped, mixed, nested), LinearLayout.LayoutParams(-1, 0, 1f))
     if (animated) {
         var tick = 0
         line.post(object : Runnable {
@@ -76,13 +77,15 @@ private class TypingField(context: Context, private val token: Int) : EditText(c
 }
 
 /** One view that describes thousands. Real ones would not fit in this app fifteen times over. */
-private class VirtualViews(context: Context, grouped: Boolean, mixed: Boolean) : View(context) {
+private class VirtualViews(
+    context: Context, grouped: Boolean, mixed: Boolean, nested: Boolean
+) : View(context) {
     init {
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
     }
 
     private val provider = object : AccessibilityNodeProvider() {
-        private val ids = VirtualIds(grouped, mixed, HOST_VIEW_ID)
+        private val ids = VirtualIds(grouped, mixed, nested, HOST_VIEW_ID)
 
         override fun createAccessibilityNodeInfo(id: Int): AccessibilityNodeInfo? {
             val children = ids.children(id) ?: return null
@@ -95,7 +98,7 @@ private class VirtualViews(context: Context, grouped: Boolean, mixed: Boolean) :
             }
             val at = IntArray(2)
             host.getLocationOnScreen(at)
-            val rows = COUNT / COLUMNS
+            val rows = ids.leafCount / COLUMNS
             val rowHeight = maxOf(1, host.height / rows)
             fun top(child: Int) = at[1] + child / COLUMNS * host.height / rows
             return AccessibilityNodeInfo(host, id).apply {
@@ -114,7 +117,7 @@ private class VirtualViews(context: Context, grouped: Boolean, mixed: Boolean) :
                     className = LinearLayout::class.java.name
                     for (child in children) addChild(host, child)
                     setBoundsInScreen(Rect(at[0], top(ids.firstLeaf(id)), at[0] + host.width,
-                        top(children.last()) + rowHeight))
+                        top(ids.lastLeaf(id)) + rowHeight))
                 }
             }
         }

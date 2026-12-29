@@ -155,7 +155,7 @@ class CasesTest(unittest.TestCase):
             read = "freshRead" if panel.count % 2 else "cachedRead"
             self.trace.extend(f"{peer.display} {row}" for row in (
                 f"{read} {100 * (panel.count + 1)}", f"viewsRead {panel.views_read}",
-                "nodesSent 2403",
+                f"nodesSent {panel.nodes_sent}",
                 f"heapKB {80_000 if panel.count == 3 else 10_000}"))
             self.trace.append("99 cachedRead 9000")
             self.trace.extend([f"{peer.display} budgetWait {peer.display * 10}",
@@ -321,8 +321,11 @@ class CasesTest(unittest.TestCase):
                         panel.editor = panel.display == display
                         if panel.editor:
                             self.views[display] = panel
-                            panel.views_read = {("--ez", "grouped", "true"): 2455,
-                                                ("--ez", "mixedViews", "true"): 2453}.get(parts[-3:], 2404)
+                            panel.views_read, panel.nodes_sent = {
+                                ("--ez", "grouped", "true"): (2455, 2403),
+                                ("--ez", "mixedViews", "true"): (2453, 2403),
+                                ("--ez", "nestedViews", "true"): (2155, 1604),
+                            }.get(parts[-3:], (2404, 2403))
                             panel.count, panel.focus = 0, 3
                             panel.package, panel.text = lab_cases.PACKAGE, ""
                 if self.kind == "blank":
@@ -1086,7 +1089,7 @@ class CasesTest(unittest.TestCase):
                 peer.reply(dict(event="editor", display=panel.display, package=panel.package,
                                 password=False, restart=True))
                 # A prepared but unchanged read sends no snapshot.
-                self.trace.append(f"{panel.display} nodesSent 2403")
+                self.trace.append(f"{panel.display} nodesSent {panel.nodes_sent}")
             result = operation(peer, request)
             if request["seq"] == 3:
                 # Report a cut on every display, then recover before the next click.
@@ -1134,7 +1137,36 @@ class CasesTest(unittest.TestCase):
             self.assertEqual(row["viewsRead"]["largest"], 2453)
         self.assertTrue(all(panel.views_read == 2453 for panel in self.views.values()))
 
-    def test_grouped_views_rejects_a_flat_fixture_on_even_one_panel(self):
+    def test_nested_views_reach_each_panel_only_for_mac_commit(self):
+        self.assertNotIn("--ez nestedViews", self.preview("mac-commit"))
+        plan = self.preview("mac-commit", "--nested-views")
+        self.assertEqual(plan.count("--ez nestedViews true"), 2)
+        self.assertNotIn("--ez grouped", plan)
+        self.assertNotIn("--ez mixedViews", plan)
+        for options in (("limits",), ("mac-commit", "--mixed-views"), ("mac-commit", "--grouped-views")):
+            with self.subTest(options=options), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.preview(*options, "--nested-views")
+        rows = [r for r in self.mac_commits("--nested-views") if r.get("event") == "mac-commit"]
+        self.assertEqual([r["windows"] for r in rows], [1, 15])
+        for row in rows:
+            self.assertTrue(row["nestedViews"])
+            self.assertNotIn("groupedViews", row)
+            self.assertNotIn("mixedViews", row)
+            self.assertEqual(row["viewsRead"]["largest"], 2155)
+            self.assertEqual(row["nodesSent"]["largest"], 1604)
+        self.assertTrue(all(panel.views_read == 2155 for panel in self.views.values()))
+
+    def test_nested_views_reject_the_wrong_snapshot_size_on_one_panel(self):
+        def short_snapshot(peer):
+            if len(self.sim.screens) > 1 and peer.display == self.sim.screens[2].display:
+                self.views[peer.display].nodes_sent = 1603
+            self.tree(peer)
+
+        with patch.object(self.sim, "tree", short_snapshot):
+            with self.assertRaisesRegex(ValueError, "1,604 snapshot nodes"):
+                self.mac_commits("--nested-views")
+
+    def test_view_layout_rejects_a_flat_fixture_on_even_one_panel(self):
         start = lab_limits.launch_command
 
         def old_fixture(display, *args, **options):
@@ -1142,9 +1174,10 @@ class CasesTest(unittest.TestCase):
                 options.pop("layout", None)
             return start(display, *args, **options)
 
-        with patch.object(lab_limits, "launch_command", old_fixture):
-            with self.assertRaisesRegex(ValueError, "2,455 views"):
-                self.mac_commits("--grouped-views")
+        for option, expected in (("--grouped-views", "2,455 views"), ("--nested-views", "2,155 views")):
+            with self.subTest(option=option), patch.object(lab_limits, "launch_command", old_fixture):
+                with self.assertRaisesRegex(ValueError, expected):
+                    self.mac_commits(option)
 
     def test_mixed_views_rejects_a_grouped_fixture(self):
         start = lab_limits.launch_command

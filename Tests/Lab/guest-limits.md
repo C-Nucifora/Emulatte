@@ -624,6 +624,13 @@ and animation progress on every display. Compare child lookup time in
 `readProfileNs` alongside the click, focus and text times. A result on a
 grouped tree only tells us about apps with that structure.
 
+To test sibling prefetch on a row, add `--nested-views` to `cases mac-commit`.
+Each of 50 groups starts with two text views followed by ten rows of three.
+The guest reads the 550 layouts but omits them from the snapshot. Before
+reporting `nestedViews`, the runner checks for 2,155 `viewsRead` and 1,604
+`nodesSent` on each display. Check for cuts after startup and compare timings
+separately because this run has 1,600 text views.
+
 ### Focus and text on 28 December 2026
 
 On an M3 Pro, four fresh Android 17 guests ran the same `mac-commit` case.
