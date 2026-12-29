@@ -108,7 +108,7 @@ final class NotificationRelay: NSObject, ObservableObject, UNUserNotificationCen
 
   /// Call only from a user's click. This can show the macOS permission prompt.
   func enable(showAndroid: @escaping @MainActor () throws -> Void) {
-    guard !enabled, task == nil else { return }
+    guard !enabled else { return }
     guard let guest = session?.guest else {
       status = Self.offline
       return
@@ -121,9 +121,7 @@ final class NotificationRelay: NSObject, ObservableObject, UNUserNotificationCen
       status = "Open the Emulatte app to use notifications."
       return
     }
-    status = "Checking notification access…"
-    let run = run
-    task = Task {
+    beginEnabling { [self] run in
       do {
         guard try await Self.requestAuthorization() else {
           if run == self.run { turnOff(Self.macAccess) }
@@ -146,10 +144,7 @@ final class NotificationRelay: NSObject, ObservableObject, UNUserNotificationCen
           let saved = RecoveredSettings.withUserAction {
             InstancePreferences.setSharing(true, for: instance, key: Self.instancesKey)
           }
-          guard saved else {
-            status = Self.off
-            return
-          }
+          guard saved else { return }
         }
         follow(guest)
       } catch {
@@ -166,6 +161,21 @@ final class NotificationRelay: NSObject, ObservableObject, UNUserNotificationCen
         }
       }
     }
+  }
+
+  @discardableResult
+  func beginEnabling(_ check: @escaping @MainActor (UUID) async -> Void) -> Task<Void, Never>? {
+    guard task == nil else { return nil }
+    status = "Checking notification access…"
+    let run = run
+    task = Task {
+      await check(run)
+      // A failed save leaves this run in place. Let Turn On try again.
+      guard run == self.run else { return }
+      task = nil
+      status = Self.off
+    }
+    return task
   }
 
   func disable() {
