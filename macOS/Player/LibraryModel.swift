@@ -206,8 +206,8 @@ final class LibraryModel: ObservableObject {
       }
     }
     session.onShowLibrary = { [weak self] in self?.configure() }
-    session.onRejectedLauncher = { [weak self] process, launcher in
-      self?.replace(process, launcher: launcher)
+    session.onRejectedLauncher = { [weak self] process, launcher, retry in
+      self?.replace(process, launcher: launcher, retry: retry)
     }
     session.onAcceptedLauncher = { [weak self] launcher in
       self?.rebuilt.remove(launcher.path)

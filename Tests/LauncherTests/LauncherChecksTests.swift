@@ -1,4 +1,5 @@
 import AppLaunchers
+import Foundation
 import Testing
 
 @Suite("Launcher checks")
@@ -25,6 +26,19 @@ struct LauncherChecksTests {
     _ = checks.receive("wake", from: "notes", pid: 7)
     checks.forget("notes", pid: 7)
     #expect(checks.finish("notes", pid: 7, accepted: true) == nil)
+  }
+
+  @Test func aRepairCanOnlyRetryTheOriginalSession() throws {
+    let session = UUID()
+    let library = try #require(LauncherRetry(session: session, isRunning: true))
+    #expect(library.arguments(current: session) == ["--session", session.uuidString])
+    #expect(library.arguments(current: nil) == nil)
+    #expect(library.arguments(current: UUID()) == nil)
+    let dock = try #require(LauncherRetry(session: nil, isRunning: true))
+    #expect(dock.arguments(current: nil) == [])
+    #expect(dock.arguments(current: session) == [])
+    #expect(LauncherRetry(session: session, isRunning: false) == nil)
+    #expect(LauncherRetry(session: nil, isRunning: false) == nil)
   }
 
   @Test mutating func aReusedProcessNumberStartsOver() {

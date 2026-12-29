@@ -1,5 +1,23 @@
 import Foundation
 
+/// A launcher that quit during its check must stay closed.
+public struct LauncherRetry: Sendable {
+  private let session: UUID?
+
+  public init?(session: UUID?, isRunning: Bool) {
+    guard isRunning else { return nil }
+    self.session = session
+  }
+
+  /// A Dock open can start Android. A library open still belongs to its original
+  /// session, even if Android stops after we hand the retry to Launch Services.
+  public func arguments(current: UUID?) -> [String]? {
+    guard let session else { return [] }
+    guard session == current else { return nil }
+    return ["--session", session.uuidString]
+  }
+}
+
 /// Remembers the tamper check of each process that says it is a launcher.
 ///
 /// A check reads whole files, so it runs elsewhere and once for each process.

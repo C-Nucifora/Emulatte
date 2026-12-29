@@ -151,7 +151,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   /// left, and nothing may start or change an instance during that.
   var quitPending = false
   var onPause: ((Bool) -> Void)?
-  var onRejectedLauncher: ((NSRunningApplication, URL) -> Void)?
+  var onRejectedLauncher: ((NSRunningApplication, URL, LauncherRetry) -> Void)?
   var onAcceptedLauncher: ((URL) -> Void)?
 
   private var plan: RuntimePlan?
@@ -470,7 +470,11 @@ final class RuntimeManager: NSObject, ObservableObject {
       guard let self, let waited = self.checks.finish(source, pid: pid, accepted: owner != nil)
       else { return }
       guard let owner else {
-        onRejectedLauncher?(source, bundle)
+        guard let first = waited.first,
+          let retry = LauncherRetry(
+            session: first.request.session, isRunning: !source.isTerminated && first.isRunning)
+        else { return }
+        onRejectedLauncher?(source, bundle, retry)
         return
       }
       owners[pid] = owner

@@ -424,7 +424,7 @@ extension LibraryModel {
   /// It may only be out of date, so rebuild it and open the new one, but only
   /// once. If that one fails as well, opening it again would never end. The
   /// count starts over when a launcher at the same place passes.
-  func replace(_ process: NSRunningApplication, launcher: URL) {
+  func replace(_ process: NSRunningApplication, launcher: URL, retry: LauncherRetry) {
     let isFirst = rebuilt.insert(launcher.path).inserted
     Task {
       do {
@@ -440,12 +440,14 @@ extension LibraryModel {
           if let fresh, fresh.changed { AppLauncher.announce(fresh.url) }
           return fresh
         }
+        guard let arguments = retry.arguments(current: session.record?.id) else { return }
         guard isFirst, process.isTerminated, let fresh else {
           throw PlayerError(
             "Emulatte refused a launcher that does not match its own. In Emulatte, click Applications in the sidebar, then double-click the app.")
         }
-        _ = try await NSWorkspace.shared.openApplication(
-          at: fresh.url, configuration: NSWorkspace.OpenConfiguration())
+        let launch = NSWorkspace.OpenConfiguration()
+        launch.arguments = arguments
+        _ = try await NSWorkspace.shared.openApplication(at: fresh.url, configuration: launch)
       } catch {
         self.error = LibraryFailure(
           "Couldn’t reopen the app launcher", error.localizedDescription, recovery: .page(.apps))
