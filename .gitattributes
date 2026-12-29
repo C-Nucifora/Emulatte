@@ -9,4 +9,6 @@ ThirdParty/Android/U-Boot/** -text
 ThirdParty/Android/Kernel/LICENSES/exceptions/Linux-syscall-note whitespace=-blank-at-eof
 # Weston's COPYING has one space on line 6.
 ThirdParty/Android/Terminal/Weston/COPYING whitespace=-blank-at-eol
+# The Rust toolchain's generated copyright page indents empty lines.
+ThirdParty/Android/Terminal/Rust/COPYRIGHT-library.html whitespace=-blank-at-eol
 ThirdParty/Android/U-Boot/Licenses/Exceptions whitespace=-blank-at-eof

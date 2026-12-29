@@ -139,6 +139,13 @@ class NoticeTests(unittest.TestCase):
             "ThirdParty/Android/Kernel/LICENSES/exceptions/Linux-syscall-note",
             "ThirdParty/Android/Kernel/Microdroid/GPL-2.0", "ThirdParty/Android/Kernel/virtio-media/LICENSE",
             "ThirdParty/Android/Terminal/NOTICE", "ThirdParty/Android/Terminal/AVF/NOTICE",
+            "ThirdParty/Android/Terminal/Frameworks/NOTICE",
+            "ThirdParty/Android/Terminal/Rust/COPYRIGHT-library.html",
+            "ThirdParty/Android/Terminal/Rust/NOTICE",
+            "ThirdParty/Android/Terminal/Rust/Unicode-3.0.txt",
+            "ThirdParty/Android/Terminal/Rust/compiler-builtins/LICENSE.txt",
+            "ThirdParty/Android/Terminal/Rust/compiler-builtins/libm/LICENSE.txt",
+            "ThirdParty/Android/Terminal/Rust/crates/NOTICE",
             "ThirdParty/Android/Terminal/Weston/COPYING", "ThirdParty/Android/Terminal/musl/COPYRIGHT",
             "ThirdParty/Android/U-Boot/LICENSE", "ThirdParty/Android/U-Boot/Licenses/README",
             "ThirdParty/Android/U-Boot/Licenses/Exceptions", "ThirdParty/Android/U-Boot/Licenses/gpl-2.0.txt",
@@ -168,6 +175,21 @@ class NoticeTests(unittest.TestCase):
         notice = data[start:data.index(b"\n\n", start) + 1]
         self.assertEqual(hashlib.sha256(notice).hexdigest(),
                          "8489e404c9870601301717f2423d430304ae6025a191a58c46709c6c512c845a")
+
+    def test_guest_credits_preserve_separate_licences_and_attributions(self):
+        root = ROOT / "ThirdParty/Android/Terminal/Rust"
+        runtime = (root / "NOTICE").read_bytes()
+        self.assertIn(b"Copyright 2015 Andrew Gallant, bluss and Nicolas Koch", runtime)
+        self.assertIn(b"Copyright (c) 2016 Amanieu d'Antras", runtime)
+        self.assertIn(b"Copyright (c) 2014 Alex Crichton", runtime)
+        self.assertIn(b"LLVM-exception", (root / "compiler-builtins/LICENSE.txt").read_bytes())
+        crates = (root / "crates/NOTICE").read_bytes()
+        queue = crates.split(b"crates/futures-channel/LICENSE-BSD-2-Clause\n\n", 1)[1]
+        queue = queue.split(b"\ncrates/zerocopy/LICENSE-BSD\n", 1)[0]
+        self.assertEqual(hashlib.sha256(queue).hexdigest(),
+                         "644159c9763b40492e346c18657888b31050e903ea6d663dd8ca8a0f33f64387")
+        self.assertIn(b"Copyright 2023 The Fuchsia Authors", crates)
+        self.assertEqual(crates.count(b"Copyright (c) Hanno Braun and contributors"), 2)
 
     def test_bootloader_notices_preserve_the_sparse_image_licence_verbatim(self):
         data = (ROOT / "ThirdParty/Android/U-Boot/NOTICE").read_bytes()
@@ -199,6 +221,9 @@ class NoticeTests(unittest.TestCase):
                      "ThirdParty/Android/Kernel/NOTICE", "ThirdParty/Android/U-Boot/Licenses/gpl-2.0.txt",
                      "ThirdParty/Android/Terminal/NOTICE", "ThirdParty/Android/Terminal/AVF/NOTICE",
                      "ThirdParty/Android/Terminal/Weston/COPYING", "ThirdParty/Android/Terminal/musl/COPYRIGHT",
+                     "ThirdParty/Android/Terminal/Frameworks/NOTICE", "ThirdParty/Android/Terminal/Rust/NOTICE",
+                     "ThirdParty/Android/Terminal/Rust/crates/NOTICE",
+                     "ThirdParty/Android/Terminal/Rust/compiler-builtins/LICENSE.txt",
                      "ThirdParty/Android/U-Boot/NOTICE", "ThirdParty/Android/U-Boot/libxbc/COPYING"):
             self.assertIn(name, notices.SUPPLEMENTS)
             with self.subTest(name=name), patch.dict(notices.SUPPLEMENTS, {name: "0" * 64}):

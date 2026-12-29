@@ -39,3 +39,13 @@ musl/COPYRIGHT comes from Android external/musl at
 c2f20d4cea847d485c2921e289bfc30ccc28c204. The exact guest build manifest
 is still missing. Check that revision and the additional source notices
 for each linked component before distributing the media.
+
+Android Terminal uses three Binder shared libraries and Rust Binder code.
+Frameworks/NOTICE comes from Android frameworks/native at
+593e3052380a5890d9c5fcefcda1e7275f6a2c01. The upstream notice covers
+other parts of that source tree as well. See AVF/NOTICE for the Android
+virtualisation service, guest helpers and generated interfaces.
+
+Rust/NOTICE lists the compiler and standard library notices for
+linux_vm_manager. Rust/crates/NOTICE covers candidate dependencies
+from two public source snapshots close to the guest build.

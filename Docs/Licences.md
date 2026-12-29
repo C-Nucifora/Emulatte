@@ -319,8 +319,25 @@ for review. Confirm the guest revision and check individual source notices. The
 [runtime build](https://android.googlesource.com/platform/external/musl/+/c2f20d4cea847d485c2921e289bfc30ccc28c204/Android.bp#231)
 also links Bionic and LLVM code. The
 [manager build](https://android.googlesource.com/platform/packages/modules/Virtualization/+/52a278e3355aeffb1bd87e355a17a76a75d228a6/guest/linux_vm_manager/Android.bp)
-prefers Rust libraries linked into the executable. Check the notices for
-those libraries separately from the shared objects.
+prefers Rust libraries linked into the executable.
+
+The manager's ELF comment identifies Rust 1.96.0-dev, Android toolchain
+build 15669187. The [Rust notices](../ThirdParty/Android/Terminal/Rust/NOTICE)
+include the standard library copyright page, Unicode terms, compiler
+support code and library credits from the
+[toolchain sources](https://android.googlesource.com/platform/prebuilts/rust-toolchain/linux-musl-x86/+/b87065e0f940d525c25442427cee3e446156ae44/1.96.0/).
+The [frameworks notice](../ThirdParty/Android/Terminal/Frameworks/NOTICE)
+comes from [Android's Binder source tree](https://android.googlesource.com/platform/frameworks/native/+/593e3052380a5890d9c5fcefcda1e7275f6a2c01/NOTICE).
+
+There are 60 Rust compilation units under 58 names in the manager's
+ELF file symbols. Both `cfg_if` and `libc` occur twice. Of those 58 names,
+35 match [candidate crates](../ThirdParty/Android/Terminal/Rust/crates/NOTICE)
+whose source trees agree between public builds
+[16031245](https://android.googlesource.com/platform/external/rust/android-crates-io/+/8e7ea0ff49cf1ce2566a92cff8c1661f3cfa93b0/crates/)
+and [16044224](https://android.googlesource.com/platform/external/rust/android-crates-io/+/35d2ede1b24037a3a2407dfcae0384facc0ae153/crates/).
+The export includes the separate BSD notice for the queue in
+`futures-channel`. File symbols alone cannot identify the exact versions
+or all the dependencies linked into the executable.
 
 The [phone software bill of materials](https://ci.android.com/builds/submitted/17174557/aosp_cf_arm64_only_phone-userdebug/latest/sbom/sbom.spdx.json)
 has no entry for `cidata` or `linux_vm_manager`. Obtain the matching guest

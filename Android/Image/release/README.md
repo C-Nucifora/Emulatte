@@ -779,7 +779,9 @@ before distributing the full image.
 
 The [Terminal notices](../../../ThirdParty/Android/Terminal/NOTICE) cover
 the Android guest setup files and two systemd units adapted from Weston.
-The export also includes a candidate musl copyright file. Check the exact
+The export also includes notices for the Rust standard library, compiler
+support code and Unicode data, plus candidate notices for musl, Binder
+and 35 Rust dependencies of the Linux guest manager. Check the exact
 [guest runtime and linked libraries](../../../Docs/Licences.md#android-terminal-guest-media)
 before distributing the media.
 

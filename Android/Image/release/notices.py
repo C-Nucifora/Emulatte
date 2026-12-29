@@ -47,8 +47,22 @@ SUPPLEMENTS = {
     "ThirdParty/Android/Kernel/Microdroid/GPL-2.0": "f6b78c087c3ebdf0f3c13415070dd480a3f35d8fc76f3d02180a407c1c812f79",
     "ThirdParty/Android/Kernel/NOTICE": "5c715514e39ddcfe7ea31e1dbe5264c4c17fa906a6f8d7290731ad5e4555a80a",
     "ThirdParty/Android/Kernel/virtio-media/LICENSE": "3b8f1d358534badfd256d93143899d4d6ed5923ffe5b2a38fb8d464049cda6d1",
-    "ThirdParty/Android/Terminal/NOTICE": "020af67f493a9b86b3d1b8bdf9444881b4d0bb1f5d0463caacb284e08efa244f",
+    "ThirdParty/Android/Terminal/NOTICE": "4e09a9a4051de0d6b6d149a1efc88452f7c8f4be4a71c9c71f44dcdb3d6d96e0",
     "ThirdParty/Android/Terminal/AVF/NOTICE": "92f989d8bfd76f9593157e805642fbc4929a375445dfa4fec688a970523e89ff",
+    "ThirdParty/Android/Terminal/Frameworks/NOTICE":
+        "5f28c11f8b1b3f97b9d42c74b85371ebf4127f241b799279bcecd69f7ee542dc",
+    "ThirdParty/Android/Terminal/Rust/COPYRIGHT-library.html":
+        "592ea218c47b2b50c8d8c53bf44512856fc93942e6686cca55e64311363681c0",
+    "ThirdParty/Android/Terminal/Rust/NOTICE":
+        "2ec3d6335e2f06fa809447ccc9262c90295485a1b3da8323674505161eaef497",
+    "ThirdParty/Android/Terminal/Rust/Unicode-3.0.txt":
+        "f5062c9a188d81dfe66b56db4182dcf9e4b17c0d9b0d311a8e20b3a1b075c443",
+    "ThirdParty/Android/Terminal/Rust/compiler-builtins/LICENSE.txt":
+        "ab6eec6caf0fa5775e411c7a8bc6a45c4ef2956b0980b157ab74fc5cd62a928b",
+    "ThirdParty/Android/Terminal/Rust/compiler-builtins/libm/LICENSE.txt":
+        "3823dda7cf046602f4b4e77ec8e227863dc4736037cc85bb33d9f19febe16bb7",
+    "ThirdParty/Android/Terminal/Rust/crates/NOTICE":
+        "ad9184594e0f476c9f30556d40b9875f42974dbd38cfc794807247f57e63ad2e",
     "ThirdParty/Android/Terminal/Weston/COPYING": "fdb65868f65d0fbdb05c2d3b779e10ce9969fa0c4b9262ba4f260e87086ab860",
     "ThirdParty/Android/Terminal/musl/COPYRIGHT": "b870108ec5e7790e9f9919064f1b9421d62d5f9b0e6c230c6adf7ea2da62e97b",
     "ThirdParty/Android/U-Boot/LICENSE": "7e354ab349b7c11f1fe93639c3096bfe2bb4591659caaa712e2ee101299cf1d4",
