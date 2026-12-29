@@ -199,7 +199,30 @@ The [kernel and bootloader notices](../ThirdParty/Android/Boot.md) preserve the 
 
 Use the kernel build's [manifest](https://ci.android.com/builds/submitted/16041044/kernel_aarch64/1/raw/manifest_16041044.xml) for all 58 projects. The Android platform manifest selects a different revision of `virtio-media`. Preserve the [kernel](https://ci.android.com/builds/submitted/16041044/kernel_aarch64/1/raw/BUILD_INFO) and [virtual-device](https://ci.android.com/builds/submitted/16041044/kernel_virt_aarch64/1/raw/BUILD_INFO) build commands, module lists and toolchain pins.
 
-The [generated kernel configuration](https://ci.android.com/builds/submitted/16041044/kernel_aarch64/1/raw/kernel_aarch64_dot_config) has SHA-256 `8ecb5ed3a03159b694332948739c6f8333a7abcd649da770394b9946979d1831`. It matched `META/kernel_configs.txt`, the configuration embedded in `BOOT/kernel` and the one in the finished `boot.img`. We have yet to verify the expanded virtual-device configuration or rebuild the kernel and modules from source.
+The [generated kernel configuration](https://ci.android.com/builds/submitted/16041044/kernel_aarch64/1/raw/kernel_aarch64_dot_config) has SHA-256 `8ecb5ed3a03159b694332948739c6f8333a7abcd649da770394b9946979d1831`. It matched `META/kernel_configs.txt`, the configuration embedded in `BOOT/kernel` and the one in the finished `boot.img`.
+
+On 29 December 2026 we [compared a local rebuild](../Android/Image/release/README.md#compare-a-phone-kernel-build)
+with the pinned target files. The generic kernel matched the published
+configuration, symbol map, symbol versions and header archive. The only
+differences in the 43,203,072-byte kernel were the 20-byte GNU build ID
+and 1,324-byte public certificate. All 105 generic modules matched before
+signing. All five external modules matched byte for byte.
+
+For the virtual device we started from a fresh `gki_defconfig`, then
+applied `virtual_device_core.fragment`, `virtual_device.fragment` and
+`aarch64.fragment` in order. Android's configuration checker accepted
+the result. The expanded configuration hash in the comparison script
+comes from this build. We have no separate published copy to compare.
+
+All 51 drivers built from the kernel tree for that device matched outside
+the BPF Type Format (BTF) section, its length and the section table offset.
+With pahole 1.27 and `--reproducible_build`, 50 had the same types, names
+and references in a different order. The Wi-Fi driver, `cfg80211.ko`,
+had 5,553 types against Android's 5,561. In a separate test we ran pahole
+on the same linked driver 32 times with six workers and its default
+ordering. One run matched the types and references after reordering.
+Four more runs with `--reproducible_build` all gave 5,553 records.
+Keep the metadata difference open when reviewing this build.
 
 The module hashes in Android CI's [system](https://ci.android.com/builds/submitted/17174557/aosp_cf_arm64_only_phone-userdebug/1/raw/installed-files-system_dlkm.json), [vendor](https://ci.android.com/builds/submitted/17174557/aosp_cf_arm64_only_phone-userdebug/1/raw/installed-files-vendor_dlkm.json) and [ramdisk](https://ci.android.com/builds/submitted/17174557/aosp_cf_arm64_only_phone-userdebug/1/raw/installed-files-vendor-ramdisk.json) lists also match the build records. The [generic kernel build](https://ci.android.com/builds/submitted/16041044/kernel_aarch64/1/raw/multiple.intoto.jsonl) accounts for 105 system copies and eight in the ramdisk. The [virtual-device build](https://ci.android.com/builds/submitted/16041044/kernel_virt_aarch64/1/raw/multiple.intoto.jsonl) accounts for 44 vendor copies and 12 in the ramdisk. This compares the recorded hashes. We have not verified the signatures on those records.
 
@@ -496,7 +519,7 @@ The developer script [fetch.py](../Tests/Compatibility/fetch.py) also downloads 
 - WebView's full third-party list.
 - Licences of the rest of the userspace in the Microdroid image.
 - Whether the Android SDK agreement or Google's CI build terms limit redistribution.
-- Whether the phone kernel and its drivers rebuild from the listed commits.
+- How to reproduce the Wi-Fi driver's type metadata consistently and verify the expanded virtual-device configuration against Android's build.
 - Native library licences in the microG variant.
 
 ## Open decisions

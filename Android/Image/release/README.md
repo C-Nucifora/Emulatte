@@ -460,10 +460,51 @@ the size in the footer and the signed digest. It compares `sha256` over
 the original kernel bytes with Android CI. For the crash dump kernel and
 U-Boot the comparison covers each entire file.
 
-The hashes identify the binaries in this image. The next two sections
-cover the nested kernels and U-Boot. The [phone kernel and its drivers](../../../Docs/Licences.md#kernel-and-modules)
-have their own build. Keep the sources, build scripts and notices for
-each component with the release.
+The hashes identify the binaries in this image. Keep the sources, build
+scripts and notices for each component with the release.
+
+### Compare a phone kernel build
+
+The [offline comparison](compare_phone_build.py) reads the output of a
+local ARM64 build and the original target files from the image cache.
+Use [kernel build 16041044](../../../Docs/Licences.md#kernel-and-modules).
+Its manifest pins the kernel, external drivers and Clang r584948c.
+
+On x86-64 Linux, set `GKI` and `DEVICE` to the respective Kbuild output
+directories containing `.config`, `Module.symvers` and `modules.order`.
+Keep the generic kernel's `Image` under `arch/arm64/boot`, its `vmlinux`,
+`System.map`, `certs/signing_key.x509` and `kernel/kheaders_data.tar.xz`.
+Use the original unsigned modules in the build trees. Set `EXTERNAL` to
+the output directory containing `virtual-device` and `virtio-media`.
+
+```sh
+python3 -B Android/Image/release/compare_phone_build.py \
+    "$TARGET_FILES" "$GKI" "$DEVICE" "$EXTERNAL" \
+    --llvm-bin "$CLANG/bin" > "$WORK/phone-build.json"
+```
+
+The command checks the ZIP, tool hashes, configurations, symbol lists
+and module paths. It checks every byte of the kernel outside the GNU
+build ID and the build's public certificate. The certificate must match
+the local kernel's public file. The report gives both original and local
+hashes. The command never needs a private key.
+
+The tool strips debug sections from temporary copies and checks all 169
+installed paths. Eight copies repeat in the ramdisk. Each distinct module
+gets one result.
+
+| Result | What matched |
+| --- | --- |
+| `exact` | All bytes of the installed driver |
+| `beforeSigning` | All bytes before Android appended a module signature. The tool reads the signature length from the pinned file. It does not verify the signature. |
+| `reordered` | The ELF contents outside the final BTF section and its size and offset fields, plus every type, name and ordered reference after matching type IDs one to one |
+| `unresolved` | All bytes outside those BTF fields and section. The tool could not match every type and reference. |
+
+Exit 2 with a JSON report means at least one module has unresolved type
+metadata. An invalid input or other binary difference stops the comparison
+with an error. Exit 0 allows the first three results. Use [the release
+check](#check-the-kernel-and-modules) to verify the actual installed files.
+It still requires all original hashes.
 
 ### Rebuild both nested kernels
 
