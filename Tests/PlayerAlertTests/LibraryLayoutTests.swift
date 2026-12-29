@@ -7,6 +7,31 @@ import Testing
 
 @MainActor
 struct LibraryLayoutTests {
+  @Test func pausingDuringARefreshSchedulesOneFreshListOnResume() async throws {
+    _ = NSApplication.shared
+    let model = LibraryModel(lock: nil)
+    model.session.setLibraryForLayoutTest(phase: .running, apps: [])
+    model.refresh(reportsFailure: false) { _ in
+      Issue.record("The interrupted refresh should be cancelled before reading Android")
+    }
+    let interrupted = try #require(model.refreshTask)
+    model.session.onPause?(true)
+    #expect(interrupted.isCancelled)
+    #expect(model.refreshTask == nil)
+    #expect(model.refreshState == .idle)
+    #expect(model.appManagement.refreshOnResume)
+
+    model.session.onPause?(false)
+    let retry = try #require(model.refreshTask)
+    #expect(!retry.isCancelled)
+    #expect(!model.appManagement.refreshOnResume)
+    // No real Android session is attached to this test.
+    model.session.onStop?()
+    await interrupted.value
+    await retry.value
+    #expect(model.refreshTask == nil)
+  }
+
   @Test func failedListingKeepsAppsAndSkipsLauncherCleanup() async {
     _ = NSApplication.shared
     let model = LibraryModel(lock: nil)

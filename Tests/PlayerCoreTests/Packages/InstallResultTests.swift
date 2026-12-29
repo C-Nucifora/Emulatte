@@ -236,6 +236,9 @@ struct InstallResultTests {
       launcherless.checkReceipt(for: previous, installedVersion: 7)
       #expect(launcherless[0].result.complete)
       launcherless.checkReceipt(for: previous, installedVersion: 8)
+      // A second list after cancelling an uninstall still has no launcher.
+      let nextRefresh = launcherless.reconcileReceipts(with: [unrelated])
+      #expect(nextRefresh.isEmpty)
       let remaining = items.reconcileReceipts(with: [player(8), player(8, ".Second"), unrelated])
       #expect(remaining.isEmpty)
       for refreshed in [items, launcherless] {

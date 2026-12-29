@@ -126,9 +126,13 @@ final class LibraryModel: ObservableObject {
       self?.accessibilitySession?.setPaused(paused)
       guard let self else { return }
       if paused {
-        // A manual pause can interrupt the second list even after the timer fired.
-        if self.launcherRecheck?.confirming == true {
-          self.refreshTask?.cancel()
+        if let refresh = self.refreshTask {
+          // A launcher confirmation has its own timer. Retry other interrupted
+          // lists and package lookups as soon as Android can answer again.
+          if self.launcherRecheck?.confirming != true {
+            self.appManagement.refreshOnResume = true
+          }
+          refresh.cancel()
           self.refreshTask = nil
           self.refreshState = .idle
         }
@@ -508,14 +512,8 @@ final class LibraryModel: ObservableObject {
 
   private func reconcileReceipts(with launchers: [LauncherApp]) async {
     // Packages can disappear during replacement. The install refreshes the list again.
-    guard installing == nil, let record = session.record, session.ready else { return }
-    let receipts = packages.isEmpty ? [:] : packages.reconcileReceipts(with: launchers)
-    if !appManagement.pendingRemovals.isEmpty {
-      let pending = appManagement.pendingRemovals.subtracting(launchers.lazy.map(\.package))
-      for package in pending where receipts[package] == nil {
-        clearInstalledFlag(for: package)
-      }
-    }
+    guard installing == nil, let record = session.record, session.ready, !packages.isEmpty else { return }
+    let receipts = packages.reconcileReceipts(with: launchers)
 
     // The list only includes launchers. Ask Android before discarding a receipt.
     func current() -> Bool {
@@ -539,7 +537,6 @@ final class LibraryModel: ObservableObject {
       guard current() else { return }
       guard installation == settled.installation(of: package) else { continue }
       packages.checkReceipt(for: id, installedVersion: version)
-      if version == nil { appManagement.pendingRemovals.remove(package) }
     }
   }
 

@@ -16,7 +16,6 @@ struct AppManagement {
   var sheet: Selection?
   var supported = true
   var refreshOnResume = false
-  var pendingRemovals = Set<String>()
   var tasks: [UUID: Task<Void, Never>] = [:]
 
   mutating func disconnect() {
@@ -132,8 +131,6 @@ extension LibraryModel {
         cancelLauncherWork(for: package)
         session.removedPackage(package)
         clearInstalledFlag(for: package)
-      } else if uninstall {
-        appManagement.pendingRemovals.insert(package)
       }
       if uninstall || removed {
         // A confirmation may have won the race with Cancel. Refresh in a fresh task.
@@ -149,7 +146,6 @@ extension LibraryModel {
   }
 
   func clearInstalledFlag(for package: String) {
-    appManagement.pendingRemovals.remove(package)
     for index in packages.indices where packages[index].archive?.summary.packageName == package {
       packages[index].lastCopy = nil
       packages[index].result = .ready
