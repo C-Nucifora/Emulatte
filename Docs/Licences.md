@@ -251,7 +251,6 @@ The release tool re-signs the module. Anyone distributing it must also provide s
 - [Microdroid build 15373265](https://ci.android.com/builds/submitted/15373265/kernel_microdroid_aarch64/latest/raw/BUILD_INFO) uses `microdroid_defconfig` and `kernel/common` at `6302a0abb9ea64263f0297145ba7c13819e4313e`. Its manifest SHA-256 is `de02909db92e73f919d38f970d1eacacb1b01fa91aafac2f3906dd927a9afcc2`.
 - The [Cuttlefish U-Boot import](https://android.googlesource.com/device/google/cuttlefish_prebuilts/+/d82bb77122954374065da85ab805a4ff98e22d2e) names [build 16106771](https://ci.android.com/builds/submitted/16106771/u-boot_crosvm_aarch64/latest/raw/BUILD_INFO). It uses `platform/external/u-boot` at `9d63f7b17f6915f6fccf9f7941df675449466b27` and `qemu_arm64_defconfig` with the crosvm fragments. Its manifest SHA-256 is `ffa17e7bcf5a5b36193f7bee932906933ed06448362f94eaaaabac2e11fa3792`.
 - The 4,509,704-byte `system/etc/microdroid_crashdump_kernel` inside the Microdroid image identifies [crashdump build 14882719](https://ci.android.com/builds/submitted/14882719/kernel_crashdump_aarch64/latest/raw/BUILD_INFO). It uses `crashdump_defconfig` and `kernel/common` at `9d9c7472ef9e4400d2d360e19df0fade98591607`. Its manifest SHA-256 is `518b48dc0e706f0e4801957ef8356261144f599971be44fbe56d814041d2a0ed`. The Microdroid and crashdump targets for that build share a manifest but produce different kernels.
-- The Microdroid image also holds programs from e2fsprogs, which the userspace table covers, and its own `com.android.runtime` APEX.
 
 On 28 December 2026 the [offline comparison](../Android/Image/release/README.md#check-the-kernel-and-modules) matched all three binaries in both the target files and a release image signed with test keys. The links below give Android CI’s `multiple.intoto.jsonl` records. For the Microdroid kernel the signed boot descriptor covers 12,783,624 bytes. Signing changed the surrounding metadata. The other two hashes cover the complete files.
 
@@ -289,6 +288,38 @@ build after checking the finished images for other copies. The main Android
 kernel, its modules and the remaining userspace still need their own review.
 This choice changes neither Emulatte's Apache 2.0 licence nor permission to
 ship Google apps.
+
+### Microdroid programs and libraries
+
+On 29 December 2026 the [offline inventory](../Android/Image/release/README.md#find-nested-vm-components-in-a-signed-image)
+matched 104 arm64 ELF files in the test-signed image to Android CI build
+`17174557`. The system contained 86 files, its runtime APEX another 11 and
+the crash dump ramdisk five. The two initrds each contained an identical
+copy of `init`. The 99 distinct hashes map to 94 build modules in 31 projects.
+Keep the module list and platform manifest with the report. Two build rules
+point to prebuilts, `libc++.so` and the HWASan runtime. We still need their
+original sources and notices.
+
+Of the 86 system files, 68 also appeared byte for byte elsewhere in the
+signed phone image. The original phone build shared one more. The release
+tool [removes the phone's copy of strace](../Android/Image/release/removed.txt)
+but leaves the copy in Microdroid. All 11 runtime files matched the phone.
+
+The [Microdroid build](https://android.googlesource.com/platform/packages/modules/Virtualization/+/52a278e3355aeffb1bd87e355a17a76a75d228a6/build/microdroid/Android.bp#86)
+installs three e2fsprogs tools and seven libraries. All three tools load
+`libext2fs.so`, `libext2_e2p.so` and `libext2_blkid.so`. The 12 C files in
+[blkid](https://android.googlesource.com/platform/external/e2fsprogs/+/41ffd36afa6e3b01805bb0af457adbdddfd3a4ac/lib/blkid/Android.bp#24)
+name the GNU Lesser GPL without a version. Both files in
+[libext2_misc](https://android.googlesource.com/platform/external/e2fsprogs/+/41ffd36afa6e3b01805bb0af457adbdddfd3a4ac/misc/Android.bp#30)
+name the GNU Library GPL version 2. The [quota library](https://android.googlesource.com/platform/external/e2fsprogs/+/41ffd36afa6e3b01805bb0af457adbdddfd3a4ac/lib/support/Android.bp#14)
+includes `devname.c` and `plausible.c`, whose headers name the GNU Public
+License. Keep the full e2fsprogs project and check the terms for each library.
+
+[`authfs`](https://android.googlesource.com/platform/packages/modules/Virtualization/+/52a278e3355aeffb1bd87e355a17a76a75d228a6/guest/authfs/Android.bp#20)
+and [`zipfuse`](https://android.googlesource.com/platform/packages/modules/Virtualization/+/52a278e3355aeffb1bd87e355a17a76a75d228a6/guest/zipfuse/Android.bp#15)
+use [crosvm's Rust FUSE library](https://android.googlesource.com/platform/external/crosvm/+/bf4364a7e23ef770fa980db2ba75d2fbb813414d/fuse/Android.bp),
+which declares BSD-3-Clause. Both files contain paths to its server and
+worker sources. Neither lists MediaProvider's `libfuse.so` as a dependency.
 
 ### Android Terminal guest media
 
@@ -379,7 +410,7 @@ Commits are the first 12 characters of the revision in `manifest_17174557.xml`. 
 | `iptables`, `ip6tables` | `external/iptables` | `4ee0f9eb2d10` | **GPL-2.0** | None | Source, Text, Notice |
 | `ip`, `ss`, `tc` | `external/iproute2` | `98d58311c223`, v4.14.1 | **GPL-2.0** | The release tool drops `ss`. | Source, Text, Notice |
 | `dnsmasq` | `external/dnsmasq` | `73d55b872aa3`, 2.51 | **GPL-2.0** or 3.0 | None | Source, Text, Notice |
-| `e2fsck`, `mke2fs` and libraries, also in the `vendor_boot` ramdisk and the Microdroid image | `external/e2fsprogs` | `41ffd36afa6e` | **GPL-2.0** tools, **LGPL-2.0** `libext2fs` and `libe2p`, BSD and MIT for others | None | Source, Text, Notice |
+| `e2fsck`, `mke2fs`, `resize2fs` and libraries, including copies in `vendor_boot` and [Microdroid](#microdroid-programs-and-libraries) | `external/e2fsprogs` | `41ffd36afa6e` | **GPL-2.0** tools, **LGPL-2.0** `libext2fs` and `libe2p`, GPL, LGPL, BSD and MIT terms in other libraries | None | Source, Text, Notice, Relink for LGPL libraries |
 | F2FS tools, also in the ramdisk | `external/f2fs-tools` | `d2790e0e582d` | **GPL-2.0**, some files also **LGPL-2.1** | None | Source, Text, Notice |
 | `mkfs.exfat`, `fsck.exfat` | `external/exfatprogs` | `4dcfc0a35805` | **GPL-2.0** | None | Source, Text, Notice |
 | `sgdisk` | `external/gptfdisk` | `2be101052c17` | **GPL-2.0** | None | Source, Text, Notice |
@@ -392,7 +423,8 @@ Commits are the first 12 characters of the revision in `manifest_17174557.xml`. 
 | `libsepol`, linked into `secilc` | `external/selinux` | `f43d51bda8d1` | **LGPL-2.1** | None | Source, Text, Notice, Relink |
 | `libexif.so` | `external/libexif` | `d2e45a3cf351` | **LGPL-2.1** | None | Source, Text, Notice, Relink |
 | `libnl.so` | `external/libnl` | `2fb958638b29` | **LGPL-2.1** | None | Source, Text, Notice, Relink |
-| `libfec.so`, `libfec_rs.so`, also in the ramdisk | `external/fec` | `90857deb7973`, 3.0.1 | **LGPL-2.1** | None | Source, Text, Notice, Relink |
+| [`libfec.so`](https://android.googlesource.com/platform/system/extras/+/7ea2595d8a2d0938bcb185f94a373f54b4d1d08f/libfec/Android.bp), also in the ramdisk | `system/extras/libfec` | `7ea2595d8a2d` | Apache-2.0, loads `libfec_rs.so` | None | Text, Notice. See dependency below. |
+| [`libfec_rs.so`](https://android.googlesource.com/platform/external/fec/+/90857deb7973c0ca24c79b9c1809fc9667f32c4f/Android.bp#38), also in the ramdisk | `external/fec` | `90857deb7973`, 3.0.1 | The three C files name the **LGPL**. The [project notice](https://android.googlesource.com/platform/external/fec/+/90857deb7973c0ca24c79b9c1809fc9667f32c4f/NOTICE) supplies version 2.1. | None | Source, Text, Notice, Relink |
 | WebView, `webview.apk` | [Chromium](https://github.com/chromium/chromium/tree/149.0.7827.5) through `external/chromium-webview` | `d623e7b66d22`, Chromium 149.0.7827.5 | BSD-style, with **LGPL-2.1** parts from FFmpeg and Blink. Full third-party list **not established**. | Re-signed | Source, Text, Notice, Relink |
 | Hyphenation data for Armenian, Hungarian, Latvian, Russian and Swedish | `external/hyphenation-patterns` | `487eaf7776fa` | **LGPL** for Armenian and Russian. **LGPL** or **GPL** for Latvian. MPL, **GPL** or **LGPL** for Hungarian. MPL or **LGPL-3.0** for Swedish. | None | Source, Text, Notice |
 | `libfuse.so` in `MediaProvider.apk` | `external/libfuse` | `bff1d10a077f` | **LGPL**. Check the version and the separate header terms below. | Library unchanged, APK re-signed | Source, Text, Notice, Relink |
@@ -406,6 +438,13 @@ The [WebView credits](../Android/Image/release/README.md#save-webview-credits) i
 The notice scan found the uppercase GNU Lesser or Library General Public License phrase in 21 of the 91 APEX notices. The earlier inventory counted 24 modules with LGPL texts. A literal search can miss formatted text and match a passing reference. Neither count identifies the covered files.
 
 The eight VNDK copies of `libexif` and `libnl` matched Git objects in the pinned prebuilt repositories. Trace their sources separately from the platform revisions above. Three Android Packet Filter tools also load `libnl`.
+
+The signed system and `vendor_boot` contain identical copies of each FEC
+library. `update_engine` and `update_engine_sideload` load both. `vold`
+loads `libfec_rs.so` directly. Both copies of `libfs_mgr.so` and the system's
+`libfs_mgr_binder.so` load `libfec.so`. The [first-stage init rules](https://android.googlesource.com/platform/system/core/+/f27a8b52f9bf2b6c185c244ea0d7373df6ecfd8a/init/Android.bp#491)
+also list both libraries as static inputs, including for Microdroid. Check
+the link maps to see which objects reached each executable.
 
 For a static library such as `libsepol` in `secilc`, check that the supplied source or object files, build scripts and terms let a recipient relink the program. Test the result on the signed system.
 
@@ -559,7 +598,7 @@ The developer script [fetch.py](../Tests/Compatibility/fetch.py) also downloads 
 - Which terms permit distribution of the nine UprobeStats objects, and how to meet the terms for the statically linked elfutils code in each binary.
 - Whether we can distribute U-Boot with `libxbc`, and which additional file-level notices apply to the kernel, its modules and U-Boot.
 - WebView's full third-party list.
-- Licences of the rest of the userspace in the Microdroid image.
+- Source and terms for Microdroid's static dependencies, prebuilt runtimes and files outside the ELF inventory.
 - Whether the Android SDK agreement or Google's CI build terms limit redistribution.
 - How to reproduce the Wi-Fi driver's type metadata consistently and verify the expanded virtual-device configuration against Android's build.
 - Native library licences in the microG variant.

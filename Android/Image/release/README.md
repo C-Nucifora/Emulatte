@@ -737,6 +737,18 @@ and every entry in `indicators`. A name or an arm64 boot header can also
 belong to a different program. Use [the kernel comparison](#check-the-kernel-and-modules)
 to check the signing key and compare against the original target files.
 
+`avf.microdroid.elfSha256` lists files with an ELF header under
+`etc/fs/microdroid.img` and both Microdroid initrds. Paths start at the
+AVF payload and include the nested runtime APEX and crash dump ramdisk.
+To add build module names, directories and project revisions, pass
+`--microdroid-inputs DIR` with the unmodified
+[module-info.json](https://ci.android.com/builds/submitted/17174557/aosp_cf_arm64_only_phone-userdebug/1/raw/module-info.json)
+and [manifest_17174557.xml](https://ci.android.com/builds/submitted/17174557/aosp_cf_arm64_only_phone-userdebug/1/raw/manifest_17174557.xml)
+in that directory. This option checks both inputs and all 104 ELF paths
+and hashes against build 17174557. On a mismatch, omit the option to
+inspect the new hashes. The 31 projects in `avf.microdroid.origins` own
+the build rules. Static dependencies and prebuilt sources need separate checks.
+
 The full report also identifies the Linux guest media inside Android
 Terminal. `avf.terminal` records the asset path, guest build ID, byte count,
 SHA-256 and the ten arm64 programs and libraries inside it. The byte

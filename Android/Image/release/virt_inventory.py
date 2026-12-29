@@ -13,6 +13,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from xml.etree import ElementTree as ET
 from zipfile import BadZipFile, ZipFile
 from zlib import error as ZlibError
 
@@ -20,6 +21,7 @@ import boot_files
 import check_virt
 import compare
 import remix
+from sdk_inputs import inventory_hash
 import virtualization as virt
 
 # Android CI 17174557. After simg2img, fsck.f2fs found only the root and three quota inodes.
@@ -30,6 +32,22 @@ PINNED = {digest: name for name, (_, digest) in virt.BINARIES.items()}
 FULL_NAMES = {Path(path).name for path in check_virt.FULL} | {
     "service-compos.jar", "features_com.android.virt.xml", "early_virtmgr", "vmnic",
     "cidata.iso", "linux_vm_manager",
+}
+
+# Android CI 17174557. The module names below apply only to these ELF paths and bytes.
+MICRODROID = (virt.SYSTEM + "!/", "etc/microdroid_initrd_normal.img!/", "etc/microdroid_initrd_debuggable.img!/")
+ELF_INVENTORY = "e9339393fe2410d7b18d8117ec5539a0ea71f199729184b1d4a19259a88d60de"
+MODULE_INFO = "4485fd1fea3b8f92b1de545e20967b62a279c305ef7f49926a07318db9e66bf7"
+MANIFEST = "7517f70efaad9ec5c712d70ee8754df3496a9f46fc71843295128c8c2c310c62"
+MODULE_NAMES = {
+    "system/bin/apexd": "apexd.microdroid", "system/bin/e2fsck": "e2fsck.microdroid",
+    "system/bin/mke2fs": "mke2fs.microdroid", "system/bin/resize2fs": "resize2fs.microdroid",
+    "init": "init_first_stage.microdroid", "system/bin/init": "init_second_stage.microdroid",
+    "system/bin/init_debug_policy": "microdroid_init_debug_policy", "system/bin/kexec_load": "microdroid_kexec",
+    "bin/crashdump": "microdroid_crashdump", "bin/crash_dump64": "crash_dump",
+    "system/bin/bootstrap/linker64": "linker", "bin/linker64": "linker",
+    "lib64/bionic/hwasan/libc.so": "libc_hwasan",
+    "lib64/bionic/libclang_rt.hwasan-aarch64-android.so": "libclang_rt.hwasan",
 }
 
 # Terminal's arm64 guest media comes from a separate Android build. The byte
@@ -57,6 +75,31 @@ def candidate(name):
 
 def sha256(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def microdroid_origins(files, inputs):
+    """Identify each ELF's build rule. Static dependencies need separate evidence."""
+    if inventory_hash(files) != ELF_INVENTORY:
+        raise ValueError("Microdroid ELF inventory differs from Android CI 17174557")
+
+    def read(name, expected):
+        data = (inputs / name).read_bytes()
+        if sha256(data) != expected:
+            raise ValueError(f"{name} differs from Android CI 17174557")
+        return data
+
+    modules = json.loads(read("module-info.json", MODULE_INFO))
+    manifest = ET.fromstring(read("manifest_17174557.xml", MANIFEST))
+    projects = {p.attrib["path"]: p.attrib for p in manifest.findall("project")}
+    origins = {}
+    for path in sorted(files):
+        inner = path.rsplit("!/", 1)[-1]
+        module = MODULE_NAMES.get(inner, Path(inner).name.removesuffix(".so"))
+        directory, = modules[module]["path"]
+        root = max((p for p in projects if directory == p or directory.startswith(p + "/")), key=len)
+        project = projects[root]
+        origins[path] = dict(module=module, directory=directory, project=project["name"], revision=project["revision"])
+    return origins
 
 
 def terminal_media(root, label):
@@ -141,6 +184,7 @@ class Inventory:
                 module = dict(path=label, sha256=sha256(data), entries=len(files))
                 if self.full:
                     module["terminal"] = terminal_media(root, label)
+                    module["microdroid"] = {"elfSha256": {}}
                 self.modules.append(module)
             if name == "com.android.compos":
                 self.indicators.add(label)
@@ -168,6 +212,15 @@ class Inventory:
 
     def file(self, label, data):
         self.counts["files"] += 1
+        if self.full and self.modules and data.startswith(b"\x7fELF"):
+            module = self.modules[0]
+            prefix = module["path"] + "!/apex_payload.img!/"
+            if label.startswith(prefix) and label[len(prefix):].startswith(MICRODROID):
+                path = label[len(prefix):]
+                files = module["microdroid"]["elfSha256"]
+                if path in files:
+                    raise ValueError(f"duplicate Microdroid ELF path: {path}")
+                files[path] = sha256(data)
         name = Path(label).name
         binary = match(data)
         if binary:
@@ -273,12 +326,18 @@ def main(argv):
     parser.add_argument("release", type=Path, help="directory with the nine signed images")
     parser.add_argument("--work", type=Path, help="release.py work directory with the offline tool cache")
     parser.add_argument("--expect", choices=("full", "reduced"), required=True)
+    parser.add_argument("--microdroid-inputs", type=Path, help="directory with CI 17174557 module-info.json and XML")
     args = parser.parse_args(argv)
+    if args.microdroid_inputs and args.expect != "full":
+        parser.error("--microdroid-inputs requires --expect full")
     folder = args.release.resolve(strict=True)
     work = (args.work or folder.parent).resolve(strict=True)
     if work.is_relative_to(compare.HERE.parents[2]):
         parser.error("choose a work directory outside the repository")
     result = inspect(folder, work, args.expect == "full")
+    if args.microdroid_inputs:
+        guest = result["avf"]["microdroid"]
+        guest["origins"] = microdroid_origins(guest["elfSha256"], args.microdroid_inputs)
     print(json.dumps(result, indent=2, sort_keys=True))
 
 

@@ -1,7 +1,7 @@
 """Exercise the VM inventory without a checkout of Android or release images."""
 
 import gzip
-from io import BytesIO
+from io import BytesIO, StringIO
 import json
 import os
 from pathlib import Path
@@ -88,7 +88,8 @@ class InventoryTest(unittest.TestCase):
         if args[0] == "info":
             return json.dumps(dict(name=module, version=virt.MODULE_VERSION))
         self.assertEqual(args[-3], "extract")
-        populate(args[-1], self.payload if module == compare.VIRTUALIZATION else {"apex_manifest.pb": b"data"})
+        files = self.partitions.get(module, {"apex_manifest.pb": b"data"})
+        populate(args[-1], self.payload if module == compare.VIRTUALIZATION else files)
         return ""
 
     def scan(self, full=False):
@@ -97,6 +98,7 @@ class InventoryTest(unittest.TestCase):
     def test_reduced_module_includes_framework_and_exit_library(self):
         result = self.scan()
         self.assertEqual(result["avf"]["entries"], 19)
+        self.assertNotIn("microdroid", result["avf"])
         self.assertFalse(result["indicators"])
         self.assertEqual(result["inspected"]["erofs"], 8)
         self.assertEqual(len(result["logicalPartitions"]), 16)
@@ -154,10 +156,14 @@ class InventoryTest(unittest.TestCase):
         del self.payload[check_virt.TERMINAL]
         app = "priv-app/VmTerminalApp@CP4A.261205.010/VmTerminalApp.apk"
         self.payload[app] = terminal()
-        self.partitions["micro"] = {virt.CRASH: b"crash"}
+        self.payload["bin/crosvm"] = PROGRAM
+        runtime = "system/apex/com.android.runtime.apex"
+        self.partitions["micro"] = {virt.CRASH: b"crash", "system/bin/init": PROGRAM,
+                                    runtime: apex("com.android.runtime")}
+        self.partitions["com.android.runtime"] = {"lib64/bionic/libc.so": PROGRAM}
         pinned = {inv.sha256(binary): key for binary, key in [
             (b"kernel", virt.KERNEL), (b"loader", virt.LOADER), (b"crash", virt.CRASH)]}
-        with patch.dict(inv.PINNED, pinned), patch.object(inv.boot_files, "ramdisk", return_value=[("init", b"ram")]):
+        with patch.dict(inv.PINNED, pinned), patch.object(inv.boot_files, "ramdisk", return_value=[("init", PROGRAM)]):
             with self.assertRaisesRegex(ValueError, "incomplete full"):
                 self.scan(full=True)
             self.partitions["system_ext"]["com.android.compos.apex"] = apex("com.android.compos")
@@ -169,10 +175,55 @@ class InventoryTest(unittest.TestCase):
             self.assertEqual(disk["programs"], {"test": dict(size=len(PROGRAM), sha256=inv.sha256(PROGRAM))})
             self.assertEqual(disk["buildId"], "16043602")
             self.assertEqual(report["inspected"]["ramdisks"], 2)
+            paths = {virt.SYSTEM + "!/system/bin/init",
+                     virt.SYSTEM + "!/" + runtime + "!/apex_payload.img!/lib64/bionic/libc.so",
+                     "etc/microdroid_initrd_normal.img!/init", "etc/microdroid_initrd_debuggable.img!/init"}
+            self.assertEqual(report["avf"]["microdroid"]["elfSha256"], dict.fromkeys(paths, inv.sha256(PROGRAM)))
             self.partitions["product"]["wrong-location"] = b"crash"
             self.partitions["micro"][virt.CRASH] = b"changed"
             with self.assertRaisesRegex(ValueError, "incomplete full"):
                 self.scan(full=True)
+
+    def test_microdroid_origins_require_exact_files_and_both_inputs(self):
+        init = "etc/microdroid_initrd_normal.img!/init"
+        tool = virt.SYSTEM + "!/system/bin/resize2fs"
+        files = {init: inv.sha256(PROGRAM), tool: inv.sha256(PROGRAM + b"tool")}
+        modules = self.root / "module-info.json"
+        manifest = self.root / "manifest_17174557.xml"
+        modules.write_text(json.dumps({"init_first_stage.microdroid": {"path": ["system/core/init"]},
+                                       "resize2fs.microdroid": {"path": ["external/e2fsprogs/resize"]}}))
+        manifest.write_text('<manifest><project path="system/core" name="core" revision="1"/>'
+                            '<project path="external" name="other" revision="2"/>'
+                            '<project path="external/e2fsprogs" name="e2fsprogs" revision="3"/></manifest>')
+        with patch.multiple(inv, ELF_INVENTORY=inv.inventory_hash(files), MODULE_INFO=inv.sha256(modules.read_bytes()),
+                            MANIFEST=inv.sha256(manifest.read_bytes())):
+            origins = inv.microdroid_origins(files, self.root)
+            self.assertEqual(origins[init]["module"], "init_first_stage.microdroid")
+            self.assertEqual(origins[tool], dict(module="resize2fs.microdroid", directory="external/e2fsprogs/resize",
+                                                 project="e2fsprogs", revision="3"))
+            result = {"avf": {"microdroid": {"elfSha256": files}}}
+            args = [str(self.root), "--work", str(self.root), "--microdroid-inputs", str(self.root)]
+            with patch.object(inv, "inspect", return_value=result) as scan, patch("sys.stdout", new=StringIO()) as out:
+                inv.main([*args, "--expect", "full"])
+                scan.assert_called_once_with(self.root.resolve(), self.root.resolve(), True)
+                self.assertEqual(json.loads(out.getvalue())["avf"]["microdroid"]["origins"], origins)
+            for changed in ({init: files[init]}, {**files, tool: files[init]}, {**files, "extra": files[init]}):
+                with self.assertRaisesRegex(ValueError, "ELF inventory"):
+                    inv.microdroid_origins(changed, self.root)
+            for path in (manifest, modules):
+                original = path.read_bytes()
+                path.write_bytes(b"changed")
+                with self.assertRaisesRegex(ValueError, path.name):
+                    inv.microdroid_origins(files, self.root)
+                path.write_bytes(original)
+
+    def test_reduced_images_cannot_claim_microdroid_sources(self):
+        with patch.object(inv, "inspect") as scan, patch("sys.stderr", new=StringIO()) as err:
+            with self.assertRaises(SystemExit) as exit_code:
+                inv.main([str(self.root), "--expect", "reduced", "--microdroid-inputs", str(self.root)])
+            self.assertEqual(exit_code.exception.code, 2)
+            self.assertIn("--microdroid-inputs requires --expect full", err.getvalue())
+            scan.assert_not_called()
 
     def test_reject_unknown_userdata_and_missing_required_partitions(self):
         self.data.write_bytes(b"unreviewed")
