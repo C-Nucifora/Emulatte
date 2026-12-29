@@ -1851,6 +1851,52 @@
       #expect(keys.values == tap + tap + tap)
     }
 
+    @Test func anArrowCanSwitchBetweenHeldAndWordMovement() throws {
+      let keys = Recorder<KeyGate.Key>()
+      view.typing.postKey = { keys.values.append($0) }
+      let left = try press(kVK_LeftArrow, "\u{F702}")
+      let word = try press(kVK_LeftArrow, "\u{F702}", .option, isRepeat: true)
+      let held = try press(kVK_LeftArrow, "\u{F702}", isRepeat: true)
+      #expect(view.sendKey(with: left))
+      #expect(view.sendKey(with: word))
+      #expect(view.sendKey(with: held))
+      #expect(view.sendKey(with: held))
+      view.keyUp(with: left)
+      let move = [KeyGate.Key(code: 105, isDown: true), .init(code: 105, isDown: false)]
+      let byWord = [KeyGate.Key(code: 29, isDown: true)] + move + [.init(code: 29, isDown: false)]
+      #expect(keys.values == move + byWord + move)
+    }
+
+    @Test func commandDeleteCannotRepeatAcrossFocusOrCommandRelease() throws {
+      let window = KeyWindow(
+        contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: true)
+      window.isReleasedWhenClosed = false
+      window.contentView?.addSubview(view)
+      defer { view.removeFromSuperview() }
+      #expect(window.makeFirstResponder(view))
+      view.clickedContent = true
+      let keys = Recorder<KeyGate.Key>()
+      view.typing.postKey = { keys.values.append($0) }
+      let down = try press(kVK_Delete, "\u{7F}", .command)
+      let held = try press(kVK_Delete, "\u{7F}", .command, isRepeat: true)
+      let line: [KeyGate.Key] = [
+        .init(code: 56, isDown: true), .init(code: 14, isDown: true),
+        .init(code: 14, isDown: false), .init(code: 56, isDown: false),
+      ]
+      #expect(view.performKeyEquivalent(with: held))
+      #expect(keys.values.isEmpty)
+      #expect(view.performKeyEquivalent(with: down))
+      #expect(view.performKeyEquivalent(with: held))
+      view.flagsChanged(with: try press(kVK_Command, ""))
+      #expect(view.performKeyEquivalent(with: held))
+      #expect(keys.values == line + line)
+      #expect(view.performKeyEquivalent(with: down))
+      view.releaseInput()
+      view.clickedContent = true
+      #expect(view.performKeyEquivalent(with: held))
+      #expect(keys.values == line + line + line)
+    }
+
     @Test func aLetterEndsTheRepeatOfAHeldKey() async throws {
       let us: LayoutKeys.Layout = try #require(LayoutKeys.Layout.named("com.apple.keylayout.US"))
       view.passwordLayout = us

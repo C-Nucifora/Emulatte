@@ -257,6 +257,8 @@ public final class InputView: NSView, NSMenuItemValidation {
   private var keysDown: Set<UInt16> = []
   /// Option word edits are taps. Only repeat one that began in this view.
   private var wordKeysDown: Set<UInt16> = []
+  /// AppKit may withhold key up until Command is released.
+  private var shortcutKey: UInt16?
   private var modifiersDown: Set<UInt16> = []
   private var isCapsLockOn = false
 
@@ -349,6 +351,7 @@ public final class InputView: NSView, NSMenuItemValidation {
 
   private func releaseHeldInput() {
     typing.pointerLifted()
+    shortcutKey = nil
     releaseKeys()
     setModifiers([])
     setCapsLock(false)
@@ -523,10 +526,13 @@ public final class InputView: NSView, NSMenuItemValidation {
     let wordEdit = event.modifierFlags.contains(.option) && KeyMap.wordEditing.contains(code)
     // Android repeats held keys itself. A repeat can also arrive here after
     // the original press went to another window or the text system.
-    if event.isARepeat && !(wordEdit && wordKeysDown.contains(code)) { return true }
+    if event.isARepeat && !wordKeysDown.contains(code) && !(wordEdit && keysDown.contains(code)) {
+      return true
+    }
     typing.interrupt()
     if wordEdit {
       // In Android text fields Alt-Backspace deletes the entire line.
+      if keysDown.remove(code) != nil { send(code, isDown: false) }
       wordKeysDown.insert(code)
       let held = modifiersDown
       setModifiers(held.subtracting([KeyMap.leftOption, 100]).union([KeyMap.leftControl]))
@@ -534,6 +540,8 @@ public final class InputView: NSView, NSMenuItemValidation {
       setModifiers(held)
       return true
     }
+    // Releasing Option while still holding the arrow resumes ordinary movement.
+    wordKeysDown.remove(code)
     if keysDown.insert(code).inserted { send(code, isDown: true) }
     return true
   }
@@ -602,6 +610,7 @@ public final class InputView: NSView, NSMenuItemValidation {
 
   public override func keyUp(with event: NSEvent) {
     if typing.hold(waits: false, { [weak self] in self?.keyUp(with: event) }) { return }
+    if shortcutKey == event.keyCode { shortcutKey = nil }
     typing.textKeys.remove(event.keyCode)
     guard let code = KeyMap.code(for: event.keyCode) else { return }
     wordKeysDown.remove(code)
@@ -619,6 +628,8 @@ public final class InputView: NSView, NSMenuItemValidation {
     else { return super.performKeyEquivalent(with: event) }
     guard canType() else { return true }
     inOrder { view in
+      guard !event.isARepeat || view.shortcutKey == event.keyCode else { return }
+      view.shortcutKey = event.keyCode
       view.typing.interrupt()
       view.syncModifiers(with: event)
       // Pressed and released at once: AppKit sends no key up while Command is held.
@@ -638,13 +649,18 @@ public final class InputView: NSView, NSMenuItemValidation {
       !event.modifierFlags.contains(.function)
     {
       // A remapped key may be released with a different key code after Fn.
+      wordKeysDown.subtract(KeyMap.functionRemaps)
       for code in keysDown.intersection(KeyMap.functionRemaps) {
         keysDown.remove(code)
         send(code, isDown: false)
       }
     }
     // The key up of a key still held now would never arrive.
-    if event.modifierFlags.contains(.command) { releaseKeys() }
+    if event.modifierFlags.contains(.command) {
+      releaseKeys()
+    } else {
+      shortcutKey = nil
+    }
     let flags = KeyMap.inputFlags(event.modifierFlags, excluding: gameKeys())
     setModifiers(KeyMap.modifiers(in: flags))
     setCapsLock(event.modifierFlags.contains(.capsLock))
