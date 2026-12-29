@@ -29,20 +29,20 @@ scripts/generate-surface-copy-shader-headers.sh writes
 surface_copy_shaders.h from the two shaders. The copy in the tree came from
 glslang 16.0.0.
 ---
- host/frame_buffer.cpp                         |   4 +
- host/frame_buffer.h                           |   6 +
+ host/frame_buffer.cpp                         |   6 +-
+ host/frame_buffer.h                           |   8 +-
  .../virtio-gpu-gfxstream-renderer-surfaces.h  | 144 ++++
- host/virtio_gpu_gfxstream_renderer.cpp        |  73 ++
- host/vulkan/CMakeLists.txt                    |   3 +
+ host/virtio_gpu_gfxstream_renderer.cpp        |  75 +-
+ host/vulkan/CMakeLists.txt                    |   5 +-
  host/vulkan/surface_copy.frag                 |  36 +
  host/vulkan/surface_copy.vert                 |  22 +
  host/vulkan/surface_copy_shaders.h            | 111 +++
  host/vulkan/surface_copy_vk.cpp               | 771 ++++++++++++++++++
  host/vulkan/surface_copy_vk.h                 | 167 ++++
- host/vulkan/vk_common_operations.cpp          |  69 ++
- host/vulkan/vk_common_operations.h            |  20 +
+ host/vulkan/vk_common_operations.cpp          |  71 +-
+ host/vulkan/vk_common_operations.h            |  22 +-
  .../generate-surface-copy-shader-headers.sh   |  52 ++
- 13 files changed, 1478 insertions(+)
+ 13 files changed, 1484 insertions(+), 6 deletions(-)
  create mode 100644 host/include/gfxstream/virtio-gpu-gfxstream-renderer-surfaces.h
  create mode 100644 host/vulkan/surface_copy.frag
  create mode 100644 host/vulkan/surface_copy.vert
@@ -52,9 +52,18 @@ glslang 16.0.0.
  create mode 100755 scripts/generate-surface-copy-shader-headers.sh
 
 diff --git a/host/frame_buffer.cpp b/host/frame_buffer.cpp
-index 579679079b58cf3d89a43342625af937f307fb5c..bff2c1cb11f8a094e3b89cbb37aa6d5009ca2ec9 100644
+index 579679079b58cf3d89a43342625af937f307fb5c..76dd8e46842788d9283f42a4d5b9284cbb03df9a 100644
 --- a/host/frame_buffer.cpp
 +++ b/host/frame_buffer.cpp
+@@ -13,7 +13,7 @@
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+-
++// Modified by Emulatte to expose Vulkan emulation for IOSurface copies.
+ #include "frame_buffer.h"
+ 
+ #include <stdio.h>
 @@ -5487,6 +5487,10 @@ bool FrameBuffer::hasEmulationGl() const { return mImpl->hasEmulationGl(); }
  
  bool FrameBuffer::hasEmulationVk() const { return mImpl->hasEmulationVk(); }
@@ -67,9 +76,18 @@ index 579679079b58cf3d89a43342625af937f307fb5c..bff2c1cb11f8a094e3b89cbb37aa6d50
      return mImpl->setColorBufferVulkanMode(colorBufferHandle, mode);
  }
 diff --git a/host/frame_buffer.h b/host/frame_buffer.h
-index 0b18ceb6db9e5405fe3202d3a4f1a934d526f74f..e11588dc03b1d61e49637fcc09804f07ec2d500e 100644
+index 0b18ceb6db9e5405fe3202d3a4f1a934d526f74f..2d4b11efd4381499cfc025d1c48aaf06c26c2e79 100644
 --- a/host/frame_buffer.h
 +++ b/host/frame_buffer.h
+@@ -13,7 +13,7 @@
+  * See the License for the specific language governing permissions and
+  * limitations under the License.
+  */
+-
++// Modified by Emulatte to expose Vulkan emulation for IOSurface copies.
+ #pragma once
+ 
+ #include <stdint.h>
 @@ -60,6 +60,10 @@
  namespace gfxstream {
  namespace host {
@@ -241,10 +259,15 @@ index 0000000000000000000000000000000000000000..e5c7393cb60ad3313ae7dcb8ffbcecbb
 +
 +#endif
 diff --git a/host/virtio_gpu_gfxstream_renderer.cpp b/host/virtio_gpu_gfxstream_renderer.cpp
-index 3f58cca621a743ba5e7499e49efd39aed31660c1..ec2c302e63e7a1ce88079ac063b4e49b8d481d19 100644
+index 3f58cca621a743ba5e7499e49efd39aed31660c1..0b02c2fb90d2b9cdc0d6b56024b6551af482077f 100644
 --- a/host/virtio_gpu_gfxstream_renderer.cpp
 +++ b/host/virtio_gpu_gfxstream_renderer.cpp
-@@ -15,6 +15,9 @@
+@@ -11,10 +11,13 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
+-
++// Modified by Emulatte to expose the IOSurface API.
  extern "C" {
  #include "gfxstream/virtio-gpu-gfxstream-renderer-unstable.h"
  #include "gfxstream/virtio-gpu-gfxstream-renderer.h"
@@ -339,9 +362,18 @@ index 3f58cca621a743ba5e7499e49efd39aed31660c1..ec2c302e63e7a1ce88079ac063b4e49b
      GFXSTREAM_TRACE_EVENT(GFXSTREAM_TRACE_STREAM_RENDERER_CATEGORY,
                            "stream_renderer_get_cap_set()");
 diff --git a/host/vulkan/CMakeLists.txt b/host/vulkan/CMakeLists.txt
-index 1c2412621024018f63bfb94e5bf6642a021fcf34..7e7a6537b355bf0460f274eb9bbdb2e441ec2eda 100644
+index 1c2412621024018f63bfb94e5bf6642a021fcf34..4e37ab13fdec814210668b8eee22dfdc7432cfe4 100644
 --- a/host/vulkan/CMakeLists.txt
 +++ b/host/vulkan/CMakeLists.txt
+@@ -11,7 +11,7 @@
+ # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ # See the License for the specific language governing permissions and
+ # limitations under the License.
+-
++# Modified by Emulatte to build IOSurface support on Apple platforms.
+ add_subdirectory(cereal)
+ add_subdirectory(emulated_textures)
+ 
 @@ -52,6 +52,9 @@ add_library(gfxstream-vulkan-server
              vulkan_handle_mapping.cpp
              vulkan_stream.cpp
@@ -1490,9 +1522,18 @@ index 0000000000000000000000000000000000000000..6247d8b5740f1f5b576618030ab26d26
 +}  // namespace host
 +}  // namespace gfxstream
 diff --git a/host/vulkan/vk_common_operations.cpp b/host/vulkan/vk_common_operations.cpp
-index aba4ea23e2a007d94d65b5910f1bea99577473f4..f1d8b88f3d41c0da5f94f031305650080d43486f 100644
+index aba4ea23e2a007d94d65b5910f1bea99577473f4..4b13cc3df141dd5f22d5ac8eaf29d5fd11c857ec 100644
 --- a/host/vulkan/vk_common_operations.cpp
 +++ b/host/vulkan/vk_common_operations.cpp
+@@ -12,7 +12,7 @@
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
+ #include "vk_common_operations.h"
+-
++// Modified by Emulatte for IOSurface copies and draw counts.
+ #include <inttypes.h>
+ #include <stdio.h>
+ #include <string.h>
 @@ -1472,6 +1472,10 @@ std::unique_ptr<VkEmulation> VkEmulation::create(VulkanDispatch* gvk,
      for (const std::string& name : selectedDeviceExtensionNames) {
          selectedDeviceExtensionNamesC.push_back(name.c_str());
@@ -1584,9 +1625,18 @@ index aba4ea23e2a007d94d65b5910f1bea99577473f4..f1d8b88f3d41c0da5f94f03130565008
      uint32_t colorBufferHandle, int pixelsWidth, int pixelsHeight, GFXSTREAM_ROTATION pixelsRotation,
      const Rect& rect, GfxstreamFormat pixelsFormat, void* outPixels,
 diff --git a/host/vulkan/vk_common_operations.h b/host/vulkan/vk_common_operations.h
-index 840d6f155230b8d19aa58b8c24fac33bd5dbc6fe..36b2283725a1f576d072a259507747010f108b14 100644
+index 840d6f155230b8d19aa58b8c24fac33bd5dbc6fe..57450b2df593ebf63d039a47578e9637a83b8a13 100644
 --- a/host/vulkan/vk_common_operations.h
 +++ b/host/vulkan/vk_common_operations.h
+@@ -12,7 +12,7 @@
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
+ #pragma once
+-
++// Modified by Emulatte for IOSurface copies and draw counts.
+ #include <GLES2/gl2.h>
+ #include <vulkan/vulkan.h>
+ 
 @@ -42,6 +42,9 @@
  #include "goldfish_vk_private_defs.h"
  #include "host/framework_formats.h"

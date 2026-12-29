@@ -32,17 +32,17 @@ shader stores in an image that its submission does not name.
 The surface interface is now version 2. Nothing of version 1 changed.
 ---
  .../virtio-gpu-gfxstream-renderer-surfaces.h  |  58 ++++++-
- host/post_worker.cpp                          |   7 +-
+ host/post_worker.cpp                          |   9 +-
  host/virtio_gpu_gfxstream_renderer.cpp        |   7 +
- host/vulkan/cereal/common/vk_struct_id.h      |   4 +
+ host/vulkan/cereal/common/vk_struct_id.h      |   6 +-
  host/vulkan/vk_common_operations.cpp          |  30 ++++
  host/vulkan/vk_common_operations.h            |  17 ++
  host/vulkan/vk_decoder.cpp                    |  10 ++
- host/vulkan/vk_decoder_global_state.cpp       | 154 ++++++++++++++++++
- host/vulkan/vk_decoder_global_state.h         |   6 +
- host/vulkan/vk_decoder_internal_structs.h     |   3 +
- host/vulkan/vk_sub_decoder.cpp                |  10 ++
- 11 files changed, 303 insertions(+), 3 deletions(-)
+ host/vulkan/vk_decoder_global_state.cpp       | 156 +++++++++++++++++-
+ host/vulkan/vk_decoder_global_state.h         |   8 +-
+ host/vulkan/vk_decoder_internal_structs.h     |   5 +-
+ host/vulkan/vk_sub_decoder.cpp                |  12 +-
+ 11 files changed, 309 insertions(+), 9 deletions(-)
 
 diff --git a/host/include/gfxstream/virtio-gpu-gfxstream-renderer-surfaces.h b/host/include/gfxstream/virtio-gpu-gfxstream-renderer-surfaces.h
 index e5c7393cb60ad3313ae7dcb8ffbcecbb316d84dc..d6681e1a7f773f0423365861837439bfd106b679 100644
@@ -128,9 +128,18 @@ index e5c7393cb60ad3313ae7dcb8ffbcecbb316d84dc..d6681e1a7f773f0423365861837439bf
  }  // extern "C"
  #endif
 diff --git a/host/post_worker.cpp b/host/post_worker.cpp
-index 53041dcd33ebb14b04b036cd3626222a065ffe04..9c699b5c50e71fad7a39ae2d33347b208e5e23f6 100644
+index 53041dcd33ebb14b04b036cd3626222a065ffe04..34b2e396ac73238b3560538ad57623fad8a7999d 100644
 --- a/host/post_worker.cpp
 +++ b/host/post_worker.cpp
+@@ -14,7 +14,7 @@
+ * limitations under the License.
+ */
+ #include "post_worker.h"
+-
++// Modified by Emulatte to count writes from host composition.
+ #include <string.h>
+ 
+ #include <chrono>
 @@ -70,7 +70,12 @@ std::shared_future<void> PostWorker::composeImpl(const FlatComposeRequest& compo
          }
      }
@@ -146,7 +155,7 @@ index 53041dcd33ebb14b04b036cd3626222a065ffe04..9c699b5c50e71fad7a39ae2d33347b20
  
  void PostWorker::block(std::promise<void> scheduledSignal, std::future<void> continueSignal) {
 diff --git a/host/virtio_gpu_gfxstream_renderer.cpp b/host/virtio_gpu_gfxstream_renderer.cpp
-index ec2c302e63e7a1ce88079ac063b4e49b8d481d19..050a2dd5e67ad3bde87770d531fd02e546599b41 100644
+index 0b02c2fb90d2b9cdc0d6b56024b6551af482077f..47e9365fded3100828c6c1081778aacb77f41f98 100644
 --- a/host/virtio_gpu_gfxstream_renderer.cpp
 +++ b/host/virtio_gpu_gfxstream_renderer.cpp
 @@ -440,6 +440,13 @@ VG_EXPORT int stream_renderer_surface_pool_destroy(uint64_t pool) {
@@ -164,9 +173,18 @@ index ec2c302e63e7a1ce88079ac063b4e49b8d481d19..050a2dd5e67ad3bde87770d531fd02e5
                "the interface and the copier must agree on the slot count");
  static_assert(sizeof(struct stream_renderer_surface_copy) == 56,
 diff --git a/host/vulkan/cereal/common/vk_struct_id.h b/host/vulkan/cereal/common/vk_struct_id.h
-index c8e9841e80879a010aa6c3bb42c3cdec3523a71a..b35908650bbc37b7a593342bcc2bbcd323fc7723 100644
+index c8e9841e80879a010aa6c3bb42c3cdec3523a71a..689c5cbe8932cd6fbe87182fd57ac8f85aa411e8 100644
 --- a/host/vulkan/cereal/common/vk_struct_id.h
 +++ b/host/vulkan/cereal/common/vk_struct_id.h
+@@ -12,7 +12,7 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
+-
++// Modified by Emulatte to register render pass types for draw counts.
+ #pragma once
+ 
+ #include <vulkan/vulkan.h>
 @@ -193,4 +193,8 @@ REGISTER_VK_STRUCT_ID(VkPhysicalDeviceMemoryProperties2,
  REGISTER_VK_STRUCT_ID(VkPhysicalDeviceMemoryBudgetPropertiesEXT,
                        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT);
@@ -177,7 +195,7 @@ index c8e9841e80879a010aa6c3bb42c3cdec3523a71a..b35908650bbc37b7a593342bcc2bbcd3
 +
  #undef REGISTER_VK_STRUCT_ID
 diff --git a/host/vulkan/vk_common_operations.cpp b/host/vulkan/vk_common_operations.cpp
-index f1d8b88f3d41c0da5f94f031305650080d43486f..321859a66f4b83592ddd7d624afc2becb81bbcd3 100644
+index 4b13cc3df141dd5f22d5ac8eaf29d5fd11c857ec..cf36e7b37839e0436c19cc7554a80eda4c2a7936 100644
 --- a/host/vulkan/vk_common_operations.cpp
 +++ b/host/vulkan/vk_common_operations.cpp
 @@ -3225,6 +3225,12 @@ bool VkEmulation::createVkColorBufferLocked(uint32_t width, uint32_t height,
@@ -239,7 +257,7 @@ index f1d8b88f3d41c0da5f94f031305650080d43486f..321859a66f4b83592ddd7d624afc2bec
  }
  
 diff --git a/host/vulkan/vk_common_operations.h b/host/vulkan/vk_common_operations.h
-index 36b2283725a1f576d072a259507747010f108b14..de4314c67b1676f085a803316887d7d8e278fa7e 100644
+index 57450b2df593ebf63d039a47578e9637a83b8a13..9ee930571f30d3c84c30b861ea272857a0fc17c3 100644
 --- a/host/vulkan/vk_common_operations.h
 +++ b/host/vulkan/vk_common_operations.h
 @@ -422,6 +422,17 @@ class VkEmulation {
@@ -274,7 +292,7 @@ index 36b2283725a1f576d072a259507747010f108b14..de4314c67b1676f085a803316887d7d8
  
      // The implementation for Vulkan native swapchain. Only initialized in initVkEmulationFeatures
 diff --git a/host/vulkan/vk_decoder.cpp b/host/vulkan/vk_decoder.cpp
-index 7d155c339382c78d237546c0c5d36abcc94bf27f..57c2d8398b17f5fb49f33f9541fd8a0f4ee3d97d 100644
+index d5f6ce11894488ed7ec0ad6147899c6f71fbf2ae..a7ceae0b2341700e8d3e107e77d0a097cc472ac9 100644
 --- a/host/vulkan/vk_decoder.cpp
 +++ b/host/vulkan/vk_decoder.cpp
 @@ -6752,6 +6752,7 @@ size_t VkDecoder::Impl::decode(void* buf, size_t len, IOStream* ioStream,
@@ -358,9 +376,18 @@ index 7d155c339382c78d237546c0c5d36abcc94bf27f..57c2d8398b17f5fb49f33f9541fd8a0f
                  }
                  vkStream->unsetHandleMapping();
 diff --git a/host/vulkan/vk_decoder_global_state.cpp b/host/vulkan/vk_decoder_global_state.cpp
-index 991903fe178871d88d59c5fc829d4dae5ad13937..aa39e8ac91b92c4fedd3610b9c7b26622389a326 100644
+index 991903fe178871d88d59c5fc829d4dae5ad13937..9a9daa2f5638cc8e14ec64ff887dc8f79d25d36f 100644
 --- a/host/vulkan/vk_decoder_global_state.cpp
 +++ b/host/vulkan/vk_decoder_global_state.cpp
+@@ -12,7 +12,7 @@
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
+ #include "vk_decoder_global_state.h"
+-
++// Modified by Emulatte to count image writes. Avo supplied the ASTC fix.
+ #include <algorithm>
+ #include <climits>
+ #include <functional>
 @@ -5257,6 +5257,7 @@ class VkDecoderGlobalState::Impl {
          auto* srcImg = gfxstream::base::find(mImageInfo, srcImage);
          auto* dstImg = gfxstream::base::find(mImageInfo, dstImage);
@@ -631,9 +658,18 @@ index 991903fe178871d88d59c5fc829d4dae5ad13937..aa39e8ac91b92c4fedd3610b9c7b2662
                                                        VkSnapshotApiCallHandle apiCallHandle,
                                                        VkDevice boxed_device,
 diff --git a/host/vulkan/vk_decoder_global_state.h b/host/vulkan/vk_decoder_global_state.h
-index 204e2e51b4b9a748d1b7d8edd791176adcd9ac13..ebd6fe707ca8f08961c7a9c3618b43ef30ab6081 100644
+index 204e2e51b4b9a748d1b7d8edd791176adcd9ac13..aa98a07c52f95885952b0413a98d99e8899217ef 100644
 --- a/host/vulkan/vk_decoder_global_state.h
 +++ b/host/vulkan/vk_decoder_global_state.h
+@@ -11,7 +11,7 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
+-
++// Modified by Emulatte to track image writes for draw counts.
+ #pragma once
+ 
+ #include <vulkan/vulkan.h>
 @@ -814,6 +814,12 @@ class VkDecoderGlobalState {
                                       VkCommandBuffer commandBuffer,
                                       const VkRenderPassBeginInfo* pRenderPassBegin,
@@ -648,9 +684,18 @@ index 204e2e51b4b9a748d1b7d8edd791176adcd9ac13..ebd6fe707ca8f08961c7a9c3618b43ef
      VkResult on_vkCreateEvent(gfxstream::base::BumpPool* pool,
                                VkSnapshotApiCallHandle apiCallHandle, VkDevice device,
 diff --git a/host/vulkan/vk_decoder_internal_structs.h b/host/vulkan/vk_decoder_internal_structs.h
-index db1dce285664f392891524e494cc8eda428a4efc..ef0a8867cf36b0f4694cfbc996f47835814a3006 100644
+index db1dce285664f392891524e494cc8eda428a4efc..7bb80895f1e1dd456234885f525feaf243997962 100644
 --- a/host/vulkan/vk_decoder_internal_structs.h
 +++ b/host/vulkan/vk_decoder_internal_structs.h
+@@ -11,7 +11,7 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either expresso or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
+-
++// Modified by Emulatte to track color buffers written by each command buffer.
+ #pragma once
+ 
+ #include <vulkan/vulkan.h>
 @@ -595,6 +595,8 @@ struct CommandBufferInfo {
      std::unordered_set<HandleType> acquiredColorBuffers;
      std::unordered_set<HandleType> releasedColorBuffers;
@@ -669,9 +714,18 @@ index db1dce285664f392891524e494cc8eda428a4efc..ef0a8867cf36b0f4694cfbc996f47835
      }
  };
 diff --git a/host/vulkan/vk_sub_decoder.cpp b/host/vulkan/vk_sub_decoder.cpp
-index cbd92ba360fdbf1ef2834438c4dbc5abbadc1bea..a993351863416b3753f0bf8de4f355f87d8f3781 100644
+index cbd92ba360fdbf1ef2834438c4dbc5abbadc1bea..d102a559b0b50bbd8064d4293471bc1dda158fa3 100644
 --- a/host/vulkan/vk_sub_decoder.cpp
 +++ b/host/vulkan/vk_sub_decoder.cpp
+@@ -12,7 +12,7 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
+-
++// Modified by Emulatte after generation to track image writes.
+ // Autogenerated module vk_sub_decoder
+ //
+ // (impl) generated by genvk.py
 @@ -803,6 +803,7 @@ size_t subDecode(VulkanMemReadingStream* readStream, VulkanDispatch* vk,
                      }
                  }

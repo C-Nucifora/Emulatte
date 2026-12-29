@@ -99,8 +99,9 @@ cmake --build gfxstream-build --target gfxstream_backend
     cd mvk
     unzip -q -n -d External/SPIRV-Tools Templates/spirv-tools/build.zip
     revision_script=Scripts/gen_moltenvk_rev_hdr.sh
-    sed -i.bak "s/^MVK_GIT_REV=.*/MVK_GIT_REV=$mvk_revision/" "$revision_script"
-    grep -qxF "MVK_GIT_REV=$mvk_revision" "$revision_script"
+    revision_line="MVK_GIT_REV=$mvk_revision # Modified by Emulatte to use the pinned revision."
+    sed -i.bak "s/^MVK_GIT_REV=.*/$revision_line/" "$revision_script"
+    grep -qxF "$revision_line" "$revision_script"
     rm "$revision_script.bak"
     settings=(ARCHS=arm64 MACOSX_DEPLOYMENT_TARGET=15.0 CODE_SIGNING_ALLOWED=NO)
     SKIP_PACKAGING=Y xcodebuild -quiet -project ExternalDependencies.xcodeproj \

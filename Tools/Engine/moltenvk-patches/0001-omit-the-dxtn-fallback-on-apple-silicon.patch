@@ -9,6 +9,13 @@ The Wine credit stays in the source for the renderer notice check.
 diff --git a/MoltenVK/MoltenVK/Utility/MVKEnvironment.h b/MoltenVK/MoltenVK/Utility/MVKEnvironment.h
 --- a/MoltenVK/MoltenVK/Utility/MVKEnvironment.h
 +++ b/MoltenVK/MoltenVK/Utility/MVKEnvironment.h
+@@ -16,5 +16,5 @@
+  * limitations under the License.
+  */
+-
++// Modified by Emulatte to omit the DXTn fallback on arm64 macOS 15 and later.
+ 
+ #pragma once
 @@ -65,4 +65,11 @@
  #define MVK_VULKAN_API_VERSION					MVK_VULKAN_API_VERSION_HEADER(VK_API_VERSION_1_4)
  
@@ -24,6 +31,13 @@ diff --git a/MoltenVK/MoltenVK/Utility/MVKEnvironment.h b/MoltenVK/MoltenVK/Util
 diff --git a/MoltenVK/MoltenVK/Utility/MVKCodec.mm b/MoltenVK/MoltenVK/Utility/MVKCodec.mm
 --- a/MoltenVK/MoltenVK/Utility/MVKCodec.mm
 +++ b/MoltenVK/MoltenVK/Utility/MVKCodec.mm
+@@ -16,5 +16,5 @@
+  * limitations under the License.
+  */
+-
++// Modified by Emulatte to omit the DXTn fallback on arm64 macOS 15 and later.
+ 
+ #include "MVKCodec.h"
 @@ -29,4 +29,5 @@
  using namespace std;
  
@@ -41,6 +55,13 @@ diff --git a/MoltenVK/MoltenVK/Utility/MVKCodec.mm b/MoltenVK/MoltenVK/Utility/M
 diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandPipelineStateFactoryShaderSource.h b/MoltenVK/MoltenVK/Commands/MVKCommandPipelineStateFactoryShaderSource.h
 --- a/MoltenVK/MoltenVK/Commands/MVKCommandPipelineStateFactoryShaderSource.h
 +++ b/MoltenVK/MoltenVK/Commands/MVKCommandPipelineStateFactoryShaderSource.h
+@@ -16,5 +16,5 @@
+  * limitations under the License.
+  */
+-
++// Modified by Emulatte to omit the DXTn fallback on arm64 macOS 15 and later.
+ #include "MVKDevice.h"
+ 
 @@ -44,4 +44,7 @@
  } VaryingsPosTexLayer;                                                                                          \n\
                                                                                                                  \n\
@@ -74,6 +95,13 @@ diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandPipelineStateFactoryShaderSour
 diff --git a/MoltenVK/MoltenVK/Commands/MVKCmdTransfer.mm b/MoltenVK/MoltenVK/Commands/MVKCmdTransfer.mm
 --- a/MoltenVK/MoltenVK/Commands/MVKCmdTransfer.mm
 +++ b/MoltenVK/MoltenVK/Commands/MVKCmdTransfer.mm
+@@ -16,5 +16,5 @@
+  * limitations under the License.
+  */
+-
++// Modified by Emulatte to omit the DXTn fallback on arm64 macOS 15 and later.
+ #include "MVKCmdTransfer.h"
+ #include "MVKCommandBuffer.h"
 @@ -1211,2 +1211,3 @@
  
 +#if MVK_USE_DXTN_FALLBACK
@@ -85,6 +113,13 @@ diff --git a/MoltenVK/MoltenVK/Commands/MVKCmdTransfer.mm b/MoltenVK/MoltenVK/Co
 diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandEncodingPool.mm b/MoltenVK/MoltenVK/Commands/MVKCommandEncodingPool.mm
 --- a/MoltenVK/MoltenVK/Commands/MVKCommandEncodingPool.mm
 +++ b/MoltenVK/MoltenVK/Commands/MVKCommandEncodingPool.mm
+@@ -16,5 +16,5 @@
+  * limitations under the License.
+  */
+-
++// Modified by Emulatte to omit the DXTn fallback on arm64 macOS 15 and later.
+ #include "MVKCommandEncodingPool.h"
+ #include "MVKCommandPool.h"
 @@ -139,2 +139,3 @@
  
 +#if MVK_USE_DXTN_FALLBACK
@@ -96,6 +131,13 @@ diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandEncodingPool.mm b/MoltenVK/Mol
 diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandResourceFactory.mm b/MoltenVK/MoltenVK/Commands/MVKCommandResourceFactory.mm
 --- a/MoltenVK/MoltenVK/Commands/MVKCommandResourceFactory.mm
 +++ b/MoltenVK/MoltenVK/Commands/MVKCommandResourceFactory.mm
+@@ -16,5 +16,5 @@
+  * limitations under the License.
+  */
+-
++// Modified by Emulatte to omit the DXTn fallback on arm64 macOS 15 and later.
+ #include "MVKCommandResourceFactory.h"
+ #include "MVKCommandPipelineStateFactoryShaderSource.h"
 @@ -576,2 +576,3 @@
  
 +#if MVK_USE_DXTN_FALLBACK

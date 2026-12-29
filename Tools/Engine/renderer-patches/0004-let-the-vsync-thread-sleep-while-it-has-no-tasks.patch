@@ -15,14 +15,20 @@ the count it would have had.
 surface_copy_test --idle on an M3 Pro with no guest: 60.6 wakeups a second
 before, 0.6 after.
 ---
- host/vsync_thread.cpp | 31 +++++++++++++++++++++++++++----
- 1 file changed, 27 insertions(+), 4 deletions(-)
+ host/vsync_thread.cpp | 33 ++++++++++++++++++++++++++++-----
+ 1 file changed, 28 insertions(+), 5 deletions(-)
 
 diff --git a/host/vsync_thread.cpp b/host/vsync_thread.cpp
-index e2bdc117506d30ac444ed1f616c0cd7c3955583f..8a6d745a954ae8d73e6bb4e21da430180732a6cb 100644
+index e2bdc117506d30ac444ed1f616c0cd7c3955583f..3de41a84bed47bd67b73b4ef6c54156aed68b6e9 100644
 --- a/host/vsync_thread.cpp
 +++ b/host/vsync_thread.cpp
-@@ -17,6 +17,10 @@
+@@ -12,11 +12,15 @@
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
+ #include "vsync_thread.h"
+-
++// Modified by Emulatte to let the vsync thread sleep when idle.
+ #include "gfxstream/system/System.h"
  
  namespace gfxstream {
  

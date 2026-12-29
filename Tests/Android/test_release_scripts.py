@@ -1201,6 +1201,37 @@ class LicenceTests(unittest.TestCase):
         problems = check_licenses.check(self.folder, self.sources)[0]
         self.assertIn("renderer-licenses.sha256 doesn't match renderer.sources", problems[0])
 
+    def test_renderer_marks_changes_to_upstream_files(self):
+        # A later patch marks the file that Avo's unchanged ASTC patch edits.
+        for patches in (GFXSTREAM_PATCHES, MVK_PATCHES):
+            added = set()
+            changed = set()
+            marked = []
+            for patch in patches:
+                for diff in patch.read_text().split("\ndiff --git a/")[1:]:
+                    path = diff.split()[0]
+                    if "\n--- /dev/null\n" in diff:
+                        added.add(path)
+                    if path not in added:
+                        changed.add(path)
+                    prefix = "+# " if path.endswith("CMakeLists.txt") else "+// "
+                    marked.extend(path for line in diff.splitlines()
+                                  if line.startswith(prefix + "Modified by Emulatte "))
+            self.assertTrue(changed)
+            self.assertCountEqual(marked, changed)
+
+    def test_renderer_marks_the_revision_script_and_keeps_the_pin(self):
+        build = (ROOT / "Tools/Engine/build-renderer.sh").read_text()
+        start = build.index("    revision_script=")
+        edit = build[start:build.index("    settings=", start)]
+        revision = next(line.split()[2] for line in SOURCES.read_text().splitlines() if line.startswith("mvk "))
+        script = self.folder / "Scripts/gen_moltenvk_rev_hdr.sh"
+        write(script, '#!/bin/bash\nMVK_GIT_REV=unknown\necho "$MVK_GIT_REV"\n')
+        subprocess.run(["bash", "-eu", "-c", edit], cwd=self.folder, check=True,
+                       env={**os.environ, "mvk_revision": revision})
+        self.assertIn("# Modified by Emulatte ", script.read_text())
+        self.assertEqual(subprocess.check_output(["bash", script], text=True), revision + "\n")
+
     def test_renderer_keeps_the_assembly_and_modification_credits_verbatim(self):
         script = (ROOT / "Tools/Engine/build-renderer.sh").read_text()
         start = script.index("source_notice() {")

@@ -22,16 +22,25 @@ For one submission it takes the driver's place in the queue's dispatch
 table, to see that the count moves once before the driver gets the
 commands and once after.
 ---
- host/CMakeLists.txt              |   21 +
+ host/CMakeLists.txt              |   23 +-
  host/tests/draw_count_test.cpp   | 1462 ++++++++++++++++++++++++++++++
  host/tests/surface_copy_test.cpp |  147 ++-
- 3 files changed, 1623 insertions(+), 7 deletions(-)
+ 3 files changed, 1624 insertions(+), 8 deletions(-)
  create mode 100644 host/tests/draw_count_test.cpp
 
 diff --git a/host/CMakeLists.txt b/host/CMakeLists.txt
-index 10ccd28d85bd4180a40e116e574ab8504e5b3712..8d5424b3507ab1a77e076cfcd12f329dc3e28305 100644
+index 10ccd28d85bd4180a40e116e574ab8504e5b3712..088dd5e16056ad96f84ec4d2db7c9dff62d321a3 100644
 --- a/host/CMakeLists.txt
 +++ b/host/CMakeLists.txt
+@@ -11,7 +11,7 @@
+ # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ # See the License for the specific language governing permissions and
+ # limitations under the License.
+-
++# Modified by Emulatte to build the draw count test.
+ 
+ if(CONFIG_AEMU)
+     add_compile_definitions(GFXSTREAM_BUILD_WITH_SNAPSHOT_SUPPORT)
 @@ -228,6 +228,27 @@ else()
        TARGETS gfxstream_backend RUNTIME DESTINATION ${CMAKE_INSTALL_PREFIX} LIBRARY DESTINATION ${CMAKE_INSTALL_PREFIX})
  endif()

@@ -33,7 +33,7 @@ two pipelines at once.
  3 files changed, 152 insertions(+), 5 deletions(-)
 
 diff --git a/host/common/include/gfxstream/host/process_resources.h b/host/common/include/gfxstream/host/process_resources.h
-index e290bd59beacd65c64cf82d90f882be45750861d..66fd9ce0df5554ffe64fbd654306dd6a8abdf5c3 100644
+index df3aeac544582f33774e48bda698c935a24bfc18..f3438506233e8f4061c7dadd0e882d300156e070 100644
 --- a/host/common/include/gfxstream/host/process_resources.h
 +++ b/host/common/include/gfxstream/host/process_resources.h
 @@ -19,6 +19,7 @@
@@ -216,7 +216,7 @@ index 90f3db51c5fe9d6e0fe9d105a18160012851e8d5..a0c60d1c7c84bb54206c89bf5aed58e3
      checkOrder(2, 20000, 0);
      checkOrder(8, 20000, 0);
 diff --git a/host/vulkan/vk_decoder.cpp b/host/vulkan/vk_decoder.cpp
-index 57c2d8398b17f5fb49f33f9541fd8a0f4ee3d97d..db2c03910f97421c1b237bdedeeb823089707f8d 100644
+index a7ceae0b2341700e8d3e107e77d0a097cc472ac9..7b06c16faffb80f55dab228763d14915ba589690 100644
 --- a/host/vulkan/vk_decoder.cpp
 +++ b/host/vulkan/vk_decoder.cpp
 @@ -30,6 +30,7 @@

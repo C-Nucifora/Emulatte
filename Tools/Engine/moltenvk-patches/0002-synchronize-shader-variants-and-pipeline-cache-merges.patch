@@ -11,6 +11,13 @@ Keep the source configuration unchanged even on a duplicate.
 diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.h b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.h
 --- a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.h
 +++ b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.h
+@@ -16,5 +16,5 @@
+  * limitations under the License.
+  */
+-
++// Modified by Emulatte to synchronise pipeline cache merges.
+ #pragma once
+ 
 @@ -576,7 +576,6 @@
  										   VkPipelineCreationFeedback* pShaderFeedback,
  										   uint64_t startTime);
@@ -22,6 +29,13 @@ diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.h b/MoltenVK/MoltenVK/GPUO
 diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
 --- a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
 +++ b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
+@@ -16,5 +16,5 @@
+  * limitations under the License.
+  */
+-
++// Modified by Emulatte to synchronise pipeline cache merges.
+ #include "MVKPipeline.h"
+ #include "MVKCommandBuffer.h"
 @@ -2708,22 +2708,27 @@
  }
  
@@ -73,6 +87,13 @@ diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm b/MoltenVK/MoltenVK/GPU
 diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.h b/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.h
 --- a/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.h
 +++ b/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.h
+@@ -16,5 +16,5 @@
+  * limitations under the License.
+  */
+-
++// Modified by Emulatte to synchronise access to shader variants.
+ #pragma once
+ 
 @@ -23,6 +23,7 @@
  #include "MVKCodec.h"
  #include "MVKSmallVector.h"
@@ -113,7 +134,11 @@ diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.h b/MoltenVK/MoltenVK/
 diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.mm b/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.mm
 --- a/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.mm
 +++ b/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.mm
-@@ -19,6 +19,7 @@
+@@ -16,9 +16,10 @@
+  * limitations under the License.
+  */
+-
++// Modified by Emulatte to synchronise access to shader variants.
  #include "MVKShaderModule.h"
  #include "MVKPipeline.h"
  #include "MVKFoundation.h"

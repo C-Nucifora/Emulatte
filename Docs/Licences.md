@@ -75,6 +75,8 @@ The pinned Avo archive supplies `Cargo.lock`. Both engine builds use the 11 thir
 
 [build-renderer.sh](../Tools/Engine/build-renderer.sh) writes the licence texts into `build/Renderer/licenses`. The build and release checks compare each upstream text, the cJSON notice and `source-notices.txt` with [the recorded hashes](../Tools/Engine/renderer-licenses.sha256) for [these source pins](../Tools/Engine/renderer.sources). The release checks also compare the ANGLE files with the copies in this repository and the copyright list with the hash in the build's index.
 
+The patches mark changes in 16 upstream gfxstream files and 10 MoltenVK files. The build also marks the MoltenVK script it edits to record the pinned revision. The first gfxstream patch matches Avo’s ASTC fix. A later patch credits that fix in the same source file.
+
 The three libraries built here are the gfxstream backend, Vulkan loader and MoltenVK. [package.sh](../Tools/Release/package.sh) extracts a fourth, the Vulkan layer, from the engine. Its sources are in the [engine table](#engine). The inventory also keeps licences for other platforms and tests. For example, gfxstream links stb into [test support](https://github.com/google/gfxstream/blob/ec3143b4ac345af198b3f5690bfc79c728128704/host/testlibs/support/CMakeLists.txt#L15-L46).
 
 | Component | Upstream | Version or pin | Licence | Our changes | Distributor must |
@@ -613,7 +615,6 @@ The developer script [fetch.py](../Tests/Compatibility/fetch.py) also downloads 
 ## Not established
 
 - Which Rust version the first release will use. Each build records its compiler in `Engine/rust/rustc.txt` alongside the standard library notices.
-- The gfxstream and MoltenVK patches leave changed upstream files unmarked.
 - Whether the composer notices cover code with no source line number and files that supply only macros.
 - The applicable libfuse texts, notices and replacement procedure in MediaProvider, and which other files in APEX modules hold LGPL code.
 - Which terms permit distribution of the nine UprobeStats objects, and how to meet the terms for the statically linked elfutils code in each binary.
