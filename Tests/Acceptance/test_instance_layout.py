@@ -115,13 +115,18 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
             env=environment, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
         try:
             deadline = time.monotonic() + 20
-            while not (runtime / "control.sock").exists():
-                if engine.poll() is not None:
-                    self.fail(f"The engine ended before it listened: {engine.stderr.read().strip()}")
-                self.assertLess(time.monotonic(), deadline, "no control socket")
-                time.sleep(0.02)
             with ExitStack() as stack:
-                sock = connect(stack, runtime / "control.sock", 20)
+                # bind creates the path before listen accepts connections.
+                while True:
+                    try:
+                        sock = connect(stack, runtime / "control.sock", 20)
+                        break
+                    except (FileNotFoundError, ConnectionRefusedError):
+                        stack.close()
+                        if engine.poll() is not None:
+                            self.fail(f"The engine ended before it listened: {engine.stderr.read().strip()}")
+                        self.assertLess(time.monotonic(), deadline, "control socket never accepted a connection")
+                        time.sleep(0.02)
                 replies = stack.enter_context(sock.makefile("rb"))
                 # A stream of its own for the engine's events. It hears every milestone,
                 # also one from before it opened, and each under the lock that a
