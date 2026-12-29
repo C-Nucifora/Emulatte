@@ -210,8 +210,8 @@ sends Command-Delete.
   contents of the one-file folder. It searches the focused panel for
   the file, since another column can have keyboard focus. It selects the
   matching row through Accessibility. If no row is writable, the driver
-  can select a unique icon with AXSelected, AXPick or its list's
-  AXSelectedChildren. Otherwise it requests list view once with Command-2.
+  can select a unique icon with AXSelected or AXPick. Otherwise it
+  requests list view once with Command-2.
   If the panel stays in column view, the driver can focus the file list
   once. It uses **Edit > Select All** only after verifying keyboard focus
   on the list and checking that the file is its only child. It never

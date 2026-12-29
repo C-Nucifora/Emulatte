@@ -72,7 +72,6 @@ struct Upload {
 
 enum Selection {
   case rows(AXUIElement, AXUIElement)
-  case children(AXUIElement, AXUIElement)
   case selected(AXUIElement)
   case pick(AXUIElement)
   case focus(AXUIElement)
@@ -124,9 +123,9 @@ func iconSelection(_ matches: [Upload], reason: inout String) -> Selection? {
   }
   let actions = names as? [String] ?? []
   if actions.contains(kAXPickAction) { return .pick(icon) }
+  // The panel reports AXSelectedChildren as writable on a column, then
+  // rejects the write with kAXErrorAttributeUnsupported.
   let list = first.list
-  if writable(list, kAXSelectedChildrenAttribute) { return .children(list, icon) }
-
   // Command-2 can leave the browser in column view. Select All is safe
   // only in the column that contains our one file and has keyboard focus.
   reason = "no writable selection or AXPick"
@@ -205,8 +204,6 @@ func selectUpload(_ panel: AXUIElement, selection: String?) -> Never {
   switch target {
   case .rows(let list, let row):
     result = AXUIElementSetAttributeValue(list, kAXSelectedRowsAttribute as CFString, [row] as CFArray)
-  case .children(let list, let icon):
-    result = AXUIElementSetAttributeValue(list, kAXSelectedChildrenAttribute as CFString, [icon] as CFArray)
   case .selected(let item):
     result = AXUIElementSetAttributeValue(item, kAXSelectedAttribute as CFString, kCFBooleanTrue)
   case .pick(let icon):
