@@ -25,6 +25,7 @@ final class A11yPlatformTest {
         try {
             readLimit();
             nestedRows();
+            alternatingRows();
             prefetch();
             webFocus();
             passwordBesideMissingView();
@@ -134,6 +135,51 @@ final class A11yPlatformTest {
         check(!tree.truncated() && calls[0] == 2_150 && calls[1] == 0);
     }
 
+    /** Two leaves can introduce nested rows just as easily as a run of plain text. */
+    private static void alternatingRows() {
+        alternatingRows(1, false);
+        alternatingRows(2, false);
+        alternatingRows(2, true);
+    }
+
+    private static void alternatingRows(int groups, boolean password) {
+        int[] hints = {0};
+        class View extends AccessibilityNodeInfo {
+            View(int id) { super(42, id, "View"); }
+            @Override public AccessibilityNodeInfo getChild(int i, int flags) {
+                if ((flags & FLAG_PREFETCH_SIBLINGS) != 0) hints[0]++;
+                return super.getChild(i, flags);
+            }
+        }
+        int width = password ? 5 : 4;
+        int id = 0;
+        View root = new View(++id);
+        for (int i = 0; i < 25; i++) {
+            View list = new View(++id);
+            root.children.add(list);
+            for (int j = 0; j <= groups; j++) {
+                View group = new View(++id);
+                list.children.add(group);
+                for (int k = 0; k < width; k++) {
+                    View child = new View(++id);
+                    group.children.add(child);
+                    // The password ends eligibility after a hint. A nested row
+                    // farther on must still stop guesses in subsequent groups.
+                    child.password = password && j == groups && k == 2;
+                    if (j == groups && k >= width - 2) {
+                        for (int n = 0; n < (k == width - 2 ? 3 : 50); n++) {
+                            child.children.add(new View(++id));
+                        }
+                    }
+                }
+            }
+        }
+        var tree = readGroup(root);
+        check(!tree.truncated());
+        // A wrong prediction in the first list must not repeat in later lists.
+        check(hints[0] == (groups == 1 ? 0 : 1));
+    }
+
     /** Only a repeated run of ordinary leaves is worth a sibling prefetch. */
     private static void prefetch() {
         class Group extends AccessibilityNodeInfo {
@@ -153,7 +199,8 @@ final class A11yPlatformTest {
             }
             void expect(Integer... positions) {
                 AccessibilityNodeInfo root = new AccessibilityNodeInfo(42, 800, "Root");
-                root.children.add(previous(children.size()));
+                root.children.add(previous(600, children.size()));
+                root.children.add(previous(700, children.size()));
                 root.children.add(this);
                 readGroup(root);
                 check(requests.equals(List.of(positions)));
@@ -180,7 +227,8 @@ final class A11yPlatformTest {
         Group vanished = new Group(4);
         vanished.children.set(2, null);
         AccessibilityNodeInfo list = new AccessibilityNodeInfo(42, 800, "List");
-        list.children.add(previous(4));
+        list.children.add(previous(600, 4));
+        list.children.add(previous(700, 4));
         list.children.add(vanished);
         var cut = readGroup(list);
         check(cut.truncated() && vanished.requests.equals(List.of(2)));
@@ -202,19 +250,20 @@ final class A11yPlatformTest {
         check(root.requests.isEmpty());
         Group end = new Group(4);
         AccessibilityNodeInfo parent = new AccessibilityNodeInfo(42, 800, "List");
-        for (int i = 0; i < A11yTree.MAX_NODES - 10; i++) {
+        for (int i = 0; i < A11yTree.MAX_NODES - 15; i++) {
             parent.children.add(new AccessibilityNodeInfo(42, 1000 + i, "Before"));
         }
-        parent.children.add(previous(4));
+        parent.children.add(previous(600, 4));
+        parent.children.add(previous(700, 4));
         parent.children.add(end);
         readGroup(parent);
         check(end.requests.isEmpty());
     }
 
-    private static AccessibilityNodeInfo previous(int count) {
-        AccessibilityNodeInfo row = new AccessibilityNodeInfo(42, 700, "Group");
+    private static AccessibilityNodeInfo previous(int id, int count) {
+        AccessibilityNodeInfo row = new AccessibilityNodeInfo(42, id, "Group");
         for (int i = 0; i < count; i++) {
-            row.children.add(new AccessibilityNodeInfo(42, 701 + i, "Item"));
+            row.children.add(new AccessibilityNodeInfo(42, id + 1 + i, "Item"));
         }
         return row;
     }

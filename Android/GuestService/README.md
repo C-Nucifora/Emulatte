@@ -1107,10 +1107,14 @@ The code logs no text, description or value from any app. It logs the class name
 | Numbered views | 100,000 | About 10 MB. Past this, only views in the last snapshot of some display keep their numbers. This does not prune password marks. |
 | Password records across windows | 65,536 | Each exact mark or whole-window rule costs one record. If every record already belongs to a different window, the next untracked password makes the guest mask fields in all untracked windows. Buttons and other controls remain readable. |
 
-The guest still requests each child in order. In a nested group of 4 to 50
-children, two consecutive leaves can prompt Android to cache their siblings.
-The guest asks once per group when at least two children remain and the rest
-fit in the view budget. Android can ignore the hint.
+The guest requests each child in order. In a nested group of 4 to 50
+children, it can ask Android to cache siblings after two consecutive leaves.
+Both preceding groups must have ended with enough leaves to cover those two
+and every remaining child. The guest asks at most once per group, with at
+least two children left and room for them in the view budget. Android can
+ignore the hint. If a predicted leaf has children, the guest skips further
+sibling hints for this window until the next scan. This lets Android fetch
+the children of later rows when it reads each row.
 
 Each display has its own snapshot. Android windows on the same display share
 the 2,500 view requests and the 2,500 output nodes. A large window at the front
