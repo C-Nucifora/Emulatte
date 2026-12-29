@@ -5,8 +5,8 @@ Subject: [PATCH] test hole punching against a model and kills
 
 ---
  engine/hvf/vmm/src/virtio/block.rs            |  17 +
- .../hvf/vmm/src/virtio/block/tests/punch.rs   | 915 ++++++++++++++++++
- 2 files changed, 932 insertions(+)
+ .../hvf/vmm/src/virtio/block/tests/punch.rs   | 952 ++++++++++++++++++
+ 2 files changed, 969 insertions(+)
  create mode 100644 engine/hvf/vmm/src/virtio/block/tests/punch.rs
 
 diff --git a/engine/hvf/vmm/src/virtio/block.rs b/engine/hvf/vmm/src/virtio/block.rs
@@ -53,10 +53,10 @@ index 69d56630e4540b8a36e46d0b2e46ee8930498b12..de39e666ae3f50aaac320f494d03d9e8
          let mut bytes: Vec<_> = (0..4 << 20).map(|i| (i % 251 + 1) as u8).collect();
 diff --git a/engine/hvf/vmm/src/virtio/block/tests/punch.rs b/engine/hvf/vmm/src/virtio/block/tests/punch.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..67c733230818124a12341a2e7cca61bd9aae57c6
+index 0000000000000000000000000000000000000000..6807f4a7e80dc4328770894bd8ffbd0499359695
 --- /dev/null
 +++ b/engine/hvf/vmm/src/virtio/block/tests/punch.rs
-@@ -0,0 +1,915 @@
+@@ -0,0 +1,952 @@
 +//! Hole punching on a real file: against a model, on a clone, through kills
 +//! of the process, on a volume that cannot do it and on one that is full.
 +//!
@@ -804,6 +804,10 @@ index 0000000000000000000000000000000000000000..67c733230818124a12341a2e7cca61bd
 +/// Its messages go to a file and not a pipe: something it leaves running
 +/// may hold a pipe open, and nobody waits for that.
 +fn bounded(command: &mut Command, limit: Duration) -> Result<(), String> {
++    run_once(command, limit).map_err(|(_, error)| error)
++}
++
++fn run_once(command: &mut Command, limit: Duration) -> Result<(), (Option<i32>, String)> {
 +    use std::os::unix::process::CommandExt;
 +    static NEXT: AtomicU32 = AtomicU32::new(0);
 +    let name = format!("avo-messages-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
@@ -828,8 +832,8 @@ index 0000000000000000000000000000000000000000..67c733230818124a12341a2e7cca61bd
 +    fs::remove_file(&path).unwrap();
 +    match status {
 +        Some(status) if status.success() => Ok(()),
-+        Some(status) => Err(format!("{command:?}: {status}: {error}")),
-+        None => Err(format!("{command:?} took longer than {limit:?}: {error}")),
++        Some(status) => Err((status.code(), format!("{command:?}: {status}: {error}"))),
++        None => Err((None, format!("{command:?} took longer than {limit:?}: {error}"))),
 +    }
 +}
 +
@@ -860,8 +864,24 @@ index 0000000000000000000000000000000000000000..67c733230818124a12341a2e7cca61bd
 +
 +    /// Ok only once nothing is mounted here any more.
 +    fn detach(&self) -> Result<(), String> {
-+        if self.mounted() {
-+            self.hdiutil(&["detach", "-force", "-quiet"], &[&self.path])?;
++        let mut command = Command::new(self.tool);
++        self.detach_with(command.args(["detach", "-force", "-quiet"]).arg(&self.path), HDIUTIL_LIMIT)
++    }
++
++    fn detach_with(&self, command: &mut Command, limit: Duration) -> Result<(), String> {
++        let began = Instant::now();
++        let mut left = limit;
++        while self.mounted() {
++            match run_once(command, left) {
++                Ok(()) => break,
++                Err((Some(libc::EBUSY), error)) => {
++                    // macOS can keep the volume busy briefly after the last close.
++                    // All attempts share the original timeout.
++                    std::thread::sleep(Duration::from_millis(100).min(limit.saturating_sub(began.elapsed())));
++                    left = limit.checked_sub(began.elapsed()).ok_or(error)?;
++                }
++                Err((_, error)) => return Err(error),
++            }
 +        }
 +        if self.mounted() { Err(format!("{} is still mounted", self.path.display())) } else { Ok(()) }
 +    }
@@ -873,6 +893,23 @@ index 0000000000000000000000000000000000000000..67c733230818124a12341a2e7cca61bd
 +            let _ = writeln!(io::stderr(), "[punch tests] {error}");
 +        }
 +    }
++}
++
++#[test]
++fn only_a_busy_detach_gets_another_try() {
++    let dir = std::env::temp_dir().join(format!("avo-punch-detach-{}", std::process::id()));
++    fs::create_dir(&dir).unwrap();
++    // A missing mount point counts as mounted until our command puts the folder back.
++    let volume = MountPoint { path: dir.join("volume"), tool: "/usr/bin/false" };
++    let detach = |script: &str, limit| {
++        volume.detach_with(Command::new("/bin/sh").args(["-c", script, "sh"]).arg(&volume.path), limit)
++    };
++    let fail_once = |code| format!(r#"if [ -f "$1.{code}" ]; then mkdir "$1"; else touch "$1.{code}"; exit {code}; fi"#);
++    assert!(detach("exit 16", Duration::from_millis(250)).is_err());
++    assert!(detach(&fail_once(1), HDIUTIL_LIMIT).is_err());
++    detach(&fail_once(16), HDIUTIL_LIMIT).unwrap();
++    drop(volume);
++    fs::remove_dir_all(dir).unwrap();
 +}
 +
 +#[test]
