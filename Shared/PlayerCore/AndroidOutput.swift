@@ -26,13 +26,10 @@ package struct AndroidOutput: Sendable {
   package mutating func select(
     _ change: OutputLevel.Change, for id: UUID? = nil, preferences: OutputPreferences = .standard
   ) {
-    // The first command may already be on the wire. Keep just the latest
-    // slider position behind it, in order with any intervening mute.
-    if case .volume = change, let index = pending.indices.dropFirst().first(where: {
-      if case .volume = pending[$0] { return true }
-      return false
-    }) {
-      pending.remove(at: index)
+    // The first command may already be on the wire. Combine only adjacent
+    // slider moves so unmute restores the volume chosen before it.
+    if case .volume = change, pending.count > 1, case .volume = pending.last {
+      pending.removeLast()
     }
     pending.append(change)
     // Stop can cancel the wait for a reply at any time.

@@ -106,7 +106,7 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
     item.target = self
     muteWatch = model.session.$output.sink { [weak item] output in
       item?.isHidden = output == nil
-      item?.title = output?.acknowledged.muted == true ? "Unmute Android" : "Mute Android"
+      item?.title = output?.wanted.muted == true ? "Unmute Android" : "Mute Android"
     }
     return item
   }

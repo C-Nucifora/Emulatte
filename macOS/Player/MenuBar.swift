@@ -53,7 +53,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
     note("Android · \(state.phase.label)")
     levelWatch = nil
     if let output = session.output {
-      let mute = add(output.acknowledged.muted ? "Unmute Android" : "Mute Android",
+      let mute = add(output.wanted.muted ? "Unmute Android" : "Mute Android",
                      #selector(LibraryDelegate.toggleMute))
       let slider = NSSlider(value: output.selected.gain, minValue: 0, maxValue: 1,
                             target: self, action: #selector(volume(_:)))
@@ -69,7 +69,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
         slider?.isEnabled = output != nil
         mute?.isEnabled = output != nil
         guard let output else { return }
-        mute?.title = output.acknowledged.muted ? "Unmute Android" : "Mute Android"
+        mute?.title = output.wanted.muted ? "Unmute Android" : "Mute Android"
         slider?.doubleValue = output.selected.gain
         slider?.setAccessibilityValueDescription(output.selected.gain.formatted(.percent.precision(.fractionLength(0))))
       }

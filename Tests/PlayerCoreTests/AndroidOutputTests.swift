@@ -137,6 +137,21 @@ struct AndroidOutputTests {
     #expect(output.next == nil)
   }
 
+  @Test func unmuteRestoresTheVolumeChosenBeforeIt() {
+    var output = AndroidOutput(OutputLevel())
+    output.select(.mute(true))
+    output.select(.volume(0.2))
+    output.select(.mute(false))
+    output.select(.volume(0.3))
+
+    var unmuted: [Double] = []
+    while output.next != nil {
+      output.finish(.accepted)
+      if !output.acknowledged.muted { unmuted.append(output.acknowledged.gain) }
+    }
+    #expect(unmuted == [0.2, 0.3])
+  }
+
   @Test func failedChangesRestoreTheLastAnswer() {
     var output = AndroidOutput(OutputLevel())
     output.select(.volume(0.5))

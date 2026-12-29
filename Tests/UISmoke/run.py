@@ -697,6 +697,8 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
     Path(str(trace) + ".hold-output").touch()
     tool("menu", manager, "Mute Android")
     wait("Mute awaiting reply", lambda: any(e.get("heldOutput") == "output-mute on" for e in events()))
+    wait("Both menus offer unmute before the reply",
+         lambda: "Unmute Android" in items() and "Unmute Android" in library_menu("Android"))
     tool("menu", manager, "Stop Android")
     if interrupted:
         wait("Stop question during a copy", lambda: tool("alert-ready", manager, "Stop Android", "Stop Android?"))
