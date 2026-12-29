@@ -65,6 +65,10 @@ a `note` about sideloading. The `summary` includes the new count and reason grou
 For example, Azahar declares OpenGL ES 3.2 and the Android Extension Pack.
 A guest reporting OpenGL ES 3.1 without that pack gets a "may not work"
 warning. Only a device run can establish which graphics path the app uses.
+If the OpenGL ES 2 driver query fails, the predictor can use the version
+from an ES 3 context. If neither query returns a version, a failed ES 2
+query leaves support unknown even when Android advertises ES 2.
+
 The predictor applies the same rules to every app, including entries marked
 `expected_failure` in [apps.json](apps.json).
 
@@ -105,11 +109,13 @@ In 124 launches the runner saw content for at least 150 ms. The median
 time to that first picture was 286 ms. A splash screen or permission
 prompt can count. The test did not try the controls or check sound.
 
-- **Dolphin Emulator 2603a** crashed on both attempts before drawing.
-  [Startup assumes a USB manager exists](https://github.com/dolphin-emu/dolphin/blob/2603a/Source/Android/app/src/main/java/org/dolphinemu/dolphinemu/DolphinApplication.kt#L23-L25).
-  The guest [has no USB host](../../Android/Image/permissions/emulatte-absent-hardware.xml).
-  The APK declares no USB requirement, so the manifest check cannot predict
-  this crash. Keep the crash record alongside the blank screen result.
+- **Dolphin Emulator 2603a** crashed before drawing on both attempts.
+  Both Android crash events reported a `NullPointerException` when
+  [startup](https://github.com/dolphin-emu/dolphin/blob/2603a/Source/Android/app/src/main/java/org/dolphinemu/dolphinemu/DolphinApplication.kt#L23-L25)
+  cast a null value to `UsbManager`. The [guest](../../Android/Image/README.md)
+  lacks both USB host and accessory support, so Android leaves the USB
+  service off. The APK declares no USB requirement. Keep the crash record
+  alongside the manifest prediction and the blank screen result.
 - **Krita** drew an early picture but was blank at 20 seconds. In two
   60-second runs at different sizes, the final stretch of visible content
   started after 43 and 52 seconds. Check `visible_since_ms` before treating
