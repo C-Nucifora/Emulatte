@@ -4,6 +4,8 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.util.function.Supplier;
+
 /** Keep successful fields when another query fails, including native library loading. */
 final class Report {
     interface Query {
@@ -25,6 +27,10 @@ final class Report {
                     .put("class", error.getClass().getName())
                     .put("message", error.getMessage() == null ? JSONObject.NULL : error.getMessage()));
         }
+    }
+
+    void readServiceAvailability(String path, Supplier<?> lookup) throws JSONException {
+        read(path, () -> root.put(path, lookup.get() != null));
     }
 
     static String version(int packed) {

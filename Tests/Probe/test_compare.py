@@ -64,7 +64,8 @@ class Compare(unittest.TestCase):
 
     def test_cross_schema_compares_only_shared_measurements(self):
         self.old["codecs"][0].update(hardwareAccelerated=False, softwareOnly=False)
-        self.new.update(schema=2, nativeLibraries=["libvulkan.so"], locationProviders=["gps"])
+        self.new.update(schema=2, nativeLibraries=["libvulkan.so"], locationProviders=["gps"],
+                        usbManagerAvailable=True)
         self.new["codecs"][0].update(isHardwareAccelerated=False, isSoftwareOnly=True,
                                      isVendor=False, canonicalName="codec", isAlias=False)
         device, = self.new["graphics"]["vulkan"]["devices"]
@@ -83,6 +84,13 @@ class Compare(unittest.TestCase):
         self.assertEqual(list(compare.changes(self.old, self.new)), [
             "codecs [codec video/avc decoder].isVendor false -> true",
             "- sharedLibraries android.test.runner"])
+
+    def test_usb_manager_distinguishes_missing_from_unavailable(self):
+        self.old["schema"] = 2
+        self.new.update(schema=2, usbManagerAvailable=False)
+        self.assertEqual(list(compare.changes(self.old, self.new)), ["+ usbManagerAvailable false"])
+        self.old["usbManagerAvailable"] = True
+        self.assertEqual(list(compare.changes(self.old, self.new)), ["usbManagerAvailable true -> false"])
 
     def test_command_line_and_unknown_schema(self):
         with tempfile.TemporaryDirectory() as tmp:

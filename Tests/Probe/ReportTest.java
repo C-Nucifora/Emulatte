@@ -13,12 +13,14 @@ public final class ReportTest {
     public static void main(String[] args) throws Exception {
         Report report = new Report();
         report.read("first", () -> report.root.put("first", 42));
+        report.readServiceAvailability("usbManagerAvailable", Object::new);
         report.read("camera", () -> { throw new SecurityException("no camera permission"); });
         report.read("vulkan", () -> { throw new UnsatisfiedLinkError(); });
         report.read("last", () -> report.root.put("last", new JSONArray(new int[]{2, 3})));
 
         JSONObject decoded = new JSONObject(report.root.toString(2));
         assert decoded.getInt("schema") == 2;
+        assert decoded.get("usbManagerAvailable").equals(true);
         assert decoded.getInt("first") == 42;
         assert decoded.getJSONArray("last").getInt(1) == 3;
         JSONArray errors = decoded.getJSONArray("errors");
@@ -27,6 +29,17 @@ public final class ReportTest {
         assert errors.getJSONObject(0).getString("class").equals("java.lang.SecurityException");
         assert errors.getJSONObject(0).getString("message").equals("no camera permission");
         assert errors.getJSONObject(1).isNull("message");
+
+        Report absent = new Report();
+        absent.readServiceAvailability("usbManagerAvailable", () -> null);
+        assert absent.root.get("usbManagerAvailable").equals(false);
+        assert absent.root.getJSONArray("errors").length() == 0;
+
+        Report failed = new Report();
+        failed.readServiceAvailability("usbManagerAvailable", () -> { throw new SecurityException(); });
+        assert !failed.root.has("usbManagerAvailable");
+        assert failed.root.getJSONArray("errors").getJSONObject(0).getString("path").equals("usbManagerAvailable");
+
         JSONObject graphics = new JSONObject();
         Vulkan vulkan = new Vulkan(graphics);
         vulkan.instance((1 << 22) | (3 << 12) | 280);
@@ -62,6 +75,6 @@ public final class ReportTest {
         Set<String> names = new TreeSet<>();
         Libraries.parse(names, file);
         assert names.equals(Set.of("libA.so", "libC.so"));
-        System.out.println("Report round trip, error isolation, libraries and Vulkan devices passed");
+        System.out.println("Report round trip, service availability, error isolation, libraries and Vulkan devices passed");
     }
 }

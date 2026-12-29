@@ -16,7 +16,7 @@ def read(path):
 def common_fields(report):
     """Project a schema 2 report onto the fields a schema 1 run could measure."""
     data = copy.deepcopy(report)
-    for key in ("nativeLibraries", "sharedLibraries", "webView", "locationProviders"):
+    for key in ("nativeLibraries", "sharedLibraries", "webView", "locationProviders", "usbManagerAvailable"):
         data.pop(key, None)
     for codec in data.get("codecs", []):
         for key in ("canonicalName", "isAlias", "isVendor"):

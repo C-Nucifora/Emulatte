@@ -80,6 +80,10 @@ For the Android Extension Pack, check both `graphics.extensionPack` and the
 presence of `GL_ANDROID_extension_pack_es31a` in `graphics.es3.extensions`.
 The first is a package manager declaration. The second comes from the driver.
 
+[Android 17 can start the USB service on an emulator](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/java/com/android/server/SystemServer.java#2574)
+without USB hardware. The probe never lists or opens USB devices or requests
+USB permission.
+
 ## Schema 2
 
 The root is an object with integer `schema` set to 2. A failed query can leave
@@ -115,6 +119,7 @@ These values illustrate the format. The device supplies the actual values.
 | `nativeLibraries` | `["libvulkan.so"]` | Public sonames for `uses-native-library`. The probe reads `etc/public.libraries.txt` and `etc/public.libraries-*.txt` under system, vendor, system_ext and product. It skips 32-bit-only entries. Check `errors` for unreadable files before treating a name as absent. |
 | `webView` | `{"package":"com.android.webview","versionName":"140.0.7339.0","versionCode":733900000}` | Current WebView provider, or null if none is available. |
 | `locationProviders` | `["gps","passive"]` | All provider names, including disabled providers. The probe never requests a position. |
+| `usbManagerAvailable` | `true` | `true` if `getSystemService(UsbManager.class)` returned a manager, `false` for null. Older probes omit this field. |
 | `graphics.vulkan.devices[].limits.maxPerStageDescriptorStorageBuffers` | `16` | Per-stage storage buffer descriptor limit. |
 | `graphics.vulkan.devices[].features` | `{"variablePointersStorageBuffer":true,"variablePointers":false,"samplerYcbcrConversion":true}` | Additional flags from Vulkan 1.1 or later. Absent on 1.0. |
 | `graphics.vulkan.devices[].queueFamilies` | `[{"index":0,"flags":7,"count":1}]` | Family index, Vulkan queue flag mask and number of queues. A mask of 7 includes graphics, compute and transfer. |
@@ -138,6 +143,7 @@ python3 -B Android/Image/remix/check_guest.py "$work" --probe
 
 The second command builds the guest and probe with the same pinned tools.
 The NDK library reads Vulkan device data and the two optional system properties.
-The host test checks JSON serialization, failed queries, library lists and Vulkan device data.
+The host test checks JSON serialization, service availability, failed queries,
+library lists and Vulkan device data.
 The temporary directory holds the unsigned guest and the disposable signing key.
 Only `$work/EmulatteProbe.apk` and the input cache survive.

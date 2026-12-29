@@ -112,10 +112,10 @@ prompt can count. The test did not try the controls or check sound.
 - **Dolphin Emulator 2603a** crashed before drawing on both attempts.
   Both Android crash events reported a `NullPointerException` when
   [startup](https://github.com/dolphin-emu/dolphin/blob/2603a/Source/Android/app/src/main/java/org/dolphinemu/dolphinemu/DolphinApplication.kt#L23-L25)
-  cast a null value to `UsbManager`. The [guest](../../Android/Image/README.md)
-  lacks both USB host and accessory support, so Android leaves the USB
-  service off. The APK declares no USB requirement. Keep the crash record
-  alongside the manifest prediction and the blank screen result.
+  cast a null value to `UsbManager`. The APK declares no USB requirement.
+  Check `usbManagerAvailable` in a new [probe report](../Probe/README.md)
+  when testing another image. Keep the crash record alongside the manifest
+  prediction and the blank screen result.
 - **Krita** drew an early picture but was blank at 20 seconds. In two
   60-second runs at different sizes, the final stretch of visible content
   started after 43 and 52 seconds. Check `visible_since_ms` before treating

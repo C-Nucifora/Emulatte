@@ -8,6 +8,7 @@ import android.graphics.Rect;
 import android.hardware.Sensor;
 import android.hardware.SensorManager;
 import android.hardware.display.DisplayManager;
+import android.hardware.usb.UsbManager;
 import android.location.LocationManager;
 import android.os.Build;
 import android.os.Environment;
@@ -56,6 +57,7 @@ final class Devices {
         });
         report.read("locationProviders", () -> root.put("locationProviders",
                 new JSONArray(context.getSystemService(LocationManager.class).getAllProviders())));
+        report.readServiceAvailability("usbManagerAvailable", () -> context.getSystemService(UsbManager.class));
         report.read("memory", () -> {
             ActivityManager manager = context.getSystemService(ActivityManager.class);
             root.put("memory", new JSONObject().put("classMiB", manager.getMemoryClass())
