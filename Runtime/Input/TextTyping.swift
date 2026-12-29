@@ -394,7 +394,15 @@ final class TextTyping {
     inputMayMove()
   }
 
+  /// The view lifted the pointer itself. Even a click still waiting for text
+  /// belongs to the old layout. The view will no longer send its mouse up.
   func pointerLifted() {
+    gate.discardTouches()
+    drain()
+    waitForClickToReachAndroid()
+  }
+
+  private func waitForClickToReachAndroid() {
     guard isPointerBusy, pointerTravel == nil else { return }
     pointerTravel = delay.start(Self.clickTravel) { [weak self] in
       guard let self else { return }
@@ -531,7 +539,8 @@ final class TextTyping {
         postKey(key)
       case .touch(let touch):
         postTouch(touch)
-        if touch == .up { pointerLifted() }
+        // Another press can already be waiting behind this mouse up.
+        if touch == .up, !gate.hasTouches { waitForClickToReachAndroid() }
       case .operation(.settle, _):
         // Keys need not wait for the answer. They cannot overtake a question.
         doubt.ask(perform(.settle, after: next))

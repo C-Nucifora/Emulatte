@@ -1793,6 +1793,21 @@
       #expect(lines[2] == "key 1 1")
     }
 
+    @Test func aQueuedClickCannotLandOnTheNextPicture() async throws {
+      view.sourceSize = CGSize(width: 100, height: 200)
+      focusEditor()
+      view.insertText("a", replacementRange: noRange)
+      view.typing.post(.down(CGPoint(x: 50, y: 100)))
+      view.typing.post(.up)
+      // The window was covered and now has a new layout.
+      view.sourceSize = .zero
+      view.sourceSize = CGSize(width: 200, height: 100)
+      view.typing.post(KeyGate.Key(code: 1, isDown: true))
+      view.textInputApplied(through: 1)
+      let lines = try await engine.lines(1)
+      #expect(lines == ["key 1 1"])
+    }
+
     /// A key press as AppKit delivers it. The characters are given, so the Mac's current
     /// keyboard layout does not matter.
     private func press(

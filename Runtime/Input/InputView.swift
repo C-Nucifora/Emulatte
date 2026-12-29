@@ -350,7 +350,6 @@ public final class InputView: NSView, NSMenuItemValidation {
   }
 
   private func releaseHeldInput() {
-    typing.pointerLifted()
     shortcutKey = nil
     releaseKeys()
     setModifiers([])
@@ -741,13 +740,9 @@ public final class InputView: NSView, NSMenuItemValidation {
   }
 
   private func liftAllTouches() {
-    let hadPointer = pointerTouch != nil
-    pointerTouch = nil
     isMouseDown = false
-    resetScroll()
-    guard hadPointer else { return }
-    releasePointerContact()
-    postTouches()
+    liftPointer()
+    typing.pointerLifted()
   }
 
   // MARK: - Mouse

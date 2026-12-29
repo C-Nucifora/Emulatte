@@ -156,6 +156,52 @@ struct InputDoubtTests {
     #expect(done.values == ["a"])
   }
 
+  @Test(arguments: [false, true])
+  func aLayoutChangeDropsQueuedTouchesButKeepsTyping(released: Bool) {
+    let touches = Recorder<KeyGate.Touch>()
+    typing.postTouch = { [touches] in touches.values.append($0) }
+    typing.insert("a", replacing: noRange)
+    typing.post(.down(.zero))
+    typing.post(.move(.zero))
+    if released { typing.post(.up) }
+    let shift = KeyGate.Key(code: 42, isDown: true)
+    typing.post(shift)
+    let backspace = KeyGate.Key(code: 14, isDown: true)
+    typing.post(backspace)
+    #expect(press("b"))
+    #expect(keys.values.isEmpty)
+
+    // The view lost its touch coordinates. No further mouse up will arrive.
+    typing.pointerLifted()
+    #expect(keys.values == [shift])
+    guestAnswers()
+    #expect(touches.values.isEmpty)
+    #expect(keys.values == [shift, backspace])
+    clock.advance(by: TextTyping.clickTravel)
+    #expect(channel.questions == [2])
+    guestAnswers()
+    #expect(done.values == ["b"])
+  }
+
+  @Test func aQueuedMouseUpCannotSettleTheNextPress() {
+    let touches = Recorder<KeyGate.Touch>()
+    typing.postTouch = { [touches] in touches.values.append($0) }
+    typing.insert("a", replacing: noRange)
+    typing.post(.down(.zero))
+    typing.post(.up)
+    typing.post(.down(.zero))
+    #expect(press("b"))
+    guestAnswers()
+    clock.advance(by: TextTyping.clickTravel)
+    #expect(channel.questions.isEmpty)
+    typing.post(.up)
+    #expect(touches.values == [.down(.zero), .up, .down(.zero), .up])
+    clock.advance(by: TextTyping.clickTravel)
+    #expect(channel.questions == [2])
+    guestAnswers()
+    #expect(done.values == ["b"])
+  }
+
   @Test func withoutAnAnswerTheLayoutTypesUntilOneComes() {
     let changes = Recorder<Bool>()
     typing.editorPresenceChanged = { [typing] in changes.values.append(typing.usesTextSystem) }

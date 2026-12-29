@@ -35,6 +35,10 @@ struct KeyGate {
     case touch(Touch)
     /// `closes` marks the last operation of one change to the composer.
     case operation(TextOperation, closes: Bool)
+
+    var isTouch: Bool {
+      if case .touch = self { true } else { false }
+    }
   }
 
   /// Something that may go now.
@@ -74,6 +78,10 @@ struct KeyGate {
   mutating func add(_ item: Item) {
     queue.append(item)
   }
+
+  var hasTouches: Bool { queue.contains(where: \.isTouch) }
+
+  mutating func discardTouches() { queue.removeAll(where: \.isTouch) }
 
   /// The oldest item if it may go now. Things leave in the order they came, so one waiting
   /// key holds up all that is behind it. Pass `namingKeys` while an Android editor has
