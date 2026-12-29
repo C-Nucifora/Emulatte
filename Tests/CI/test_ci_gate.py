@@ -240,6 +240,9 @@ class DependencyTests(unittest.TestCase):
                 self.assertIn(test, mac)
                 # Once with every thread, once with one thread for Swift tasks.
                 before, first, second = mac.split(test)
+                # Only the second run can reuse the test binaries built by the first.
+                self.assertNotIn("--skip-build", first)
+                self.assertIn("--skip-build", second.splitlines()[0])
                 self.assertNotIn("LIBDISPATCH_COOPERATIVE_POOL_STRICT", before + first)
                 self.assertIn('LIBDISPATCH_COOPERATIVE_POOL_STRICT: "1"', second.split("- name:")[0])
 

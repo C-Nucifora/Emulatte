@@ -50,9 +50,13 @@ jobs:
         run: |
           sudo xcode-select -s /Applications/Xcode_27.3.app/Contents/Developer
           xcode-select -p
-          xcodebuild -version
-          swift --version
-          swift_hash=$(swift --version | shasum -a 256 | awk '{print $1}')
+          set -o pipefail
+          xcode_version=$(xcodebuild -version)
+          swift_version=$(swift --version)
+          printf '%s\n' "$xcode_version" "$swift_version"
+          # Swift's incremental file hashing can miss changes to imported C headers.
+          inputs=$(git ls-files --stage -- Package.swift '*.[chm]' '*.mm' '*.cc' '*.cpp' '*.hpp' '*.modulemap')
+          swift_hash=$(printf '%s\n' "$xcode_version" "$swift_version" "$inputs" | shasum -a 256 | awk '{print $1}')
           echo "swift_hash=${swift_hash}" >> "$GITHUB_OUTPUT"
 
       - name: Restore Swift build
@@ -60,19 +64,18 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .build
-          key: swift-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.swift_hash }}-${{ hashFiles('Package.swift') }}
-          restore-keys: |
-            swift-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.swift_hash }}-
+          key: swift-build-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.swift_hash }}
 
+      # A fresh checkout changes timestamps even when the source bytes match.
       - name: Build Swift package
-        run: swift build -Xswiftc -warnings-as-errors
+        run: swift build -Xswiftc -warnings-as-errors -Xswiftc -enable-incremental-file-hashing
 
       - name: Test Swift package
-        run: python3 -B Tools/sample_swift_tests.py swift test -Xswiftc -warnings-as-errors
+        run: python3 -B Tools/sample_swift_tests.py swift test -Xswiftc -warnings-as-errors -Xswiftc -enable-incremental-file-hashing
 
       # Swift tasks get one thread, as on a Mac under load. A test that holds it hangs here.
       - name: Test Swift package with one thread for Swift tasks
-        run: python3 -B Tools/sample_swift_tests.py swift test -Xswiftc -warnings-as-errors
+        run: python3 -B Tools/sample_swift_tests.py swift test -Xswiftc -warnings-as-errors --skip-build
         env:
           LIBDISPATCH_COOPERATIVE_POOL_STRICT: "1"
 
