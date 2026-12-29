@@ -451,9 +451,8 @@ class Remembered:
     # ---- the world as text: {path: [kind, inode, size, head]}
 
     def restore(self, tree):
-        self.lines, self.running = {line.split("\t", 1)[0]: line.split("\t")[1:] for line in tree.splitlines()}, None
-        # Another process may have made this world, and its numbers must not come again here.
-        self.next = max([self.next, *map(int, re.findall(r"\b1\d{15}\b", tree))])
+        self.lines = {path: row for path, *row in (line.split("\t") for line in tree.splitlines())}
+        self.running = None
         return tree
 
     def tree(self):

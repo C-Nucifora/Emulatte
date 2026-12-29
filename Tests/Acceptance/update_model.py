@@ -216,7 +216,10 @@ class World:
 
     def keep(self):
         """All that is needed to go on from here in another process."""
-        return self.tree, self.book, {name: who for name, who in self.names.items()}, tuple(self.steps)
+        # A remembered ticket or seed is a hash of a fresh number. The largest
+        # visible inode can be older than both, so pass on the counter too.
+        counter = None if self.machine.moves else self.machine.next
+        return self.tree, self.book, self.names.copy(), tuple(self.steps), counter
 
     def forget(self):
         """Back to an empty world."""
@@ -225,13 +228,15 @@ class World:
         self.see(self.machine.restore(""))
 
     def resume(self, kept):
-        tree, book, names, steps = kept
+        tree, book, names, steps, counter = kept
         now = self.machine.restore(tree)
         if self.machine.moves:
             # The same folders under new inodes, in the same order.
             old = [line.split("\t")[2] for line in tree.splitlines() if "\td\t" in line]
             new = [line.split("\t")[2] for line in now.splitlines() if "\td\t" in line]
             names = {inode: names[was] for was, inode in zip(old, new)}
+        else:
+            self.machine.next = max(self.machine.next, counter)
         self.book, self.names, self.steps, self.found = book.copy(), names, list(steps), []
         self.see(now)
 

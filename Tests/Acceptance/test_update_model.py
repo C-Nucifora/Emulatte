@@ -204,6 +204,22 @@ class SearchTests(unittest.TestCase):
         here.resume(kept)
         self.assertEqual((here.key(), [here.state(x) for x in "ab"], here.machine.tree()), (key, states, here.tree))
 
+    def test_another_worker_cannot_reuse_a_saved_ticket(self):
+        def worker(root):
+            return update_machines.Remembered(update_machines.Simulator(root))
+
+        # Both workers have learnt this update. One saves the first release's
+        # manifest during another start and the other creates the next release.
+        save, update = ("start", "a", "save", 2), ("update", "a")
+        with update_search.world(worker) as first, update_search.world(worker) as second:
+            for here in (first, second, self.simulator):
+                self.assertEqual(update_search.run([save, update], here), [])
+            self.assertEqual(update_search.run([save], first), [])
+            second.resume(first.keep())
+            second.step(update)
+            self.assertEqual(second.found, [])
+            self.assertEqual(second.key(), self.simulator.key())
+
     def test_random_words_count_only_by_where_they_come_again(self):
         """An engine may put one in its manifest and in a folder. No two runs have the same."""
         def key(in_a, in_b):
