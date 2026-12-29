@@ -463,6 +463,79 @@ U-Boot the comparison covers each entire file.
 The hashes identify the binaries in this image. Keep the sources, build
 scripts and notices for each component with the release.
 
+### Rebuild the phone kernel and drivers
+
+The [offline builder](rebuild_phone_kernel.py) reproduces the ARM64 build
+steps for [kernel build 16041044](../../../Docs/Licences.md#kernel-and-modules).
+It builds the generic kernel, the virtual device modules and five external
+drivers. It leaves the Android images untouched.
+
+Use x86-64 Linux with Bash, Python 3.10 or later, `python3-absl`, a C
+development environment, GNU Make, Perl, Flex, Bison, bc, pkg-config,
+OpenSSL, pigz with standard zlib, xz, Git, curl, GNU tar and GNU coreutils.
+Install the development headers for libelf, libdw, OpenSSL and zlib.
+The sources, tools and build outputs occupied about 12 GiB before filesystem
+compression on Ubuntu 22.04. Allow extra space for Git and temporary files.
+
+Start in the Emulatte checkout. Set `WORK` to a new absolute directory
+outside the checkout. Use a path without spaces or shell metacharacters.
+Fetch the manifest first. The builder checks its hash before listing
+the [25 inputs](phone-kernel.txt). Use a shallow Git fetch for the large
+kernel tree. Export the other trees and individual files from Gitiles.
+
+```bash
+set -euo pipefail
+umask 077
+mkdir "$WORK"
+builder=Android/Image/release/rebuild_phone_kernel.py
+ci=https://ci.android.com/builds/submitted/16041044/kernel_aarch64/1/raw
+fetch_phone_input() {
+    curl --proto '=https' --proto-redir '=https' -fLsS "$1"
+}
+fetch_phone_input "$ci/manifest_16041044.xml" > "$WORK/manifest.xml"
+python3 -B "$builder" "$WORK" --list > "$WORK/inputs.txt"
+while read -r kind name url; do
+    target="$WORK/$name"
+    if [[ $name == phone/common ]]; then
+        commit=7db742ad9d16a7d148b90d8d776f0dcf046bd2c0
+        mkdir -p "$target"
+        git init --bare -q "$WORK/kernel.git"
+        git --git-dir="$WORK/kernel.git" fetch --depth=1 --no-tags \
+            https://android.googlesource.com/kernel/common "$commit"
+        git -c core.autocrlf=false --git-dir="$WORK/kernel.git" archive "$commit" | tar -x -C "$target"
+    elif [[ $kind == tree ]]; then
+        mkdir -p "$target"
+        fetch_phone_input "$url" | tar -xz -C "$target"
+    else
+        mkdir -p "$(dirname "$target")"
+        fetch_phone_input "$url" | base64 -d > "$target"
+    fi
+done < "$WORK/inputs.txt"
+chmod u+x "$WORK"/tools/{bindgen-191,phone-dtc,phone-pahole,phone-libc_musl.so}
+```
+
+Run the rest offline. Choose a new output directory for each build.
+The builder verifies the files and Git tree hashes, checks Kleaf's Python
+dependencies and builds Toybox and pahole 1.31. It derives the symbol
+lists from the kernel sources. The device build uses Android's pahole 1.27
+and the generic kernel's symbols. Kleaf generates the external driver
+makefiles.
+
+```bash
+out="$WORK/out"
+python3 -B Android/Image/release/rebuild_phone_kernel.py "$WORK" "$out"
+GKI="$out/gki/android17-6.18/common"
+DEVICE="$out/device/android17-6.18/common"
+EXTERNAL="$out/ddk/out/android17-6.18/common-modules"
+CLANG="$WORK/tools/clang-r584948c"
+```
+
+Keep the output private. Kbuild generates a fresh module signing key in
+`$GKI/certs/signing_key.pem`. Never publish it or use it for a release.
+The [comparison below](#compare-a-phone-kernel-build) needs only the public
+certificate. Our build matched the kernel outside its certificate and
+build ID. The Wi-Fi module still has [eight fewer type records](../../../Docs/Licences.md#kernel-and-modules).
+
 ### Compare a phone kernel build
 
 The [offline comparison](compare_phone_build.py) reads the output of a
@@ -470,7 +543,9 @@ local ARM64 build and the original target files from the image cache.
 Use [kernel build 16041044](../../../Docs/Licences.md#kernel-and-modules).
 Its manifest pins the kernel, external drivers and Clang r584948c.
 
-On x86-64 Linux, set `GKI` and `DEVICE` to the respective Kbuild output
+Set `TARGET_FILES` to the original target files ZIP for Android build
+17174557. Use the paths from the [phone build](#rebuild-the-phone-kernel-and-drivers)
+or set `GKI` and `DEVICE` to the respective Kbuild output
 directories containing `.config`, `Module.symvers` and `modules.order`.
 Keep the generic kernel's `Image` under `arch/arm64/boot`, its `vmlinux`,
 `System.map`, `certs/signing_key.x509` and `kernel/kheaders_data.tar.xz`.

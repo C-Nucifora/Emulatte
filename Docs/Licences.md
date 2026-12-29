@@ -201,7 +201,8 @@ Use the kernel build's [manifest](https://ci.android.com/builds/submitted/160410
 
 The [generated kernel configuration](https://ci.android.com/builds/submitted/16041044/kernel_aarch64/1/raw/kernel_aarch64_dot_config) has SHA-256 `8ecb5ed3a03159b694332948739c6f8333a7abcd649da770394b9946979d1831`. It matched `META/kernel_configs.txt`, the configuration embedded in `BOOT/kernel` and the one in the finished `boot.img`.
 
-On 29 December 2026 we [compared a local rebuild](../Android/Image/release/README.md#compare-a-phone-kernel-build)
+On 29 December 2026 we [rebuilt the phone kernel and drivers](../Android/Image/release/README.md#rebuild-the-phone-kernel-and-drivers)
+and [compared them](../Android/Image/release/README.md#compare-a-phone-kernel-build)
 with the pinned target files. The generic kernel matched the published
 configuration, symbol map, symbol versions and header archive. The only
 differences in the 43,203,072-byte kernel were the 20-byte GNU build ID
@@ -212,7 +213,15 @@ For the virtual device we started from a fresh `gki_defconfig`, then
 applied `virtual_device_core.fragment`, `virtual_device.fragment` and
 `aarch64.fragment` in order. Android's configuration checker accepted
 the result. The expanded configuration hash in the comparison script
-comes from this build. We have no separate published copy to compare.
+comes from our build. The [virtual device rule](https://android.googlesource.com/kernel/common-modules/virtual-device/+/138b39b97781f34fe3cbfccad59e32a7dd0d3a5f/BUILD.bazel#348)
+leaves [`keep_dot_config` off](https://android.googlesource.com/kernel/build/+/e87de61feda6df60866f0921fc19917c6ae3a498/kleaf/impl/kernel_build.bzl#235).
+Its [published configuration](https://ci.android.com/builds/submitted/16041044/kernel_virt_aarch64/1/raw/kernel_aarch64_dot_config)
+matches the generic kernel. All 156 in-tree modules in Android's
+[`modules.load`](https://ci.android.com/builds/submitted/16041044/kernel_virt_aarch64/1/raw/modules.load)
+matched the paths and order in our device build's `modules.order`.
+
+Two clean builds produced the same stripped bytes for all 161 modules.
+The kernel's public certificate and build ID changed between builds.
 
 All 51 drivers built from the kernel tree for that device matched outside
 the BPF Type Format (BTF) section, its length and the section table offset.
