@@ -74,7 +74,7 @@ final class ManyViewsTest {
         childReads = siblingRequests = 0;
         var tree = new A11yReader(bridge).read(7, new A11yRead(7));
         assert childReads + 1 == expected; // Include the root.
-        assert siblingRequests == (mixed ? 48 : grouped ? 50 : 0);
+        assert siblingRequests == (mixed ? 23 : grouped ? 49 : 0);
         assert !tree.truncated() && tree.nodes().size() == 2_404;
         for (int i = 0; i < 2_400; i++) {
             assert tree.nodes().get(i + 4).node.key.view() == i;

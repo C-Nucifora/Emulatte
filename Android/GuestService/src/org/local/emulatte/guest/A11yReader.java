@@ -317,14 +317,15 @@ final class A11yReader {
         // Keep those for actions and labels, but use the task and root view for masking.
         int rootView = AccessibilityNodeInfo.getAccessibilityViewId(root.getSourceNodeId());
         long host = ((long) windowInfo.getTaskId() << 32) | Integer.toUnsignedLong(rootView);
-        visit(window, root, host, 1);
+        visit(window, root, host, 1, 0);
     }
 
-    /** Ask for one child at a time. A stack of siblings can hold far more than MAX_READ. */
-    private void visit(A11yNode parent, AccessibilityNodeInfo info, long host, int depth) {
+    /** Ask for one child at a time. Return the number of ordinary leaves at the end. */
+    private int visit(A11yNode parent, AccessibilityNodeInfo info, long host, int depth,
+            int previousLeaves) {
         A11yNode.Key key = key(info, parent.key.window());
         if (!mSeen.add(key)) {
-            return;
+            return 0;
         }
         long leash = parent.isWindow() ? A11yNode.WINDOW
                 : parent.key.realWindow() == key.realWindow() ? parent.mark.field().leash() : parent.key.view();
@@ -333,15 +334,16 @@ final class A11yReader {
         A11yNode node = copy(info, new A11yNode(key, info, mark));
         parent.children.add(node);
         if (node.hidesChildren()) {
-            return;
+            return 0;
         }
         int count = info.getChildCount();
-        // A row of leaves otherwise costs a round trip per item. Ask Android to cache
-        // siblings once, after two consecutive leaves and only if more than one remains.
+        // Android skips descendant prefetch for cached siblings. Predict a row of
+        // leaves from the end of the previous group, then check two leaves here.
         boolean trySiblings = depth > 1 && count >= 4
                 && count <= AccessibilityNodeInfo.MAX_NUMBER_OF_PREFETCHED_NODES
                 && node.key.window() == node.key.realWindow() && !node.isSecret() && !node.dataSensitive;
         int leaves = 0;
+        int childLeaves = 0;
         for (int i = 0; i < count; i++) {
             if (mHung || mFull || stopped()
                     || mViewsRead == MAX_READ || depth == MAX_READ_DEPTH) {
@@ -350,11 +352,12 @@ final class A11yReader {
             }
             // A missing, duplicate or rejected child still costs a call.
             mViewsRead++;
-            boolean siblings = trySiblings && leaves == 2 && !mCut && i + 1 < count
+            boolean siblings = trySiblings && leaves >= 2 && !mCut && i + 1 < count
+                    && count - i + 2 <= previousLeaves
                     && count - i - 1 <= MAX_READ - mViewsRead
                     && info.getChildId(i) != AccessibilityNodeInfo.LEASHED_NODE_ID;
             if (siblings) {
-                trySiblings = false;
+                previousLeaves = 0;
             }
             int flags = siblings ? PREFETCH | AccessibilityNodeInfo.FLAG_PREFETCH_SIBLINGS : PREFETCH;
             int index = i;
@@ -367,7 +370,7 @@ final class A11yReader {
             }
             boolean leashed = info.getChildId(i) == AccessibilityNodeInfo.LEASHED_NODE_ID;
             if (accepts(node, info, child, leashed)) {
-                visit(node, child, host, depth + 1);
+                childLeaves = visit(node, child, host, depth + 1, childLeaves);
                 if (trySiblings) {
                     trySiblings = !leashed && !mCut && node.children.size() == i + 1
                             && !node.children.get(i).isSecret() && !node.children.get(i).dataSensitive;
@@ -379,6 +382,7 @@ final class A11yReader {
         }
         node.missingChildren |= node.children.size() != count;
         parent.missingChildren |= node.missingChildren;
+        return trySiblings && !mCut ? leaves : 0;
     }
 
     private static boolean accepts(A11yNode parent, AccessibilityNodeInfo info,

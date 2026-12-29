@@ -125,7 +125,10 @@ public class AccessibilityNodeInfo {
     public int getChildCount() { return children.size(); }
     public AccessibilityNodeInfo getChild(int i, int flags) { return children.get(i); }
     public long getChildId(int i) {
-        return children.get(i).parent == 0 ? children.get(i).id : LEASHED_NODE_ID;
+        // Android can still have an ID after the child is gone.
+        AccessibilityNodeInfo child = children.get(i);
+        if (child == null) return Long.MIN_VALUE + i;
+        return child.parent == 0 ? child.id : LEASHED_NODE_ID;
     }
     public Object getLeashedParent() { return parent == 0 ? null : this; }
     public long getLeashedParentNodeId() { return parent; }
