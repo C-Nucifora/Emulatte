@@ -182,6 +182,60 @@ struct MicrophoneSharingTests {
     #expect(microphone.status == MicrophoneSharing.stuck)
   }
 
+  @Test func aCurrentGrantStartsSharing() async throws {
+    var access = CameraAccess.undetermined
+    let microphone = MicrophoneSharing(
+      access: { access },
+      requestAccess: {
+        access = .authorized
+        return true
+      })
+    microphone.connect(engine.send)
+    microphone.set(true)
+    let engine = engine
+    try await bounded { @MainActor in
+      while engine.orders.isEmpty && microphone.busy {
+        try Task.checkCancellation()
+        await Task.yield()
+      }
+    }
+    try #require(engine.orders == [true])
+    await engine.answer(0)
+    #expect(microphone.chosen && !microphone.busy)
+    #expect(microphone.status == MicrophoneSharing.on)
+  }
+
+  @Test func aRevokedGrantCannotHideAnUnconfirmedStop() async throws {
+    var access = CameraAccess.authorized
+    let microphone = MicrophoneSharing(
+      access: { access },
+      requestAccess: {
+        // Access changed in Settings before the prompt's grant arrived.
+        access = .denied
+        return true
+      })
+    microphone.connect(engine.send)
+    microphone.set(true)
+    await engine.answer(0)
+    let deadline = ManualDeadline()
+    QueueDeadline.$schedule.withValue(deadline.schedule) { microphone.set(false) }
+    access = .undetermined
+    microphone.set(true)
+    deadline.fire()
+    let warning = MicrophoneSharing.stuck
+    try await bounded { @MainActor in
+      while engine.orders.count == 2, microphone.busy || microphone.status != warning {
+        try Task.checkCancellation()
+        await Task.yield()
+      }
+    }
+    #expect(engine.orders == [true, false])
+    #expect(!microphone.chosen && !microphone.busy)
+    #expect(microphone.status == warning)
+    await engine.answer(1)
+    #expect(microphone.status == MicrophoneSharing.denied)
+  }
+
   @Test func permissionIsAskedForOnceAndCanBeWithdrawn() async {
     var access = CameraAccess.undetermined
     let (prompts, answer) = AsyncStream.makeStream(of: Bool.self)

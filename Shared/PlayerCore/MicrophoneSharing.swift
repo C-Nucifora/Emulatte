@@ -117,7 +117,7 @@ public final class MicrophoneSharing {
       Task {
         let granted = await requestAccess()
         guard generation == current else { return }
-        if granted { turnOn() } else { turnOff(Self.denied) }
+        if granted && access() == .authorized { turnOn() } else { turnOff(Self.denied) }
       }
     }
   }
