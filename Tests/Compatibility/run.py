@@ -172,11 +172,12 @@ def observe(engine, start, before, row):
 
 
 def crash_lines(args, since, package):
+    # Filter the third field before brief gives each line of a crash message its own prefix.
+    process = r"\[\s*\d+\s*,\s*\d+\s*,\s*" + re.escape(package) + r"(?::[^,\s]+)?\s*,"
     output = adb(args, "logcat", "-b", "events", "-d", "-T", since, "-v", "brief",
-                 "am_crash:I", "am_anr:I", "*:S")
-    # Only the event's third field identifies the process. Ignore lists in crash details.
-    process = re.compile(r"\d+,\s*\d+,\s*" + re.escape(package) + r"(?::[^,]+)?,")
-    return [line for line in output.splitlines() if process.match(line.partition("[")[2])]
+                 "-e", "^" + process, "am_crash:I", "am_anr:I", "*:S")
+    event = re.compile(r"I/am_(?:crash|anr)\s*\(\s*\d+\):\s*" + process)
+    return [line for line in output.splitlines() if event.match(line)]
 
 
 def error_message(error):

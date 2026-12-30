@@ -6,6 +6,7 @@ import io
 import json
 from pathlib import Path
 import queue
+import re
 import subprocess
 import tempfile
 import unittest
@@ -28,6 +29,25 @@ class ObservationTests(unittest.TestCase):
         self.assertEqual(displayed_ms(output, "org.example"), 482)
         self.assertIsNone(displayed_ms(output, "org.missing"))
         self.assertEqual(displayed_ms("Displayed p.q/.A: +1m3s4ms", "p.q"), 63004)
+
+    def test_crash_lines_keep_relaunches_and_ignore_details_from_other_packages(self):
+        first = "[0,42,org.example.game,0,Error]"
+        worker = "[0,43,org.example.game:sync,0,Error]"
+        again = "[0,91,org.example.game,0,Error]"
+        other = ("[0,44,org.example.game.extra,0,Error,details\n"
+                 "[0,45,org.example.game,0,Error],Main.java,7,0]")
+
+        def logcat(args, *command):
+            # logcat filters whole events before brief repeats the prefix on each line.
+            pattern = command[command.index("-e") + 1] if "-e" in command else ""
+            return "\n".join(f"I/am_crash( 13): {line}" for event in (first, other, worker, again)
+                             if re.search(pattern, event) for line in event.splitlines())
+
+        with patch.object(run, "adb", logcat):
+            lines = run.crash_lines(None, "1234567890.123456789", "org.example.game")
+            extra = run.crash_lines(None, "1234567890.123456789", "org.example.game.extra")
+        self.assertEqual(lines, [f"I/am_crash( 13): {event}" for event in (first, worker, again)])
+        self.assertEqual(extra, ["I/am_crash( 13): " + other.splitlines()[0]])
 
     def test_manifest_sizes_for_the_other_runners(self):
         self.assertEqual(oriented_size((720, 1280), "org.supertuxkart.stk"), (1280, 720))
@@ -740,7 +760,7 @@ class RunnerTests(unittest.TestCase):
         self.add("gone", "exit")
         self.add("moving", "changing")
         self.add("unknown")
-        anr = "I/am_anr  ( 13): [0,45,org.example.moving:worker,0,Timeout]"
+        anr = "I/am_anr  ( 13): [ 0, 45, org.example.moving:worker, 0, Timeout]"
         crash = "I/am_crash( 13): [0,46,org.example.unknown,0,Error]"
         commands = []
 
@@ -772,6 +792,8 @@ class RunnerTests(unittest.TestCase):
                 output = ("I/am_crash( 13): [0,42,org.example.gone,0,Error]\n"
                           "I/am_anr( 13): [0,43,org.example.gone:worker,0,Timeout]\n"
                           "I/am_crash( 13): [0,44,org.example.gone.more,0,[0,42,org.example.live,0]]\n"
+                          "I/am_crash( 13): details [0,42,org.example.live,0,Error]\n"
+                          "I/am_proc_died( 13): [0,42,org.example.live,0,2]\n"
                           f"{anr}\n{crash}")
             elif args[0] == "uninstall":
                 output = "Success"
