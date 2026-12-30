@@ -134,9 +134,9 @@ makefile. Use a fresh shell for each build. Define the documented
 Run these commands from the AOSP root with `PLAYER` set as in the normal build.
 
 1. Build the full player first. Choose a new numeric build number. For example,
-   set `export BUILD_NUMBER=10001 OUT_DIR=out-full`.
+   set `export BUILD_NUMBER=10001 OUT_DIR=out-full variant=full`.
 2. In the second shell, choose a different number and a new directory, for
-   example `export BUILD_NUMBER=10002 OUT_DIR=out-reduced`. Run
+   example `export BUILD_NUMBER=10002 OUT_DIR=out-reduced variant=reduced`. Run
    `player_patches apply reduced-virt`. Inspect the phone makefile diff.
    Only the player should skip the AVF makefile and set the metadata flag
    directly.
@@ -162,7 +162,8 @@ git -C "$PLAYER" rev-parse HEAD > "$DIST_DIR/player-revision.txt"
 printf '%s\n' "$BUILD_NUMBER" > "$DIST_DIR/player-build-number.txt"
 archive="$DIST_DIR/aosp_player_cf_arm64-target_files-${BUILD_NUMBER}.zip"
 python3 -B "$PLAYER/Android/Image/release/source_target.py" "$archive" \
-  --build-number "$BUILD_NUMBER" --tools "$ANDROID_HOST_OUT/bin" > "$DIST_DIR/player-target.json"
+  --build-number "$BUILD_NUMBER" --tools "$ANDROID_HOST_OUT/bin" \
+  --expect-avf "$variant" > "$DIST_DIR/player-target.json"
 ```
 
 After the second build, even if it fails, run

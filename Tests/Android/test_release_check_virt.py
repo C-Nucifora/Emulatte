@@ -11,8 +11,11 @@ import unittest
 from unittest.mock import patch
 from zipfile import ZipFile, ZipInfo
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "Android/Image/release"))
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE.parents[1] / "Android/Image/release"), str(HERE)]
 import check_virt as avf
+import source_target
+import test_release_source_target as fixture
 
 REGISTER = ('name="com.android.virt.apex" public_key="p" private_key="k" '
             'container_certificate="c" container_private_key="q" partition="system"')
@@ -92,6 +95,23 @@ class CheckVariant(unittest.TestCase):
             self.assertEqual(installed["files"], report["files"])
             with self.assertRaises(ValueError):
                 avf.check(self.module, self.tools, "reduced" if full else "full")
+        self.assertFalse(any(p.exists() for p in self.extracts))
+
+    def test_source_inspector_requires_payload_to_match_the_selected_build(self):
+        for full in (True, False):
+            expected = "full" if full else "reduced"
+            self.write(fixture.player(full=full))
+            for payload_full in (True, False):
+                self.files = avf.COMMON | (avf.FULL if payload_full else avf.SUPPORT)
+                with self.subTest(expected=expected, payload_full=payload_full), \
+                        patch.object(source_target.source_overlays, "inspect", return_value={}):
+                    report = source_target.inspect(self.archive, tools=self.tools, expect_avf=expected)
+                    if payload_full == full:
+                        self.assertEqual(report["blockers"], [])
+                        self.assertEqual(set(report["virtualisation"]["files"]), self.files)
+                    else:
+                        self.assertNotIn("virtualisation", report)
+                        self.assertIn("virtualisation", " ".join(report["blockers"]))
         self.assertFalse(any(p.exists() for p in self.extracts))
 
     def test_build_id_is_variable_but_two_resource_apks_are_ambiguous(self):

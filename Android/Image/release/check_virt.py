@@ -18,7 +18,7 @@ from zlib import error as ZlibError
 
 import compare
 import remix
-import source_target
+import source_metadata
 import virtualization as virt
 
 MODULE = "SYSTEM/apex/" + virt.APEX
@@ -79,7 +79,7 @@ def target_files(archive, full):
     names = archive.namelist()
     if len(names) != len(set(names)):
         raise ValueError("duplicate target file")
-    required = {MODULE, SEARCH, source_target.APEX, source_target.PRODUCT_PROPS, EXT_PROPS}
+    required = {MODULE, SEARCH, source_metadata.APEX, source_metadata.PRODUCT_PROPS, EXT_PROPS}
     if full:
         required.update((COMPOS, FEATURE_XML))
     for path in (MODULE, SEARCH, COMPOS, FEATURE_XML):
@@ -97,7 +97,7 @@ def target_files(archive, full):
         if not item.file_size or stat.S_IFMT(item.external_attr >> 16) not in (0, stat.S_IFREG):
             raise ValueError(f"empty or non-regular input: {name}")
 
-    keys = source_target.registrations(archive, source_target.APEX, {virt.APEX})
+    keys = source_metadata.registrations(archive, source_metadata.APEX, {virt.APEX})
     row = keys.get(virt.APEX, {})
     if row.get("partition") != "system" or row.get("sign_tool") != ("sign_virt_apex" if full else None):
         raise ValueError(f"unexpected registration for {virt.APEX}")
@@ -106,8 +106,8 @@ def target_files(archive, full):
         if root.tag != "permissions" or not any(node.get("name") == FEATURE for node in root.findall("feature")):
             raise ValueError(f"missing {FEATURE} in {FEATURE_XML}")
 
-    product = dict(source_target.assignments(archive, source_target.PRODUCT_PROPS))
-    ext = dict(source_target.assignments(archive, EXT_PROPS))
+    product = dict(source_metadata.assignments(archive, source_metadata.PRODUCT_PROPS))
+    ext = dict(source_metadata.assignments(archive, EXT_PROPS))
     if ext.get("ro.config.isolated_compilation_enabled") != ("true" if full else None):
         raise ValueError("unexpected isolated compilation setting")
     if product.get("traced.relay_producer_port") != ("vsock://-1:2010" if full else None):
@@ -117,29 +117,43 @@ def target_files(archive, full):
                 fsVerityEntries=sum(n.endswith(".fsv_meta") for n in names))
 
 
-def check(path, tools, expected):
-    if expected not in ("full", "reduced"):
-        raise ValueError("expected full or reduced")
-    full = expected == "full"
-    report = dict(variant=expected, scope="AVF packaging only", targetFiles=None)
-    if path.is_symlink() or not path.is_file():
-        raise ValueError("expected a regular input file")
+def inspect_apex(apex, tools, full):
     with tempfile.TemporaryDirectory() as temp:
-        apex, root = path, Path(temp, "payload")
-        if path.suffix != ".apex":
-            with ZipFile(path) as archive:
-                report["targetFiles"] = target_files(archive, full)
-                apex = Path(temp, virt.APEX)
-                apex.write_bytes(virt.member(archive, MODULE))
+        root = Path(temp, "payload")
         info = json.loads(compare.out(tools / "deapexer", "info", apex))
         if (not isinstance(info, dict) or info.get("name") != compare.VIRTUALIZATION
                 or str(info.get("version")) != str(virt.MODULE_VERSION)):
             raise ValueError(f"expected {compare.VIRTUALIZATION} version {virt.MODULE_VERSION}")
         compare.out(tools / "deapexer", "--debugfs_path", tools / "debugfs_static",
                     "--fsckerofs_path", tools / "fsck.erofs", "extract", apex, root)
-        report.update(version=info["version"], apexBytes=apex.stat().st_size,
-                      apexSha256=remix.sha256(apex), files=payload(root, full))
+        return dict(version=info["version"], apexBytes=apex.stat().st_size,
+                    apexSha256=remix.sha256(apex), files=payload(root, full))
+
+
+def inspect_archive(archive, expected, tools=None):
+    if expected not in ("full", "reduced"):
+        raise ValueError("expected full or reduced")
+    full = expected == "full"
+    report = dict(variant=expected, targetFiles=target_files(archive, full))
+    if tools is not None:
+        with tempfile.TemporaryDirectory() as temp:
+            apex = Path(temp, virt.APEX)
+            apex.write_bytes(virt.member(archive, MODULE))
+            report.update(inspect_apex(apex, tools, full))
     return report
+
+
+def check(path, tools, expected):
+    if expected not in ("full", "reduced"):
+        raise ValueError("expected full or reduced")
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("expected a regular input file")
+    if path.suffix == ".apex":
+        report = dict(variant=expected, targetFiles=None, **inspect_apex(path, tools, expected == "full"))
+    else:
+        with ZipFile(path) as archive:
+            report = inspect_archive(archive, expected, tools)
+    return dict(scope="AVF packaging only", **report)
 
 
 def main(argv):

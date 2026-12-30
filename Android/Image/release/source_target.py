@@ -1,7 +1,7 @@
 #!/usr/bin/env -S python3 -B
 """Inspect a local AOSP player target-files ZIP before signing.
 
-Exit 1 for input blockers. Exit 0 covers metadata and any requested overlay checks.
+Exit 1 for input blockers. Exit 0 covers metadata and the requested payload checks.
 The CI driver still needs a source input path. No images or signatures are verified.
 """
 
@@ -19,6 +19,7 @@ from zlib import error as ZlibError
 if __name__ == "__main__":
     sys.dont_write_bytecode = True
 
+import check_virt
 import compare
 import fsverity
 import images
@@ -31,14 +32,11 @@ import source_overlays
 import source_policy
 import system_other
 import target
+from source_metadata import APEX, APK, MISC, PRODUCT_PROPS, assignments, registrations
 
 PRODUCT, DEVICE = target.PLAYER
 SYSTEM = "SYSTEM/build.prop"
-PRODUCT_PROPS = "PRODUCT/etc/build.prop"
 VENDOR = "VENDOR/build.prop"
-MISC = "META/misc_info.txt"
-APK = "META/apkcerts.txt"
-APEX = "META/apexkeys.txt"
 USERDATA = "IMAGES/userdata.img"
 PACKAGE_SUFFIXES = (".apk", ".apex", ".capex")
 PATCH_LEVEL = "2026-12-05"
@@ -77,18 +75,6 @@ def members(archive, blockers):
         elif name.endswith((*PACKAGE_SUFFIXES, ".idsig")) and not name.startswith(("IMAGES/", "META/")):
             blockers.append(f"empty or non-regular package: {name}")
     return files
-
-
-def assignments(archive, name):
-    # Soong concatenates five partitions into recovery's prop.default. Check every copy.
-    seen = {}
-    for line in archive.read(name).decode().splitlines():
-        for key, value in compare.parse_props(line.strip()).items():
-            # AOSP repeats identical vendor properties. The signer needs unique misc_info keys.
-            if key in seen and (name == MISC or name.endswith("/build.prop") and seen[key] != value):
-                raise ValueError(f"{name} repeats {key}")
-            seen[key] = value
-            yield key, value
 
 
 def development_setting(key, value):
@@ -211,29 +197,6 @@ def metadata(info, blockers):
                 rollbackIndexes=indexes)
 
 
-def registrations(archive, path, installed):
-    # Soong's apkcerts.txt also lists modules that are not in this product.
-    # ReadApkCerts and ReadApexKeysInfo require these columns in this order.
-    columns = (("name", "certificate", "private_key") if path == APK else
-               ("name", "public_key", "private_key", "container_certificate", "container_private_key"))
-    rows = {}
-    for i, line in enumerate(archive.read(path).decode().splitlines(), 1):
-        if not line.strip() or line.lstrip().startswith("#"):
-            continue
-        fields = re.findall(r'(\w+)="([^"]*)"', line)
-        row = dict(fields)
-        if row.get("name") and row["name"] not in installed:
-            continue
-        if (not row.get("name") or len(row) != len(fields) or tuple(row)[:len(columns)] != columns
-                or not re.fullmatch(r'\w+="[^"]*"(?:\s+\w+="[^"]*")*', line.strip())):
-            raise ValueError(f"malformed registration in {path} line {i}")
-        name = row["name"]
-        if name in rows:
-            raise ValueError(f"duplicate registration for {name} in {path}")
-        rows[name] = row
-    return rows
-
-
 def package_removals(files, apks, apexes, blockers):
     """Only set aside the exact test shim and complete CompOS metadata pairs."""
     remove = set()
@@ -319,13 +282,13 @@ def signing(archive, files, manifest, blockers):
                 nonPlatformRepackOverlays=sorted(p for p in repack & files if overlays.get(p) != target.PLATFORM))
 
 
-def inspect(path, build_number=None, *, tools=None):
+def inspect(path, build_number=None, *, tools=None, expect_avf="full"):
     blockers = []
     report = dict(kind="emulatte-source-target", format=1, targetFiles=path.name,
                   expectedTarget=f"{PRODUCT}-cp4a-user", blockers=blockers,
                   scope="Pre-signing metadata only. release.py still expects the pinned CI userdebug archive.")
     if tools is not None:
-        report["scope"] = "Pre-signing metadata and compiled overlays. No image or signature verification."
+        report["scope"] = "Pre-signing metadata, compiled overlays and virtualisation payload. No image or signature verification."
     try:
         report["targetFilesSha256"] = remix.sha256(path)
         with ZipFile(path) as archive:
@@ -359,6 +322,10 @@ def inspect(path, build_number=None, *, tools=None):
                     blockers.append(str(error))
             if {APK, APEX} <= files:
                 report["signing"] = signing(archive, files, manifest, blockers)
+            try:
+                report["virtualisation"] = check_virt.inspect_archive(archive, expect_avf, tools)
+            except (BadZipFile, ET.ParseError, OSError, ValueError, subprocess.CalledProcessError) as error:
+                blockers.append(f"virtualisation: {error}")
             report["fsVerity"] = fsverity.inspect_source(archive, files, blockers)
             report["policy"] = source_policy.inspect(archive, files, blockers)
             report["services"] = services.inspect_source(archive, files, blockers)
@@ -380,9 +347,11 @@ def main(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path, help="player target_files.zip from m dist")
     parser.add_argument("--build-number", help="require this exact BUILD_NUMBER from the build")
-    parser.add_argument("--tools", type=Path, help="also check compiled overlays with this build's host aapt2")
+    parser.add_argument("--tools", type=Path, help="use this build's host tools to check overlays and the AVF payload")
+    parser.add_argument("--expect-avf", choices=("full", "reduced"), default="full",
+                        help="require the reduced AVF layout only for a comparison build")
     args = parser.parse_args(argv)
-    report = inspect(args.archive, args.build_number, tools=args.tools)
+    report = inspect(args.archive, args.build_number, tools=args.tools, expect_avf=args.expect_avf)
     print(json.dumps(report, indent=2, sort_keys=True))
     return int(bool(report["blockers"]))
 

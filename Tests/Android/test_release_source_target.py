@@ -27,6 +27,15 @@ OVERLAY = "EmulatteFrameworkOverlay.apk"
 SYSTEM_CERTS = "SYSTEM/etc/security/otacerts.zip"
 RECOVERY_CERTS = "VENDOR_BOOT/RAMDISK/system/etc/security/otacerts.zip"
 COMPOSER = "com.android.hardware.graphics.composer.ranchu.apex"
+AVF = "SYSTEM/apex/com.android.virt.apex"
+AVF_FEATURE = "VENDOR/etc/permissions/features_com.android.virt.xml"
+COMPOS = "SYSTEM_EXT/apex/com.android.compos.apex"
+SEARCH = "SYSTEM/apex/com.android.appsearch.apex"
+MODULE_KEYS = {
+    AVF: "packages/modules/Virtualization/build/apex/com.android.virt",
+    COMPOS: "packages/modules/Virtualization/build/compos/com.android.compos",
+    SEARCH: "packages/modules/AppSearch/com.android.appsearch",
+}
 SHIM = "SYSTEM/apex/com.android.apex.cts.shim.apex"
 MANIFESTS = ("SYSTEM/etc/security/fsverity/BuildManifest.apk",
              "SYSTEM_EXT/etc/security/fsverity/BuildManifestSystemExt.apk")
@@ -36,7 +45,7 @@ PARTITIONS = "odm odm_dlkm product system system_dlkm system_ext vendor vendor_d
 SLOTS = {"boot": 2, "init_boot": 3, "vbmeta_system": 1, "vbmeta_system_dlkm": 5, "vbmeta_vendor_dlkm": 4}
 
 
-def player():
+def player(*, full=True):
     system = ("ro.product.system.name=generic_system\nro.product.system.device=generic\n"
               "ro.build.type=user\nro.build.id=CP4A.261205.010\nro.build.version.incremental=12345\n"
               "ro.build.version.release_or_codename=17\nro.build.tags=test-keys\n"
@@ -87,6 +96,21 @@ def player():
         "SYSTEM/etc/fstab.postinstall": system_other.STOCK,
         "PRODUCT/etc/security/avb/system_other.avbpubkey": "public",
     }
+    entries["SYSTEM_EXT/etc/build.prop"] = "# system_ext\n"
+    if full:
+        entries["SYSTEM_EXT/etc/build.prop"] += "ro.config.isolated_compilation_enabled=true\n"
+        entries["PRODUCT/etc/build.prop"] += "traced.relay_producer_port=vsock://-1:2010\n"
+        entries[AVF_FEATURE] = '<permissions><feature name="android.software.virtualization_framework"/></permissions>'
+    for path, key in MODULE_KEYS.items():
+        if path == COMPOS and not full:
+            continue
+        partition = path.split("/")[0].lower()
+        tool = ' sign_tool="sign_virt_apex"' if full and path == AVF else ""
+        entries[path] = "module"
+        entries["META/apexkeys.txt"] += (
+            f'name="{Path(path).name}" public_key="{key}.avbpubkey" private_key="{key}.pem" '
+            f'container_certificate="{key}.x509.pem" container_private_key="{key}.pk8" '
+            f'partition="{partition}"{tool}\n')
     entries.update(source_policy_fixture.player())
     entries.update(dict.fromkeys(apks, "apk"))
     entries.update({name + ".idsig": "signature" for name in MANIFESTS})
@@ -160,6 +184,33 @@ class SourceTarget(unittest.TestCase):
         self.assertEqual(signing["nonPlatformRepackOverlays"], ["SYSTEM_EXT/overlay/" + OVERLAY])
         self.assertEqual(self.path.read_bytes(), before)
         self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    def test_default_build_requires_full_virtualisation(self):
+        for path in (AVF, COMPOS, SEARCH, AVF_FEATURE):
+            with self.subTest(path=path):
+                self.files = player()
+                del self.files[path]
+                self.assertIn(path, self.blockers())
+        self.files = player()
+        self.files["META/apexkeys.txt"] = self.files["META/apexkeys.txt"].replace(' sign_tool="sign_virt_apex"', '')
+        self.assertIn("unexpected registration for com.android.virt", self.blockers())
+        self.files = player()
+        self.files[AVF_FEATURE] = "<permissions>"
+        self.assertIn("virtualisation", self.blockers())
+
+    def test_reduced_build_requires_an_explicit_comparison(self):
+        self.write()
+        report = self.cli(0)["virtualisation"]
+        self.assertEqual(report["variant"], "full")
+        self.assertEqual(report["targetFiles"]["signTool"], "sign_virt_apex")
+        self.assertNotIn("files", report)
+        self.cli(1, "--expect-avf", "reduced")
+        self.files = player(full=False)
+        self.write()
+        self.assertIn("virtualisation", " ".join(self.cli(1)["blockers"]))
+        reduced = self.cli(0, "--expect-avf", "reduced")["virtualisation"]
+        self.assertEqual(reduced["variant"], "reduced")
+        self.assertFalse(reduced["targetFiles"]["compOS"])
 
     def test_service_preview_checks_all_scripts_and_preserves_the_input(self):
         self.write()
@@ -396,7 +447,7 @@ class SourceTarget(unittest.TestCase):
 
     def test_only_installed_packages_and_their_keys_count(self):
         self.files["META/apkcerts.txt"] += 'name="Unused.apk" certificate="PRESIGNED" private_key=""\n'
-        registration = self.files["META/apexkeys.txt"].replace(COMPOSER, "second.apex")
+        registration = self.files["META/apexkeys.txt"].splitlines(keepends=True)[0].replace(COMPOSER, "second.apex")
         self.files["META/apexkeys.txt"] += registration.replace(HARDWARE, "other")
         self.assertEqual(self.blockers(), "")
         self.files["VENDOR/apex/second.apex"] = "uncompressed"
@@ -480,7 +531,9 @@ class SourceTarget(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no replacement payload key"):
             target.signing_plan(tree, *keys.table())
         target.remove(tree, signing["removeBeforeSigning"])
-        self.assertEqual(target.signing_plan(tree, *keys.table()), {COMPOSER: (HARDWARE, HARDWARE + ".pem")})
+        expected = {Path(path).name: (key, key + ".pem") for path, key in MODULE_KEYS.items()}
+        expected[COMPOSER] = (HARDWARE, HARDWARE + ".pem")
+        self.assertEqual(target.signing_plan(tree, *keys.table()), expected)
         for name in delete:
             del self.files[name]
         self.write()
@@ -547,7 +600,7 @@ class SourceTarget(unittest.TestCase):
 
     def test_compressed_apex_blocks_release_even_with_both_key_mappings(self):
         self.files["VENDOR/apex/second.capex"] = "compressed"
-        registration = self.files["META/apexkeys.txt"].replace(COMPOSER, "second.apex")
+        registration = self.files["META/apexkeys.txt"].splitlines(keepends=True)[0].replace(COMPOSER, "second.apex")
         self.files["META/apexkeys.txt"] += registration
         self.assertIn("compressed APEX", self.blockers())
         self.files["META/apexkeys.txt"] = self.files["META/apexkeys.txt"].replace(

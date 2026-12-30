@@ -104,10 +104,18 @@ and looks for the guest type and an empty permissive domain bitmap in
 the precompiled policy. Those checks cannot prove that the binary came
 from the supplied CIL. Record its SHA-256 and compare it after signing.
 
-Use the host tools from the same build. With `--tools`, the inspector
-also runs `aapt2` on trusted local APKs from the archive. Without that
-option it checks metadata only. Exit 1 lists problems in `blockers`.
-Exit 0 covers only the checks requested.
+Use Python 3.10 or later and the host tools from the same build. With
+`--tools`, the inspector runs `aapt2` on trusted local APKs and uses
+`deapexer`, `debugfs_static` and `fsck.erofs` for the virtualisation module.
+Without that option it checks metadata only. Exit 1 lists problems in
+`blockers`. Exit 0 covers only the checks requested.
+
+The `virtualisation` section checks the full Android Virtualization
+Framework by default. It checks the signing hook, AppSearch, CompOS,
+feature declaration and product settings. With host tools it also checks
+the module name, version and files, including the kernel, Microdroid image
+and U-Boot. A reduced module can have the same version. Use
+`--expect-avf reduced` only for the [separate comparison](../reduced-virt.md).
 
 The `compiledOverlays` report checks the eight player settings against
 the source XML. The [phone product](https://android.googlesource.com/platform/build/+/db2af4273fbe327f4d082f92e42193fbbedc3d1b/target/product/generic_system.mk#125)

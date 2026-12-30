@@ -92,7 +92,8 @@ class SourceOverlays(unittest.TestCase):
             for path, data in files.items():
                 z.writestr(path, data)
         before = self.path.read_bytes()
-        with patch.object(overlay_values, "check_output", side_effect=read), \
+        with patch.object(source_target.check_virt, "inspect_apex", return_value={"files": {}}), \
+                patch.object(overlay_values, "check_output", side_effect=read), \
                 patch.object(source_overlays.subprocess, "check_output", side_effect=read):
             result = source_target.inspect(self.path, tools=self.tools if tools else None)
         self.assertEqual(before, self.path.read_bytes())
@@ -143,6 +144,7 @@ class SourceOverlays(unittest.TestCase):
     def test_missing_tool_is_a_reported_blocker(self):
         self.report(tools=False)
         result = source_target.inspect(self.path, tools=self.tools)
+        self.assertRegex("\n".join(result["blockers"]), "virtualisation: .*deapexer")
         self.assertRegex("\n".join(result["blockers"]), "compiled overlays: .*aapt2")
         self.assertNotIn("compiledOverlays", result)
 
