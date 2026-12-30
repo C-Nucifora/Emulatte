@@ -477,7 +477,7 @@ final class LibraryModel: ObservableObject {
       }
       guard record.id == session.record?.id else { return }
       if let package = packages.recordInstall(result, for: item.id) {
-        cancelLauncherWork(for: package)
+        packageDidChange(package)
         settled.installed(package)
         iconResults.forget(package)
         icons[package] = nil
@@ -625,14 +625,15 @@ final class LibraryModel: ObservableObject {
     }
   }
 
-  /// The old list can no longer supply an icon or a label. Don't wait for a
-  /// successful refresh to stop a publish that's still waiting on the lock.
-  func cancelLauncherWork(for package: String) {
+  /// Discard alerts and launcher work from the previous installation before
+  /// refreshing the app list. A refresh can fail or wait for the launcher lock.
+  func packageDidChange(_ package: String) {
+    notifications.removeAlerts(for: package)
     launcherRecheck = nil
     pendingLauncherRemoval = nil
     syncTask?.cancel()
     syncTask = nil
-    cancelLaunches { $0.package == package }
+    cancelLaunches { $0.package.utf8.elementsEqual(package.utf8) }
   }
 
   private func cancelLaunches(where obsolete: (GuestApp) -> Bool) {

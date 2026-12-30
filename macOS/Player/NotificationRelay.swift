@@ -320,6 +320,11 @@ final class NotificationRelay: NSObject, ObservableObject, UNUserNotificationCen
     }
   }
 
+  func removeAlerts(for package: String) {
+    let ids = gate.remove(package: package, responses: &responses)
+    Self.withdraw(ids.compactMap { alerts.removeValue(forKey: $0)?.identifier })
+  }
+
   private func show(_ content: Content, id: String) {
     let alert = alerts[id] ?? Alert(content)
     alerts[id] = alert
@@ -456,7 +461,7 @@ final class NotificationRelay: NSObject, ObservableObject, UNUserNotificationCen
       model.session.record?.id == session.id, model.session.ready
     else { return }
     let package = alert.latest.package
-    let apps = model.session.library.filter { $0.package == package }
+    let apps = model.session.library.filter { $0.package.utf8.elementsEqual(package.utf8) }
     let running = model.session.runningApps.compactMap { Self.launcherID($0) }
     guard let app = apps.first(where: { running.contains($0.id) }) ?? apps.first else {
       status = "This notification has no app in the library."

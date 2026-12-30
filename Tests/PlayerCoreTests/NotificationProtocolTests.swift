@@ -235,6 +235,42 @@
       #expect(opened.map { $0.id } == ["a"])
     }
 
+    @Test func aReinstallClearsAlertsAndClicksForOnePackage() {
+      let notes = GuestApp(package: "com.example.notes", activity: ".Main", label: "Notes")
+      let mail = GuestApp(package: "com.example.mail", activity: ".Main", label: "Mail")
+      var gate = AlertGate()
+      var responses = AlertResponses()
+      _ = gate.admit("first", package: notes.package)
+      _ = gate.admit("second", package: notes.package)
+      _ = gate.admit("other", package: mail.package)
+      _ = responses.click("first", app: notes)
+      _ = responses.click("other", app: mail)
+
+      let removed = gate.remove(package: notes.package, responses: &responses)
+      #expect(Set(removed) == ["first", "second"])
+      let repeated = gate.remove(package: notes.package, responses: &responses)
+      #expect(repeated.isEmpty)
+
+      // The same version can come back with the same launcher.
+      _ = gate.admit("fresh", package: notes.package)
+      _ = responses.click("fresh", app: notes)
+      let reopened = responses.windowReady(for: notes.id)
+      let unaffected = responses.windowReady(for: mail.id)
+      #expect(reopened.map(\.id) == ["fresh"])
+      #expect(unaffected.map(\.id) == ["other"])
+    }
+
+    @Test func clearingAnInstallationMatchesTheExactPackageName() {
+      var gate = AlertGate()
+      var responses = AlertResponses()
+      _ = gate.admit("original", package: "org.Kelvin")
+      _ = gate.admit("other", package: "org.\u{212A}elvin")
+      let removed = gate.remove(package: "org.Kelvin", responses: &responses)
+      #expect(removed == ["original"])
+      let other = gate.remove(package: "org.\u{212A}elvin", responses: &responses)
+      #expect(other == ["other"])
+    }
+
     @Test func aClickWhoseWindowNeverOpenedDoesNotFireLater() {
       let app = GuestApp(package: "com.example.notes", activity: ".Notes", label: "Notes")
       var responses = AlertResponses()

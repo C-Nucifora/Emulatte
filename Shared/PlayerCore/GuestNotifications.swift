@@ -38,6 +38,17 @@ public struct AlertGate {
     return true
   }
 
+  /// Android can confirm a package change before it reports each alert's removal.
+  /// Forget any clicks waiting for the old installation and return the IDs to withdraw.
+  package mutating func remove(package: String, responses: inout AlertResponses) -> [String] {
+    let ids = live.compactMap { id, owner in owner.utf8.elementsEqual(package.utf8) ? id : nil }
+    for id in ids {
+      remove(id)
+      responses.remove(id)
+    }
+    return ids
+  }
+
   public mutating func remove(_ id: String) { live[id] = nil }
 
   /// Past alerts still count towards the rate, so reconnecting does not reset it.
