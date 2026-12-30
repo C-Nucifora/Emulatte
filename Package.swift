@@ -73,7 +73,7 @@ let package = Package(
     .testTarget(name: "WindowTests", dependencies: ["PlayerWindows"]),
     .testTarget(
       name: "PlayerAlertTests",
-      dependencies: ["Emulatte", "PlayerCore", "GameControls", "Lifecycle", "AppLaunchers"]),
+      dependencies: ["Emulatte", "PlayerCore", "EngineClient", "GameControls", "Lifecycle", "AppLaunchers"]),
     .testTarget(name: "PlayerInputTests", dependencies: ["PlayerInput", "EngineClient"]),
     .testTarget(
       name: "AccessibilityTests", dependencies: ["AccessibilityBridge", "PlayerCore"]),

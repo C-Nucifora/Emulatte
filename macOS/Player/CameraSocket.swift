@@ -7,22 +7,20 @@ import Synchronization
 /// capture queue itself so AVFoundation drops late frames under back pressure.
 final class CameraSocket: Sendable {
   private struct State {
-    /// Nil until connected. Closed only when the last user of this object is gone.
-    var descriptor: Int32?
+    var connection: OwnedDescriptor?
+    /// Set only after the engine has accepted this feed.
+    var route: EngineRoute?
     var cancelled = false
   }
   private let state = Mutex(State())
-
-  deinit {
-    if let descriptor = state.withLock({ $0.descriptor }) { Darwin.close(descriptor) }
-  }
 
   var cancelled: Bool { state.withLock { $0.cancelled } }
 
   func cancel() {
     state.withLock { state in
       state.cancelled = true
-      guard let descriptor = state.descriptor else { return }
+      state.route = nil
+      guard let descriptor = state.connection?.descriptor else { return }
       if shutdown(descriptor, SHUT_RDWR) == -1 && errno == ENOTCONN {
         _ = shutdown(descriptor, SHUT_WR)
       }
@@ -34,10 +32,18 @@ final class CameraSocket: Sendable {
   /// queue, `sonewconn` in uipc_socket2.c gives it no socket, and it fails at once.
   /// The first write looks for a cancel that came during it.
   func connect(_ route: EngineRoute) -> Bool {
+    state.withLock { state in
+      state.connection = nil
+      state.route = nil
+    }
     guard !cancelled, let connection = try? route.open(.control) else { return false }
     let descriptor = connection.descriptor
-    state.withLock { $0.descriptor = descriptor }
-    guard write(EngineCommand.cameraFeed) else { return false }
+    let next = OwnedDescriptor(descriptor)
+    // Drop a socket that arrived after cancel shut down the previous one.
+    state.withLock { state in
+      if !state.cancelled { state.connection = next }
+    }
+    guard writeAll(EngineCommand.cameraFeed) else { return false }
     for expected in "ok\n".utf8 {
       var byte: UInt8 = 0
       var count: Int
@@ -46,11 +52,24 @@ final class CameraSocket: Sendable {
       } while count < 0 && errno == EINTR
       guard count == 1, byte == expected else { return false }
     }
-    return !cancelled
+    return state.withLock { state in
+      guard !state.cancelled else { return false }
+      state.route = route
+      return true
+    }
   }
 
   func write(_ data: Data) -> Bool {
-    guard let descriptor = state.withLock({ $0.descriptor }) else { return false }
+    guard let route = state.withLock({ $0.route }) else { return false }
+    if writeAll(data) { return true }
+    // The feed can close while the event subscription stays up. Start the
+    // whole packet again on a fresh feed, once. A pause cancels both writes.
+    guard connect(route) else { return false }
+    return writeAll(data)
+  }
+
+  private func writeAll(_ data: Data) -> Bool {
+    guard let descriptor = state.withLock({ $0.connection?.descriptor }) else { return false }
     return data.withUnsafeBytes { bytes in
       var sent = 0
       while sent < bytes.count {
