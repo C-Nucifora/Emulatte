@@ -400,14 +400,27 @@ public struct GuestFiles: Sendable {
       leaf = leaf[leaf.index(after: separator)...]
     }
     var safe = ""
-    for scalar in leaf {
+    var flagEnd = leaf.startIndex
+    for index in leaf.indices {
+      let scalar = leaf[index]
+      // Subdivision flags use a black flag followed by region tags and a terminator.
+      if scalar == "\u{1F3F4}" {
+        let tags = leaf[leaf.index(after: index)...].prefix {
+          (0xE0061...0xE007A).contains($0.value) || (0xE0030...0xE0039).contains($0.value)
+        }
+        if !tags.isEmpty, leaf[tags.endIndex...].first == "\u{E007F}" {
+          flagEnd = leaf.index(after: tags.endIndex)
+        }
+      }
       switch scalar.properties.generalCategory {
-      case .control, .format, .lineSeparator, .paragraphSeparator: continue
+      // Keep joiners used in spelling and emoji, and tags only inside a complete flag.
+      case .format where index >= flagEnd && !scalar.properties.isJoinControl: continue
+      case .control, .lineSeparator, .paragraphSeparator: continue
       default: safe.unicodeScalars.append(scalar)
       }
       if safe.utf8.count > NAME_MAX { return "Android File" }
     }
-    let trim = CharacterSet.whitespaces.union(CharacterSet(charactersIn: "."))
+    let trim = CharacterSet.whitespaces.union(CharacterSet(charactersIn: ".\u{200C}\u{200D}"))
     safe = safe.trimmingCharacters(in: trim)
     return safe.isEmpty ? "Android File" : safe
   }

@@ -179,6 +179,35 @@
       }
     }
 
+    @Test func pickerNamesKeepTheirSpellingAndEmoji() async throws {
+      let england = "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}"
+      let name = "Cafe\u{301} (50% #1) + می\u{200C}خواهم 👩🏽‍💻 \(england).txt"
+      for (offered, expected) in [
+        (name, name),
+        ("\u{200D}.\u{200C}", "Android File"),
+        ("\u{202E}notes\u{E0067}\u{E007F}.txt", "notes.txt"),
+        ("\u{1F3F4}\u{E0067}.txt", "\u{1F3F4}.txt"),
+      ] {
+        try await withGuest(
+          script: { guest in
+            try guest.expectRequest(["v": 1, "op": "file.export"])
+            let offer: [String: Any] = ["v": 1, "ok": true, "name": offered]
+            try guest.writeFrame(JSONSerialization.data(withJSONObject: offer))
+            try guest.waitForClose()
+          },
+          test: { client in
+            let suggestion = Mutex<String?>(nil)
+            let saved = try await GuestFiles(route: client.route).receive { name in
+              suggestion.withLock { $0 = name }
+              return nil
+            }
+            let actual = try #require(suggestion.withLock { $0 })
+            #expect(actual.unicodeScalars.elementsEqual(expected.unicodeScalars))
+            #expect(saved == nil)
+          })
+      }
+    }
+
     @Test func theOfferedSizeAndProgressAreReported() async throws {
       try await withTemporaryFolder { folder in
         try await withGuest(
