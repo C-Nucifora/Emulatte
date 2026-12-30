@@ -240,7 +240,15 @@ had 5,553 types against Android's 5,561. In a separate test we ran pahole
 on the same linked driver 32 times with six workers and its default
 ordering. One run matched the types and references after reordering.
 Four more runs with `--reproducible_build` all gave 5,553 records.
-Keep the metadata difference open when reviewing this build.
+
+The two clean builds have 192 fewer bytes of BTF than Android's module.
+The string tables match and each module has 1,804 functions. In a separate diagnostic
+we traced 22 references in `mlme.c` to equivalent local and kernel
+`net_device` pointers. Accounting for these references, a local prototype
+for `cfg80211_get_drvinfo` and the kernel's prototype for `dev_hold`
+let us match the graphs after merging six duplicate function prototypes
+and three pointer records. This explains the difference in record counts.
+The release check still reports `unresolved` for the original metadata.
 
 The module hashes in Android CI's [system](https://ci.android.com/builds/submitted/17174557/aosp_cf_arm64_only_phone-userdebug/1/raw/installed-files-system_dlkm.json), [vendor](https://ci.android.com/builds/submitted/17174557/aosp_cf_arm64_only_phone-userdebug/1/raw/installed-files-vendor_dlkm.json) and [ramdisk](https://ci.android.com/builds/submitted/17174557/aosp_cf_arm64_only_phone-userdebug/1/raw/installed-files-vendor-ramdisk.json) lists also match the build records. The [generic kernel build](https://ci.android.com/builds/submitted/16041044/kernel_aarch64/1/raw/multiple.intoto.jsonl) accounts for 105 system copies and eight in the ramdisk. The [virtual-device build](https://ci.android.com/builds/submitted/16041044/kernel_virt_aarch64/1/raw/multiple.intoto.jsonl) accounts for 44 vendor copies and 12 in the ramdisk. This compares the recorded hashes. We have not verified the signatures on those records.
 
@@ -318,6 +326,13 @@ Of the 86 system files, 68 also appeared byte for byte elsewhere in the
 signed phone image. The original phone build shared one more. The release
 tool [removes the phone's copy of strace](../Android/Image/release/removed.txt)
 but leaves the copy in Microdroid. All 11 runtime files matched the phone.
+
+Microdroid's `system/etc/mkshrc` also matches the phone and vendor copies
+and the [389-byte source script](https://android.googlesource.com/platform/external/mksh/+/f123c9992710311a165e597895b2653169454a4e/mkshrc).
+We found the [mksh notice](https://android.googlesource.com/platform/external/mksh/+/f123c9992710311a165e597895b2653169454a4e/NOTICE)
+under `578fa9fabdbf1b10a209eed43b898514` in both partition indexes and
+the virtualisation module's HTML. The 3,088 bytes match after decoding
+the HTML and removing its surrounding whitespace.
 
 The [Microdroid build](https://android.googlesource.com/platform/packages/modules/Virtualization/+/52a278e3355aeffb1bd87e355a17a76a75d228a6/build/microdroid/Android.bp#86)
 installs three e2fsprogs tools and seven libraries. All three tools load
@@ -485,7 +500,24 @@ the resulting libraries for both ABIs.
 
 The notice scan found the uppercase GNU Lesser or Library General Public License phrase in 21 of the 91 APEX notices. The earlier inventory counted 24 modules with LGPL texts. A literal search can miss formatted text and match a passing reference. Neither count identifies the covered files.
 
-The eight VNDK copies of `libexif` and `libnl` matched Git objects in the pinned prebuilt repositories. Trace their sources separately from the platform revisions above. Three Android Packet Filter tools also load `libnl`.
+The eight ARM64 copies of `libexif` and `libnl` in the VNDK modules matched
+the pinned prebuilt Git objects in both the original and test-signed images.
+These libraries come from older Android releases. Three Android Packet
+Filter tools also load `libnl`.
+
+| VNDK | Candidate libexif source | Candidate libnl source | Isolated rebuild |
+| --- | --- | --- | --- |
+| [31](https://android.googlesource.com/platform/prebuilts/vndk/v31/+/f3c2b552ffd9defcd96f57c2baa5df25aa0617ac) | [5822397721c5](https://android.googlesource.com/platform/external/libexif/+/5822397721c530271d893b5956fc5309d7a737fe/Android.bp) | [f86977f211e9](https://android.googlesource.com/platform/external/libnl/+/f86977f211e91cdbb0d427254e1652df59e66ac0/Android.bp) | Only the 16-byte GNU build ID differs in each library. |
+| [32](https://android.googlesource.com/platform/prebuilts/vndk/v32/+/c7d53be054dd32e9d31f1b048982019fb61dd8c2) | [96de2a2d442e](https://android.googlesource.com/platform/external/libexif/+/96de2a2d442ea4e752830847b48ef1463c1c6b40/Android.bp) | [538d298871f9](https://android.googlesource.com/platform/external/libnl/+/538d298871f9c077f2491d6532e90263ac009c78/Android.bp) | Only the 16-byte GNU build ID differs in each library. |
+| [33](https://ci.android.com/builds/submitted/17293813/vndk/1/raw/manifest_17293813.xml) | [fbf78f2c2ee7](https://android.googlesource.com/platform/external/libexif/+/fbf78f2c2ee7a903bf1f803ab052242b38dbb4f7/Android.bp) | [6f73865bc621](https://android.googlesource.com/platform/external/libnl/+/6f73865bc621037b286288c5adc365e1717aa0b0/Android.bp) | Stripped libraries and supplier debug files match byte for byte. |
+| [34](https://ci.android.com/builds/submitted/17174556/vndk/1/raw/manifest_17174556.xml) | [32aeb20cdcec](https://android.googlesource.com/platform/external/libexif/+/32aeb20cdcec4e7ee65824622ef98f136fa7b6b2/Android.bp) | [7523b7d9f2c3](https://android.googlesource.com/platform/external/libnl/+/7523b7d9f2c3977a400d162670a8c0bc8eaa94b0/Android.bp) | Stripped libraries and supplier debug files match byte for byte. |
+
+For 31 and 32, regenerating all 233 versioned Bionic headers reproduced
+the supplier headers. Even the compressed debug data matches. The linker
+computes the ID before stripping. We still need the original manifests
+and unstripped binaries to trace the difference. The manifests for 33 and
+34 document later builds with matching inputs. They cannot establish which
+revisions the original importer used.
 
 The signed system and `vendor_boot` contain identical copies of each FEC
 library. `update_engine` and `update_engine_sideload` load both. `vold`
@@ -516,7 +548,7 @@ The [project licence](https://android.googlesource.com/platform/external/libfuse
 
 The APEX notice assigns only the Apache text to the APK. We found no libfuse or Szeredi credit in the module notice, the ten licence and notice entries inside the APK or the four partition indexes. The extra text attached to the module in the system index directs readers to Google's source request page. The partition indexes associate the LGPL 2.1 text with `libnl`, `libfec_rs.so` and Armenian hyphenation data.
 
-The [supplemental files](../ThirdParty/Android/libfuse/) preserve the project licence, the LGPL 2.1 text and the notices from 14 C files and 11 headers. The [upstream clarification](https://github.com/libfuse/libfuse/commit/e8bcd8461ce7dfdc7366f44bad8d855696e73c3b) explains why the headers refer to `COPYING.LIB`. Before distribution, supply the corresponding source and test a compatible replacement through the signed APK, APEX and verified boot chain.
+The [supplemental files](../ThirdParty/Android/libfuse/) preserve the project licence, the LGPL 2.1 text and the notices from 14 C files and 11 headers. The [upstream clarification](https://github.com/libfuse/libfuse/commit/e8bcd8461ce7dfdc7366f44bad8d855696e73c3b) explains why the headers refer to `COPYING.LIB`. Before distribution, supply the corresponding source and [test a compatible replacement](../ThirdParty/Android/libfuse/README.md#check-a-replacement-library) through the signed APK, APEX and verified boot chain.
 
 ### eBPF programs outside the system directory
 
@@ -531,6 +563,12 @@ The 20 programs below matched the original bytes after signing. Their 15 distinc
 The [Android 17 release flag](https://android.googlesource.com/platform/build/release/+/1dd4bb079b8d31788dded6bb16758b868944e225/flag_values/cp4a/RELEASE_UPROBESTATS_LIBBPF.textproto) selects the [nine UprobeStats programs](https://android.googlesource.com/platform/packages/modules/UprobeStats/+/f5f7b57e52aa4f3515bc8d33a7c40a15e3ba294f/apex/Android.bp#67). All nine C files explicitly set the `license` section to `GPL`. We read that value back from every installed object. Three sources call `bpf_probe_read_user` directly. The [shared Java helpers](https://android.googlesource.com/platform/packages/modules/UprobeStats/+/f5f7b57e52aa4f3515bc8d33a7c40a15e3ba294f/bpf/headers/include/uprobestats_java_helpers.h#60) also call it.
 
 The [kernel](https://android.googlesource.com/kernel/common/+/7db742ad9d16a7d148b90d8d776f0dcf046bd2c0/kernel/trace/bpf_trace.c#189) marks this helper GPL-only. The [loader checks licence compatibility](https://android.googlesource.com/kernel/common/+/7db742ad9d16a7d148b90d8d776f0dcf046bd2c0/Documentation/bpf/bpf_licensing.rst#61). The tag gives no GPL version and leaves the distribution terms for the objects unresolved. Retain the sources, included headers and build rules for review alongside the Apache notices.
+
+The [build rules](https://android.googlesource.com/platform/packages/modules/UprobeStats/+/f5f7b57e52aa4f3515bc8d33a7c40a15e3ba294f/bpf/progs/Android.bp#17) and the [CI module list](https://ci.android.com/builds/submitted/17174557/aosp_cf_arm64_only_phone-userdebug/1/raw/module-info.json) agree on all nine files. The nine C sources and five [local headers](https://android.googlesource.com/platform/packages/modules/UprobeStats/+/f5f7b57e52aa4f3515bc8d33a7c40a15e3ba294f/bpf/headers/include/) they use carry Apache 2.0 notices from 2025 or 2026. We found no separate GPL grant in those files.
+
+[Soong](https://android.googlesource.com/platform/build/soong/+/dd2b84ae971545ef09410d658e19cc83722e4c9a/bpf/libbpf/libbpf_prog.go#194) supplies [libbpf's headers](https://android.googlesource.com/platform/external/libbpf/+/99f44d5550bd814e0cebc3b7de0f5172e43e0215/src/bpf_helpers.h#1). The project offers LGPL 2.1 or [BSD-2-Clause](https://android.googlesource.com/platform/external/libbpf/+/99f44d5550bd814e0cebc3b7de0f5172e43e0215/LICENSE.BSD-2-Clause#10). The UprobeStats notice includes the Libbpf Authors' BSD text and matched byte for byte before and after test signing. Check attribution separately for [`bpf_helper_defs.h`](https://android.googlesource.com/platform/external/libbpf/+/99f44d5550bd814e0cebc3b7de0f5172e43e0215/src/bpf_helper_defs.h#1). The [import script](https://android.googlesource.com/platform/external/libbpf/+/99f44d5550bd814e0cebc3b7de0f5172e43e0215/scripts/sync-kernel.sh#284) generates it from a [Linux header](https://android.googlesource.com/platform/external/libbpf/+/99f44d5550bd814e0cebc3b7de0f5172e43e0215/include/uapi/linux/bpf.h#1) marked `GPL-2.0 WITH Linux-syscall-note`. The generated file has no licence line.
+
+The [SPDX inventory](https://ci.android.com/builds/submitted/17174557/aosp_cf_arm64_only_phone-userdebug/1/raw/sbom/sbom.spdx.json) lists the APEX as a whole. Android's [SPDX writer](https://android.googlesource.com/platform/build/+/db2af4273fbe327f4d082f92e42193fbbedc3d1b/tools/sbom/sbom_writers.py#377) joins the [two APEX entries](https://android.googlesource.com/platform/packages/modules/UprobeStats/+/f5f7b57e52aa4f3515bc8d33a7c40a15e3ba294f/apex/Android.bp#90) with `OR`. The second entry, [`opensourcerequest`](https://android.googlesource.com/platform/build/soong/+/dd2b84ae971545ef09410d658e19cc83722e4c9a/licenses/opensourcerequest), only explains how to request source from Google. It gives no distribution terms for the nine programs.
 
 ### Static libraries in Android's BPF tools
 
