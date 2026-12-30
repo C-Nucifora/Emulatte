@@ -456,6 +456,28 @@ struct InstallTests {
     try fixture.check(fixture.store(server), sequence: 1)
   }
 
+  @Test(arguments: [false, true])
+  func aFullDiskDuringDownloadResumesAfterRelaunch(update: Bool) async throws {
+    let fixture = try Fixture()
+    let previous = update ? try await fixture.store(fixture.make()).install(from: base) : nil
+    var server = try fixture.make(update ? 2 : 1)
+    server.errorAfterPrefix = URLError(
+      .cannotWriteToFile, userInfo: [NSUnderlyingErrorKey: POSIXError(.ENOSPC) as NSError])
+    let interrupted = fixture.store(server)
+    await #expect(throws: ImageStoreError.diskFull) { try await interrupted.install(from: base) }
+    #expect(await server.requests.chunks.count == 1)
+    #expect(!FileManager.default.fileExists(atPath: fixture.storeRoot.appending(path: "Staging").path))
+
+    server.errorAfterPrefix = nil
+    let reopened = fixture.store(server)
+    #expect(try reopened.installed(verifyingSystemImages: true) == previous)
+    _ = try await reopened.install(from: base)
+    let resumed = try #require(await server.requests.chunks.dropFirst().first)
+    #expect(resumed.url?.lastPathComponent == server.firstChunk)
+    #expect(resumed.value(forHTTPHeaderField: "Range") == "bytes=10-")
+    try fixture.check(reopened, sequence: update ? 2 : 1)
+  }
+
   @Test func unknownFreeSpaceStopsBeforeTheDownload() async throws {
     let fixture = try Fixture()
     let server = try fixture.make()

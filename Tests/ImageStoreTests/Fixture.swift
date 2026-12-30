@@ -183,6 +183,7 @@ struct Server: ImageTransport {
   var truncate = false
   var disconnect = false
   var interruptFirstDownload = false
+  var errorAfterPrefix: URLError?
   var firstChunk: String {
     let json = try! JSONSerialization.jsonObject(with: files["manifest.json"]!) as! [String: Any]
     let files = json["files"] as! [[String: Any]]
@@ -208,6 +209,10 @@ struct Server: ImageTransport {
     _ = try response(reply)
     if url.pathExtension == "xz" {
       if disconnect { throw ImageStoreError.download }
+      if let errorAfterPrefix {
+        try body(data.prefix(10))
+        throw errorAfterPrefix
+      }
       if interruptFirstDownload {
         let attempt = await requests.chunks.count
         if attempt == 1 { try body(data.prefix(10)) }

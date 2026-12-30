@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import RecordIO
 
 /// Call response once to get the expected body limit. Deliver at most one
 /// extra byte to signal overflow. Stop if either callback throws.
@@ -182,6 +183,7 @@ struct Downloader: Sendable {
       try await transport.get(request, response: response, body: body)
     } catch let error as URLError {
       try Task.checkCancellation()
+      if FullDisk.isCause(of: error) { throw ImageStoreError.diskFull }
       if DownloadRetry.passingCodes.contains(error.code) { throw PassingFailure() }
       throw ImageStoreError.download
     }
@@ -191,7 +193,7 @@ struct Downloader: Sendable {
     DownloadRetry.passes(status: status) ? PassingFailure() : ImageStoreError.download
   }
 
-  /// Callers only ever see `ImageStoreError.download`.
+  /// Report exhausted network retries as a download failure. Pass storage errors through.
   private func retry<T>(
     passingTries: Int, _ operation: () async throws -> T
   ) async throws -> T {
