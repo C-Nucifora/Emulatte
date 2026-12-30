@@ -117,6 +117,11 @@ class SchemaTests(unittest.TestCase):
         self.assertNotIn("previousField?", OPERATIONS["a11y.action"]["request"])
         self.assertIn("same watch", watch["node_rules"]["previousField"])
 
+    def test_only_replacement_steps_can_report_an_unavailable_swap(self):
+        commands = OPERATIONS["folder.attach"]["guest_ops"]
+        refusals = {name for name, op in commands.items() if "swapUnavailable" in op.get("codes", [])}
+        self.assertEqual(refusals, {"truncate", "sync", "close"})
+
     def test_import_accepts_an_optional_modification_time(self):
         self.assertEqual(OPERATIONS["file.import"]["request"],
                          {"name": "string", "size": "integer", "modified?": "integer"})

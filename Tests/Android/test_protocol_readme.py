@@ -328,8 +328,11 @@ class SectionTests(unittest.TestCase):
     def test_code_table(self):
         listed = {code_spans(row[0])[0]
                   for row in table(SECTIONS["Errors and logs"], "`code`", "Meaning")}
-        self.assertEqual(sorted(listed - pc.codes(CONTRACT)), [], "no operation returns these")
-        self.assertEqual(sorted(pc.codes(CONTRACT) - listed), [], "not in the README table")
+        mac_codes = {code for op in OPERATIONS.values()
+                     for reply in op.get("guest_ops", {}).values() for code in reply.get("codes", [])}
+        expected = pc.codes(CONTRACT) | mac_codes
+        self.assertEqual(sorted(listed - expected), [], "no operation returns these")
+        self.assertEqual(sorted(expected - listed), [], "not in the README table")
 
     def test_lock_table(self):
         rows = table(SECTIONS["Lock state"], "Requirement", "Operations")

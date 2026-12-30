@@ -269,7 +269,7 @@ engine input and needs no extra guest operation.
 | `file.import` | No | `DropView.swift:52` via `GuestOffer.swift:36–38` saves a file before offering it |
 | `diagnostics.log` | No | `DiagnosticsView.swift:48` requests Android logs |
 | `file.export` | No | `FileTransfers.swift:164` receives a picked file |
-| `folder.attach` | No | `SharedFolder.swift:89` shares a Mac folder |
+| `folder.attach` | No | `SharedFolder.swift` calls `shareFolder` to share a Mac folder |
 | `notifications.status` | No | `NotificationRelay.swift:133` checks access |
 | `notifications.request` | No | `NotificationRelay.swift:138` requests access |
 | `notifications.watch` | No | `NotificationRelay.swift:207` mirrors notifications |
@@ -797,21 +797,23 @@ The guest creates Android's proxy descriptor before it asks the Mac to open the 
 
 For a truncating open, `prepare` leaves the file intact. The pending handle reports zero size and accepts no data operations. After checking access again, the guest sends `truncate` once. The Mac rechecks the file identity before clearing it. Closing an unconfirmed handle preserves the original contents.
 
-From `truncate` on, the Mac collects the new contents beside the original. `close` puts them in its place, and so does `sync`. Until then, an app that reads the file sees the new contents as far as they go, and Android's listing gives their size and date. If they are dropped, that app gets an error and finds the original when it opens the file again. A file that was empty has nothing to keep, so its new contents go straight into it. So do edits with `rw` or `wa`.
+For a nonempty file, `truncate` starts a draft in a temporary directory on the same volume. The Mac replaces the original at `sync` or `close`. Until then, an app that reads the file sees the new contents as far as they go, and Android's listing gives their size and date. If they are dropped, that app gets an error and finds the original when it opens the file again. A file that was empty has nothing to keep, so its new contents go straight into it. So do edits with `rw` or `wa`.
 
-Replacing a nonempty file requires an atomic swap. If the volume reports that it lacks this operation, `truncate` fails before the guest receives a writable descriptor. Otherwise the Mac attempts `RENAME_SWAP` at `sync` or `close`. If the swap fails, the Mac discards the draft and leaves the shared name in place. It never retries with a plain rename. The guest gets a file error without a receipt. A refusal because the drive can't swap files also warns the person on the Mac to save under another name. Sharing continues.
+Replacing a nonempty file requires an atomic swap. If the volume reports that it lacks this operation, `truncate` fails before the guest receives a writable descriptor. Otherwise the Mac attempts `RENAME_SWAP` at `sync` or `close`. If the swap fails, the Mac discards the draft and leaves the shared name in place. It never retries with a plain rename. If the drive can't swap files, Emulatte warns the person on the Mac to save under another name. Sharing continues.
+
+For a drive that lacks this operation, the Mac replies to `truncate`, `sync` or `close` with `"code":"swapUnavailable"` and no receipt. The reply includes no Mac path. At `truncate` the provider closes the unused proxy and throws `FileNotFoundException` with “This Mac file can’t be replaced. Save under a new name.” A refusal at `sync` returns `EIO`. Older guests treat this code as an ordinary file error.
 
 After a refused `truncate`, the provider sends `close` because it never registered a save. After a failed `sync`, it sends `abandon`. If the Mac refuses the swap during `close` itself, the provider's release callback can't return that error to the Android app. The Mac warning may be the only sign that the save failed.
 
 The guest asks for confirmation with `"confirm":true` on `sync` and `close`. Only a successful replacement gets a fresh `receipt` string. Before sending another request, the guest returns that string in a single frame such as `{"v":1,"receipt":"8D95F576-A56F-4947-88C7-8A6356FF65DA"}`. This frame has no `op` and gets no reply. Closing after a successful `sync` does not replace the file again.
 
-After confirmation, the Mac discards the old file unless it detects that an editor changed it through an open handle. In that case it tries to keep the edited version in temporary storage, warns the person on the Mac and continues sharing.
+After confirmation, the Mac normally removes the old file. If an editor changed it through an open handle, Emulatte tries to keep those edits. If removal fails, the previous version can also remain in temporary storage. In either case the Mac warns the person, shows any verified location and continues sharing.
 
 If a Mac save overlaps the swap, the Mac restores the original only if it can identify both files and the new file is unchanged. Otherwise it leaves the files in place. The Mac warning shows the temporary folder when Emulatte can verify its location. The guest gets a file error without a receipt or a Mac path.
 
 If the old file loses its temporary name after a swap, the Mac can still copy from the open descriptor. It does this only when it detects an edit or the reply fails. If another file occupies the temporary name, the Mac tries a fresh temporary directory and leaves the other file alone.
 
-If the reply fails or the confirmation is missing or invalid when the share ends, the new file stays in place. The Mac tries to keep the old file in temporary storage and tells the person where to find it. Neither path goes over the wire. An older Mac ignores `confirm`, so the guest sends no confirmation. With an older guest, the Mac can detect a failed write but cannot tell whether the guest read a reply that the socket accepted.
+If the reply fails or the confirmation is missing or invalid, the share ends and the new file stays in place. The Mac tries to keep the old file in temporary storage. It shows the location if it can verify it and reports when it couldn't keep the old file. Neither path goes over the wire. An older Mac ignores `confirm`, so the guest sends no confirmation. With an older guest, the Mac can detect a failed write but cannot tell whether the guest read a reply that the socket accepted.
 
 `abandon` closes a handle without saving. If this handle emptied the file, the Mac drops the new contents and keeps the original. It refuses only a handle that it does not know. A failed write or `sync` is final for its handle, on both sides. That includes one that the guest refuses, because Android is locked or the app cancelled its open, and that the Mac never hears of. Later writes and `sync` on that handle fail. When the app closes it, the guest sends `abandon` if the handle has emptied a file and not saved it since. For any other handle it sends `close`, which has nothing to save there.
 
@@ -1441,6 +1443,7 @@ The reply does not wait for provider updates. When a provider [observes the chan
 | `app_changed` | The app changed during a game data request or no longer matches the requested version. |
 | `cancelled` | The user cancelled the uninstall in Android. |
 | `busy` | Another `clipboard.watch` or accessibility session is already open. From the Mac in a folder share, another handle is replacing the file. |
+| `swapUnavailable` | The Mac drive can't swap files in one step. Save under a new name. |
 | `unsupported` | No activity in the app accepts the offered content. |
 | `unavailable` | Android did not start the accessibility bridge, or must restart before the service can reach expansion files. |
 | `disabled` | No accessibility session is open with that grant. |
