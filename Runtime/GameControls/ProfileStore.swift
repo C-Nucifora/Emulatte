@@ -54,7 +54,9 @@ public struct ResolvedProfile: Equatable, Sendable {
 public struct ProfileStore: Sendable {
   public let folder: URL
   private let bundled: [String: ControlProfile]
-  package var beforeRepair: (@Sendable (URL, String) throws -> Void)?
+  /// A file too large to decode might have a newer format. Preserve the
+  /// original before writing, or refuse the replacement.
+  package var recoverOversized: (@Sendable (URL, String, () throws -> Void) throws -> Bool)?
 
   /// `bundled` holds the profiles the app ships for particular packages.
   public init(folder: URL, bundled: [String: ControlProfile] = ControlPresets.bundled) {
@@ -154,6 +156,11 @@ public struct ProfileStore: Sendable {
     case damaged(Data)
     case oversized(dev_t, ino_t, off_t, Int, Int)
     case unavailable
+
+    var needsRecovery: Bool {
+      guard case .oversized(_, _, let size, _, _) = self else { return false }
+      return size > ControlLimits.fileBytes
+    }
   }
 
   /// Only an editor that saw this damage can authorize a repair.
@@ -181,7 +188,12 @@ public struct ProfileStore: Sendable {
           if case .unsupportedVersion(let version) = damage.error,
             version > ControlProfile.currentVersion { throw damage.error }
           if let expected, expected != damage.state { throw ProfileStoreError.changed }
-          try beforeRepair?(url, package)
+          if damage.state.needsRecovery {
+            guard let recoverOversized,
+              try recoverOversized(url, package, { try data.write(to: url, options: .atomic) })
+            else { throw ProfileError.tooLarge }
+            return
+          }
         }
       } else if let expected, expected != .missing {
         throw ProfileStoreError.changed
@@ -220,27 +232,26 @@ public struct ProfileStore: Sendable {
     guard let resolved = try profile(for: package) else {
       throw ProfileStoreError.missing(package)
     }
-    try checkExport(for: package, to: url)
+    try checkExport(to: url)
     try Self.write(resolved.profile, to: url)
   }
 
   /// Export must not bypass the editor's save and draft checks. A backup
   /// with the suggested name is fine outside the managed folder.
-  package func checkExport(for package: String, to url: URL) throws {
+  package func checkExport(to url: URL) throws {
     let name = url.lastPathComponent.drop(while: { $0 == "~" }).lowercased()
     guard name.hasSuffix(".json"), Self.isPackageName(String(name.dropLast(5))) else { return }
+    var destination = stat()
+    guard stat(url.deletingLastPathComponent().path, &destination) == 0 else {
+      throw Self.systemError()
+    }
     var storage = stat()
     guard stat(folder.path, &storage) == 0 else {
       if errno == ENOENT { return }
       throw Self.systemError()
     }
-    var destination = stat()
-    guard stat(url.deletingLastPathComponent().path, &destination) == 0 else {
-      throw Self.systemError()
-    }
-    guard storage.st_dev == destination.st_dev, storage.st_ino == destination.st_ino else { return }
-    // Also protect the original name after another editor removed the file.
-    if name == package.lowercased() + ".json" || FileManager.default.fileExists(atPath: url.path) {
+    // Another game may make its first save between this check and the write.
+    if storage.st_dev == destination.st_dev, storage.st_ino == destination.st_ino {
       throw ProfileStoreError.exportToProfile
     }
   }
@@ -274,6 +285,8 @@ public struct ProfileStore: Sendable {
         status.st_dev, status.st_ino, status.st_size, changed.tv_sec, changed.tv_nsec))
     }
     let data = try file.read(upToCount: ControlLimits.fileBytes + 1) ?? Data()
+    // The file grew after fstat. It no longer matches the metadata we read.
+    guard data.count <= ControlLimits.fileBytes else { throw ProfileError.tooLarge }
     do { return OpenedProfile(profile: try ControlProfile.load(from: data), file: file) }
     catch { throw Damage(error: error, state: .damaged(data)) }
   }

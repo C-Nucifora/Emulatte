@@ -258,7 +258,8 @@ package enum RecoveredSettings {
         }
         throw fileError()
       }
-      guard original.st_size > valueBytes else {
+      let limit = record.hasPrefix("Controls.") ? ControlLimits.fileBytes : valueBytes
+      guard original.st_size > limit else {
         resolved(record, in: support)
         return false
       }
@@ -300,7 +301,7 @@ package enum RecoveredSettings {
           else {
             let result = sameFolder && replacementMatches()
               ? "Emulatte saved the new Instance.json. " + instanceReset + " The previous file is in Recovered Settings."
-              : "Emulatte couldn’t restore Instance.json. Check Recovered Settings before trying again."
+              : "Emulatte couldn’t restore \(file.lastPathComponent). Check Recovered Settings before trying again."
             throw ReplacementFailure(cause: PlayerError(
               result + " In Finder, choose Go > Go to Folder… and enter this path.\n\n\(directory.path)"))
           }
@@ -311,7 +312,8 @@ package enum RecoveredSettings {
         } catch {
           warning = " Emulatte couldn’t update the copy’s date or permissions. Check the copy in Finder."
         }
-        prune(previous, record: record, adding: 0)
+        let bytes = original.st_size > valueBytes ? 0 : Int(original.st_size)
+        prune(previous, record: record, adding: bytes)
         return target
       }
       report(moveMessage(for: file) + warning + keepCopy, at: moved, record: record, support: support)

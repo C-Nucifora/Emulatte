@@ -259,11 +259,59 @@ struct ProfileDocumentTests {
     }
   }
 
+  @Test func aLargeProfileIsPreservedBeforeTheEditorReplacesIt() async throws {
+    defer { remove() }
+    try await bounded { @MainActor in
+      try await files.save(saved)
+      let url = root.appending(path: "\(package).json")
+      let original = Data(repeating: 32, count: ControlLimits.fileBytes + 1)
+      try original.write(to: url)
+      let copy = root.appending(path: "recovered")
+      var store = ProfileStore(folder: root)
+      store.recoverOversized = { source, _, replace in
+        try FileManager.default.moveItem(at: source, to: copy)
+        try replace()
+        return true
+      }
+      let controls = ProfileFiles(
+        package: package, title: "Game", profiles: store,
+        drafts: ProfileStore(folder: root.appending(path: "Drafts"), bundled: [:]))
+      let document = ProfileDocument(files: controls, contents: await controls.openEditor())
+      #expect(document.message?.contains("Recovered Settings") == true)
+      #expect(!FileManager.default.fileExists(atPath: copy.path))
+      document.history.change(to: edited)
+      document.save { _ in }
+      let saved = await document.pending?.value
+      #expect(saved == true && !document.hasUnsavedChanges)
+      #expect(try store.userProfile(for: package) == edited)
+      #expect(try Data(contentsOf: copy) == original)
+    }
+  }
+
+  @Test func exportsCannotClaimAnotherGamesProfileOrDraft() async throws {
+    defer { remove() }
+    try await bounded { @MainActor in
+      let drafts = root.appending(path: "Drafts")
+      try FileManager.default.createDirectory(at: drafts, withIntermediateDirectories: true)
+      let alias = root.appending(path: "Alias")
+      try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: drafts)
+      for folder in [root, drafts, alias] {
+        let url = folder.appending(path: "org.example.other.json")
+        await #expect(throws: ProfileStoreError.exportToProfile) {
+          try await files.export(edited, to: url)
+        }
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+      }
+    }
+  }
+
   @Test func importAndExportDoNotReplaceTheSavedProfile() async throws {
     defer { remove() }
     try await bounded { @MainActor in
       try await files.save(saved)
-      let url = root.appending(path: "Export.json")
+      let backup = root.appending(path: "Backups")
+      try FileManager.default.createDirectory(at: backup, withIntermediateDirectories: false)
+      let url = backup.appending(path: "\(package).json")
       let document = await open()
       document.history.change(to: edited)
       document.exportProfile(to: url)

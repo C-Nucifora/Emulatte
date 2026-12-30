@@ -187,6 +187,34 @@ struct RecoveryNoticeTests {
     }
   }
 
+  @Test func recoveringControlsUsesTheProfileLimitAndRollsBackAFailedSave() throws {
+    let files = FileManager.default
+    let root = files.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+    defer { try? files.removeItem(at: root) }
+    try files.createDirectory(at: root, withIntermediateDirectories: false)
+    let source = root.appending(path: "org.example.game.json")
+    let record = "Controls.org.example.game"
+    let original = Data(repeating: 32, count: (1 << 20) + 1)
+    try original.dropLast().write(to: source)
+    #expect(try !RecoveredSettings.moveLargeFile(source, record: record, support: root))
+    try original.write(to: source)
+    #expect(throws: POSIXError.self) {
+      try RecoveredSettings.moveLargeFile(
+        source, record: record, support: root, replace: { throw POSIXError(.ENOSPC) })
+    }
+    #expect(try Data(contentsOf: source) == original)
+    let replacement = Data("updated".utf8)
+    let moved = try RecoveredSettings.moveLargeFile(
+      source, record: record, support: root, replace: { try replacement.write(to: source) })
+    #expect(moved)
+    #expect(try Data(contentsOf: source) == replacement)
+    let copies = try files.contentsOfDirectory(
+      at: RecoveredSettings.folder(in: root), includingPropertiesForKeys: nil)
+    #expect(copies.count == 1)
+    let copy = try #require(copies.first)
+    #expect(try Data(contentsOf: copy) == original)
+  }
+
   @Test func instanceMoveFailuresAppearOnlyInTheSaveError() throws {
     let files = FileManager.default
     let root = files.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)

@@ -56,7 +56,12 @@ package struct ProfileFiles: Sendable {
       if let saved, saved.origin == .user { savedFile = .saved(saved.profile) }
     } catch let damage as ProfileStore.Damage {
       savedFile = damage.state
-      if case .unsupportedVersion(let version) = damage.error, version > ControlProfile.currentVersion {
+      if damage.state.needsRecovery {
+        let warning = profiles.recoverOversized == nil
+          ? "Export your edits to a different folder."
+          : "Saving moves the original to Recovered Settings."
+        problems.append("\(damage.localizedDescription) \(warning)")
+      } else if case .unsupportedVersion(let version) = damage.error, version > ControlProfile.currentVersion {
         problems.append(damage.localizedDescription)
       } else {
         problems.append("\(damage.localizedDescription) Saving replaces the damaged profile.")
@@ -103,8 +108,8 @@ package struct ProfileFiles: Sendable {
 
   package func export(_ profile: ControlProfile, to url: URL) async throws {
     try await Self.perform {
-      try drafts.checkExport(for: package, to: url)
-      try profiles.checkExport(for: package, to: url)
+      try drafts.checkExport(to: url)
+      try profiles.checkExport(to: url)
       try ProfileStore.write(profile, to: url)
     }
   }

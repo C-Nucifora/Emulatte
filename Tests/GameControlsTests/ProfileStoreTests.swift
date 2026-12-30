@@ -282,6 +282,15 @@ struct ProfileStoreTests {
     #expect(try store.delete(for: package))
   }
 
+  @Test func aLargeNewerProfileCannotBeReplacedWithoutRecovery() throws {
+    defer { remove() }
+    let store = makeStore()
+    let newer = #"{"version": 4}"# + String(repeating: " ", count: ControlLimits.fileBytes)
+    try write(newer, as: "\(package).json")
+    #expect(throws: ProfileError.tooLarge) { try store.save(profile("Mine"), for: package) }
+    #expect(try Data(contentsOf: folder.appending(path: "\(package).json")) == Data(newer.utf8))
+  }
+
   @Test func savingRepairsADamagedFile() throws {
     defer { remove() }
     let store = makeStore()
