@@ -15,6 +15,7 @@ final class SharedFolder: ObservableObject {
 
   @Published private(set) var state = State.off
   @Published private(set) var status: String?
+  var onUnconfirmedSave: ((GuestClient.UnconfirmedSave) -> Void)?
 
   private let tasks: FileTasks
   private var task: Task<Void, Never>?
@@ -103,6 +104,11 @@ final class SharedFolder: ObservableObject {
     do {
       try await record.guest.shareFolder(
         folder, connected: { @MainActor [weak self] in self?.connected(run) })
+    } catch let save as GuestClient.UnconfirmedSave {
+      // A newer share can already be active. Its status belongs to that share,
+      // but the person still needs the path from this one.
+      onUnconfirmedSave?(save)
+      return save.localizedDescription
     } catch {
       if !Task.isCancelled, !(error is CancellationError) {
         if case .connecting = state {
@@ -185,7 +191,7 @@ struct SharedFolderSection: View {
     } footer: {
       if let availability { Text(availability) }
       Text(
-        "While shared, Android can read, change and add files in the folder and its subfolders. Edits change the originals on your Mac, and stopping does not undo them. Let Android finish saving before you stop. A file it was replacing then keeps its old contents, but one it was editing in place can be left half edited."
+        "Android can read, change and add files in the folder and its subfolders. Let Android finish saving before you stop. Edits in place can be left incomplete. If Android loses contact just after replacing a file, Emulatte tries to keep the previous version in temporary storage and shows you where to find it."
       )
       Text(
         "Android cannot delete or rename anything. Hidden files, links, executables and packages are not shared. Sharing ends with the Android session, and the player does not remember the folder."

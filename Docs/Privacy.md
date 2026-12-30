@@ -22,6 +22,8 @@ Android gets copies of your [files](Guide/Files.md) only when you send, drop or 
 
 Click **Stop Sharing** after Android finishes saving. Until then, Android can read, add and edit files in the [shared folder](Guide/Folder.md). Edits to the originals remain.
 
+When Android replaces a file, Emulatte discards the previous version once Android confirms the save. If the connection ends before confirmation, the previous version may remain in temporary storage on the same volume. The Mac shows its location if Emulatte could keep it. Dismissing the warning doesn't delete the file. Move it to keep it or delete it in Finder. Edits in place have no recovery copy.
+
 ### Camera and microphone
 
 Turn either one off under **Sharing**. While on, Android apps can use your Mac's [camera or microphone](Guide/Camera.md). The microphone starts off each boot.

@@ -27,6 +27,7 @@ enum LibraryPage: String, CaseIterable, Identifiable {
 struct LibraryFailure: Equatable {
   enum Recovery: Equatable {
     case page(LibraryPage)
+    case reveal(URL)
     case system
     case refresh
   }
@@ -75,7 +76,7 @@ final class LibraryModel: ObservableObject {
   @Published var icons: [String: CGImage] = [:]
   @Published private(set) var changingLogin = false
   @Published var error: LibraryFailure?
-  @Published private var unfinishedFiles: [LibraryFailure] = []
+  @Published private var fileWarnings: [LibraryFailure] = []
   var bringForward: (() -> Void)?
   private var notificationWatch: AnyCancellable?
   weak var libraryWindow: NSWindow?
@@ -112,6 +113,12 @@ final class LibraryModel: ObservableObject {
     fileTasks = files
     sharedFolder = SharedFolder(tasks: files)
     launcherLock = lock
+    sharedFolder.onUnconfirmedSave = { [weak self] save in
+      self?.reportFileWarning(
+        LibraryFailure(
+          "Android didn’t confirm a shared file save", save.localizedDescription,
+          recovery: save.original.map(LibraryFailure.Recovery.reveal)))
+    }
     session.hasSystemWindow = { [weak self] in self?.systemDisplay != nil }
     session.canPauseWhenIdle = { [weak self] in
       guard let self else { return false }
@@ -239,22 +246,26 @@ final class LibraryModel: ObservableObject {
     }
   }
 
-  // A cancelled download can finish cleaning up after the next session starts.
+  // A cancelled transfer or share can finish after the next session starts.
   // Keep each path until the person has dismissed its warning.
   var failures: [LibraryFailure] {
-    [error, unfinishedFiles.first].compactMap { $0 }
+    [error, fileWarnings.first].compactMap { $0 }
   }
 
   func reportUnfinishedFile(_ message: String) {
-    unfinishedFiles.append(LibraryFailure("Emulatte couldn’t delete an unfinished file", message))
+    reportFileWarning(LibraryFailure("Emulatte couldn’t delete an unfinished file", message))
+  }
+
+  private func reportFileWarning(_ failure: LibraryFailure) {
+    fileWarnings.append(failure)
     bringForward?()
   }
 
   func dismissFailure(_ failure: LibraryFailure) {
     if error == failure {
       error = nil
-    } else if unfinishedFiles.first == failure {
-      unfinishedFiles.removeFirst()
+    } else if fileWarnings.first == failure {
+      fileWarnings.removeFirst()
     }
   }
 

@@ -129,6 +129,8 @@ struct LibraryView: View {
     switch failure.recovery {
     case .page(let page) where model.page != page:
       Button("Show \(page.rawValue)") { model.page = page }
+    case .reveal(let url):
+      Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
     case .system where session.hasControl:
       Button("Show Android System", action: model.openSystem)
     case .refresh where session.ready:
