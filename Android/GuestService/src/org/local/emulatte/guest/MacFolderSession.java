@@ -42,7 +42,7 @@ final class MacFolderSession {
     private final OutputStream mOut;
     private final MacFolderUsage mUsage = new MacFolderUsage();
 
-    /** New contents that the Mac keeps beside the original until this handle ends the save. */
+    /** New contents that the Mac keeps in temporary storage until this handle ends the save. */
     private record Save(String handle, int uid, CompletableFuture<Boolean> ended) {}
 
     /** By document. The Mac allows one for each. Changed only under the session monitor. */
@@ -55,8 +55,8 @@ final class MacFolderSession {
     // must always be able to finish that operation, even when the Mac disconnects mid-write.
     // Only the class monitor protects publication, revocation and the pending reply.
     private Pending<?> mPending;
-    /** Whether the Mac refused the last request because another handle is replacing the file. */
-    private boolean mBusy;
+    /** Only recognised codes get a specific error. Keep Mac paths out of app messages. */
+    private IOException mRefusal;
 
     /** Another handle has emptied this file and has not saved the new contents yet. */
     static final class BusyException extends IOException {
@@ -64,6 +64,14 @@ final class MacFolderSession {
 
         BusyException() {
             super("The Mac file is being replaced.");
+        }
+    }
+
+    static final class SwapUnavailableException extends IOException {
+        private static final long serialVersionUID = 1L;
+
+        SwapUnavailableException() {
+            super("This Mac file can’t be replaced. Save under a new name.");
         }
     }
 
@@ -183,7 +191,12 @@ final class MacFolderSession {
         if (!bool(reply, "ok")) {
             RequestHandler.requireString(reply, "error");
             // The caller reads this once its pending result completes.
-            mBusy = "busy".equals(reply.opt("code"));
+            Object code = reply.opt("code");
+            if ("busy".equals(code)) {
+                mRefusal = new BusyException();
+            } else if ("swapUnavailable".equals(code)) {
+                mRefusal = new SwapUnavailableException();
+            }
             return null;
         }
         return reply;
@@ -220,7 +233,7 @@ final class MacFolderSession {
             if (cancelled != null && cancelled.getAsBoolean()) {
                 throw new IOException("The Mac file open was cancelled.");
             }
-            mBusy = false;
+            mRefusal = null;
             mPending = pending;
         }
         try {
@@ -235,7 +248,7 @@ final class MacFolderSession {
         }
         T result = pending.result().join();
         if (result == null) {
-            throw mBusy ? new BusyException() : new IOException("Mac folder operation failed.");
+            throw mRefusal != null ? mRefusal : new IOException("Mac folder operation failed.");
         }
         return result;
     }

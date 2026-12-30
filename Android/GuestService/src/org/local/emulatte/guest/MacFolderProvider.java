@@ -270,6 +270,9 @@ public final class MacFolderProvider extends DocumentsProvider {
                 if (signal != null) {
                     signal.throwIfCanceled();
                 }
+                if (e instanceof MacFolderSession.SwapUnavailableException) {
+                    throw new FileNotFoundException(e.getMessage());
+                }
                 if (!(e instanceof MacFolderSession.BusyException)) {
                     throw new FileNotFoundException(UNAVAILABLE);
                 }

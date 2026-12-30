@@ -176,6 +176,8 @@ final class FakeMac {
     volatile Write onReceipt;
     /** Put a malformed or unsolicited receipt in the next reply. */
     volatile Object nextReceipt;
+    /** Refuse the next replacement at truncate or, if already open, at publication. */
+    volatile String swapError;
     private int mNext;
     private int mRefusals;
 
@@ -311,7 +313,13 @@ final class FakeMac {
             reply.put("ok", true);
         } catch (IOException refused) {
             reply = new JSONObject().put("v", 1).put("ok", false).put("error", "Refused");
-            if (refused instanceof Busy) {
+            if (swapError != null) {
+                reply.put("error", "Could not replace /Private/notes.txt");
+                if (!swapError.isEmpty()) {
+                    reply.put("code", swapError);
+                }
+                swapError = null;
+            } else if (refused instanceof Busy) {
                 reply.put("code", "busy");
                 synchronized (this) {
                     mRefusals++;
@@ -385,7 +393,7 @@ final class FakeMac {
         byte[] contents = draft == null ? mFiles.get(open.id) : draft.contents;
         switch (op) {
             case "truncate" -> {
-                require(open.pending);
+                require(open.pending && swapError == null);
                 if (draft != null) {
                     throw new Busy();
                 }
@@ -455,7 +463,7 @@ final class FakeMac {
     }
 
     private void publish(String id, Draft draft) throws IOException {
-        if (mFiles.get(id) != draft.original) {
+        if (swapError != null || mFiles.get(id) != draft.original) {
             drop(id);
             throw new IOException();
         }

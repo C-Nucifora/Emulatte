@@ -185,7 +185,7 @@ private struct FolderChannel {
     let v = 1
     var ok = true
     var error: String?
-    /// `busy` while another handle is replacing the file.
+    /// A reason Android can act on without receiving a Mac path.
     var code: String?
     var entry: FolderAccess.Entry?
     var done: Bool?
@@ -229,21 +229,21 @@ private struct FolderChannel {
     } catch let error as GuestError {
       throw error
     } catch {
+      var code: String?
       if let conflict = error as? FolderAccess.SaveConflict {
         let warning = GuestClient.SaveWarning(
           file: conflict.file, location: conflict.folder, reason: .conflict)
         // The error reply can fail too. Queue the warning before touching the socket.
         DispatchQueue.main.async { onSaveWarning(warning) }
       } else if let refused = error as? FolderAccess.SwapUnavailable {
+        code = "swapUnavailable"
         let warning = GuestClient.SaveWarning(
           file: refused.file, location: nil, reason: .swapUnavailable)
         DispatchQueue.main.async { onSaveWarning(warning) }
+      } else if (error as? POSIXError)?.code == .EBUSY {
+        code = "busy"
       }
-      let busy = (error as? POSIXError)?.code == .EBUSY
-      try send(
-        Reply(
-          ok: false, error: "The Mac could not complete the file operation.",
-          code: busy ? "busy" : nil))
+      try send(Reply(ok: false, error: "The Mac could not complete the file operation.", code: code))
       return
     }
     switch answer {

@@ -188,6 +188,7 @@
             let handle = try guest.replaceNote(root.id, op: op)
             try guest.expectRequest([
               "v": 1, "ok": false, "error": "The Mac could not complete the file operation.",
+              "code": "swapUnavailable",
             ])
             if op == "truncate" {
               // A refused truncate never registers a save with the Android provider.

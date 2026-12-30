@@ -36,7 +36,40 @@ final class MacFolderSaveTest {
     }
 
     public static void main(String[] args) throws Exception {
+        for (String mode : List.of("w", "wt", "rwt")) {
+            test("a refused replacement suggests a new name for " + mode, mac -> {
+                mac.swapError = "swapUnavailable";
+                equal("This Mac file can’t be replaced. Save under a new name.", refused(mode));
+                check(mac.operations().equals(List.of("prepare", "truncate", "close")),
+                        "the failed open did not release its handle");
+                equal(ORIGINAL, mac.saved());
+                for (String code : List.of("", "unknown")) {
+                    mac.swapError = code;
+                    equal("The Mac folder is unavailable.", refused(mode));
+                }
+                ProxyFileDescriptorCallback reader = opened("r");
+                equal(ORIGINAL, read(reader));
+                reader.onRelease();
+                ProxyFileDescriptorCallback editor = opened("rw");
+                write(editor, 0, "ORIG");
+                editor.onRelease();
+                equal("ORIGinal contents", mac.saved());
+            });
+        }
         for (String op : List.of("sync", "close")) {
+            test(op + " leaves the original after a late swap refusal", mac -> {
+                ProxyFileDescriptorCallback file = opened("wt");
+                write(file, 0, "replacement");
+                mac.swapError = "swapUnavailable";
+                if (op.equals("sync")) {
+                    fails(OsConstants.EIO, file::onFsync);
+                }
+                file.onRelease();
+                equal(ORIGINAL, mac.saved());
+                ProxyFileDescriptorCallback reader = opened("r");
+                equal(ORIGINAL, read(reader));
+                reader.onRelease();
+            });
             test(op + " confirms the save before a queued open", mac -> confirmedSave(mac, op));
             test(op + " needs no receipt from an older Mac", mac -> {
                 mac.old = true;
