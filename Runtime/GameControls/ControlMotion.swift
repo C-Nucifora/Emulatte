@@ -66,20 +66,19 @@ extension ControlEngine {
   private static let tolerance = 1e-9
 
   // Before a release, move existing fingers through the elapsed time. Wait
-  // for the new input state before starting another gesture or turbo tap.
-  mutating func advance(startGestures: Bool = true) -> [(Int, TurboControl)] {
+  // for the new input state before starting a gesture, macro step or turbo tap.
+  mutating func advanceHeldControls() -> [(Int, TurboControl)] {
     var waiting: [(Int, TurboControl)] = []
     for index in states.indices {
       if case .turbo(let body) = profile.controls[index].kind {
-        if startGestures || states[index].finger != nil {
+        if states[index].finger != nil {
           updateTurbo(index, body)
         } else if let due = states[index].nextFlip, now >= due - Self.tolerance {
           waiting.append((index, body))
         }
-      } else if startGestures || states[index].finger != nil {
+      } else if states[index].finger != nil {
         updateGesture(index)
       }
-      updatePlayback(index)
     }
     return waiting
   }
@@ -411,10 +410,17 @@ extension ControlEngine {
     }
   }
 
-  /// Finishes at most one step per call, so each one lasts long enough for the
-  /// guest to see it.
-  mutating func updatePlayback(_ index: Int) {
-    guard var playback = states[index].playback else { return }
+  /// Lift every finishing finger before a waiting step tries to use its contact.
+  mutating func updatePlaybacks(_ indices: some Sequence<Int>) {
+    var ready: [Int] = []
+    for index in indices where advanceStep(index) { ready.append(index) }
+    for index in ready { beginStep(index) }
+  }
+
+  /// Finish at most one step so the guest can see each one. Return true when
+  /// the next step should start in this report.
+  private mutating func advanceStep(_ index: Int) -> Bool {
+    guard var playback = states[index].playback else { return false }
     let step = playback.steps[playback.index]
     let duration: Double =
       switch step {
@@ -430,7 +436,7 @@ extension ControlEngine {
       let start = pixels(from)
       move(states[index].playbackFinger, to: start + (pixels(to) - start) * share)
     }
-    guard isDone else { return }
+    guard isDone else { return false }
     lift(states[index].playbackFinger)
     states[index].playbackFinger = nil
 
@@ -442,12 +448,12 @@ extension ControlEngine {
         playback.runsAgain = false
       } else {
         states[index].playback = nil
-        return
+        return false
       }
       playback.index = 0
     }
     playback.started = now
     states[index].playback = playback
-    beginStep(index)
+    return true
   }
 }

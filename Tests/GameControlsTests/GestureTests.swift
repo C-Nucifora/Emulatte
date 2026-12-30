@@ -82,6 +82,80 @@ struct SwipeTests {
     #expect(updates.filter { $0.phase == .up }.count == 2)
   }
 
+  @Test(
+    arguments: [
+      (GameInput.keyDown(Keys.space), GameInput.keyUp(Keys.space)),
+      (.keyDown(Keys.space), .keysUp([Keys.space])),
+      (.mouseDown(.middle), .mouseUp(.middle)),
+      (.controller(ControllerState(buttons: [.a])), .controller(ControllerState())),
+    ])
+  func aDueSwipeUsesTheContactReleasedAtTheEndOfAWait(press: GameInput, release: GameInput) throws {
+    let hold = tapButton("hold", 0.8, 0.8, .key(Keys.space), .mouse(.middle), .controller(.a))
+    var rig = try Rig([macro, hold])
+    rig.send(.reserveContacts(ControlEngine.contactLimit - 1))
+    rig.send(.keyDown(Keys.r))
+    rig.tick(0.1)
+    #expect(rig.send(press).events == [.down(800, 400)])
+    #expect(rig.send(release, at: 0.3).events == [.up(800, 400), .down(0, 250)])
+    #expect(rig.tick(0.4).events == [.move(1000, 250), .up(1000, 250)])
+    #expect(!rig.engine.needsTicks)
+  }
+
+  @Test(arguments: [false, true])
+  func aDueSwipeCanStartWhenATrackpadGestureEnds(rotate: Bool) throws {
+    var rig = try Rig([pinchControl(), macro])
+    rig.send(.reserveContacts(ControlEngine.contactLimit - 2))
+    rig.send(.keyDown(Keys.r))
+    rig.tick(0.1)
+    rig.send(rotate ? .rotate(degrees: 5, phase: .began) : .magnify(0.2, phase: .began))
+    let end: GameInput = rotate ? .rotate(degrees: 0, phase: .ended) : .magnify(0, phase: .ended)
+    #expect(rig.send(end, at: 0.3).phases == [.up, .up, .down])
+    #expect(rig.tick(0.4).events == [.move(1000, 250), .up(1000, 250)])
+    #expect(!rig.engine.needsTicks)
+  }
+
+  @Test func aDueSwipeCanStartWhenMouseCaptureEnds() throws {
+    var rig = try Rig([mouseLook(), macro])
+    rig.send(.reserveContacts(ControlEngine.contactLimit - 1))
+    rig.send(.keyDown(Keys.r))
+    rig.tick(0.1)
+    rig.send(.setMouseCapture(true))
+    rig.send(.pointerDelta(dx: 20, dy: 0))
+    #expect(rig.send(.setMouseCapture(false), at: 0.3).events == [.up(760, 250), .down(0, 250)])
+    #expect(rig.tick(0.4).events == [.move(1000, 250), .up(1000, 250)])
+    #expect(!rig.engine.needsTicks)
+  }
+
+  @Test(arguments: [[Keys.space, Keys.w], [Keys.w, Keys.space]])
+  func aWaitingJoystickYieldsToASwipeWhenKeysLiftTogether(keys: [UInt16]) throws {
+    let hold = tapButton("hold", 0.8, 0.8, .key(Keys.space))
+    var rig = try Rig([joystick(travelTime: 0), macro, hold])
+    rig.send(.reserveContacts(ControlEngine.contactLimit - 1))
+    rig.send(.keyDown(Keys.r))
+    rig.tick(0.1)
+    rig.send(.keyDown(Keys.space))
+    rig.send(.keyDown(Keys.w))
+    rig.send(.keyDown(Keys.d))
+    #expect(rig.send(.keysUp(keys), at: 0.3).events == [.up(800, 400), .down(0, 250)])
+    #expect(
+      rig.tick(0.4).events == [.move(1000, 250), .up(1000, 250), .down(200, 250), .move(300, 250)])
+    #expect(rig.send(.keyUp(Keys.d)).events == [.up(300, 250)])
+    #expect(!rig.engine.needsTicks)
+  }
+
+  @Test(arguments: [false, true])
+  func aDueMacroCanUseTheLastContactWhenAnotherSwipeEnds(macroFirst: Bool) throws {
+    let drag = swipe([.key(Keys.e)])
+    var rig = try Rig(macroFirst ? [macro, drag] : [drag, macro])
+    rig.send(.reserveContacts(ControlEngine.contactLimit - 1))
+    rig.send(.keyDown(Keys.r))
+    rig.tick(0.1)
+    #expect(rig.send(.keyDown(Keys.e), at: 0.2).events == [.down(500, 250)])
+    #expect(rig.tick(0.3).events == [.move(500, 150), .up(500, 150), .down(0, 250)])
+    #expect(rig.tick(0.4).events == [.move(1000, 250), .up(1000, 250)])
+    #expect(!rig.engine.needsTicks)
+  }
+
   @Test func macroRunsItsStepsInTime() throws {
     var rig = try Rig([macro])
     let start = rig.send(.keyDown(Keys.r), at: 0)

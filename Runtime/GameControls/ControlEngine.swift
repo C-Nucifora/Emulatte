@@ -125,30 +125,40 @@ public struct ControlEngine: Sendable {
   public mutating func handle(_ input: GameInput, at time: TimeInterval) -> EngineResponse {
     output = []
     if time.isFinite { now = max(now, time) }
-    let waiting: [(Int, TurboControl)]
+    let consumed: Bool
     switch input {
     // Reserving or lifting the pointer must not start a pending touch.
-    case .focusLost, .reserveContacts: waiting = []
-    case .controller, .keyUp, .keysUp, .mouseUp: waiting = advance(startGestures: false)
-    default: waiting = advance()
+    case .focusLost, .reserveContacts:
+      consumed = apply(input)
+    case .controller, .keyUp, .keysUp, .mouseUp, .setMouseCapture(false),
+      .magnify(_, .ended), .rotate(_, .ended):
+      let waiting = advanceHeldControls()
+      consumed = apply(input)
+      // Controller reports and binding releases handle playback between lifts
+      // and new presses. A gesture ending can also free the last contact.
+      switch input {
+      case .setMouseCapture, .magnify, .rotate: updatePlaybacks(states.indices)
+      default: break
+      }
+      // The last binding to a turbo button may just have been released.
+      for (index, body) in waiting { updateTurbo(index, body) }
+    default:
+      let waiting = advanceHeldControls()
+      updatePlaybacks(states.indices)
+      for (index, body) in waiting { updateTurbo(index, body) }
+      for index in states.indices where states[index].finger == nil { updateGesture(index) }
+      consumed = apply(input)
     }
-    let consumed = apply(input)
-    // The last binding to a turbo button may just have been released.
-    for (index, body) in waiting { updateTurbo(index, body) }
     return EngineResponse(updates: output, consumed: consumed, motion: motion.sample(at: now))
   }
 
   private mutating func apply(_ input: GameInput) -> Bool {
     switch input {
     case .keyDown(let code): return press(.key(code))
-    case .keyUp(let code): return release(.key(code))
-    case .keysUp(let codes):
-      // Drop every direction before updating a shared joystick.
-      let ends = codes.compactMap { claims.removeValue(forKey: .key($0)) }
-      for claim in ends { finishRelease(claim) }
-      return !ends.isEmpty
+    case .keyUp(let code): return release([.key(code)])
+    case .keysUp(let codes): return release(codes.map(InputBinding.key))
     case .mouseDown(let button): return press(.mouse(button))
-    case .mouseUp(let button): return release(.mouse(button))
+    case .mouseUp(let button): return release([.mouse(button)])
     case .pointerDelta(let dx, let dy):
       return steer(dx: dx, dy: dy) || look(dx: dx, dy: dy)
     case .shake:
@@ -335,10 +345,20 @@ public struct ControlEngine: Sendable {
     }
   }
 
-  private mutating func release(_ binding: InputBinding) -> Bool {
-    guard let claim = claims.removeValue(forKey: binding) else { return false }
-    finishRelease(claim)
-    return true
+  private mutating func release(_ bindings: [InputBinding]) -> Bool {
+    // Drop every direction before updating a shared joystick.
+    let ends = bindings.compactMap { claims.removeValue(forKey: $0) }
+    var waiting: [Claim] = []
+    for claim in ends {
+      if drivesGesture(claim), states[claim.index].finger == nil {
+        waiting.append(claim)
+      } else {
+        finishRelease(claim)
+      }
+    }
+    updatePlaybacks(states.indices)
+    for claim in waiting { finishRelease(claim) }
+    return !ends.isEmpty
   }
 
   private mutating func finishRelease(_ claim: Claim) {
@@ -433,8 +453,9 @@ public struct ControlEngine: Sendable {
       return true
     }
     // In profile order, so the same calls give the same updates.
-    for (binding, _) in fired.sorted(by: { $0.value.index < $1.value.index }) {
-      _ = release(binding)
+    for (binding, claim) in fired.sorted(by: { $0.value.index < $1.value.index }) {
+      claims.removeValue(forKey: binding)
+      finishRelease(claim)
     }
   }
 
@@ -478,7 +499,6 @@ public struct ControlEngine: Sendable {
     // A waiting gesture must not take a contact while other controls release.
     for claim in ends where !drivesGesture(claim) { finishRelease(claim) }
     var buttons: [(claim: Claim, wasHeld: Bool)] = []
-    var newMacros: [Int] = []
     for start in starts where !drivesGesture(start.claim) {
       let index = start.claim.index
       let type = profile.controls[index].type
@@ -487,18 +507,23 @@ public struct ControlEngine: Sendable {
         finishPress(start.claim, wasHeld: start.wasHeld)
       } else {
         buttons.append(start)
-        if type == .macro, !start.wasHeld, states[index].playback == nil {
-          newMacros.append(index)
-        }
       }
     }
 
     // Update existing fingers with the final directions, including sticks at rest.
     // Give buttons the freed contacts before starting gestures that can retry.
     for index in states.indices where states[index].finger != nil { updateGesture(index) }
-    for (claim, wasHeld) in buttons { finishPress(claim, wasHeld: wasHeld) }
+    updatePlaybacks(states.indices)
+    var newMacros: [Int] = []
+    for (claim, wasHeld) in buttons {
+      let index = claim.index
+      if !wasHeld, profile.controls[index].type == .macro, states[index].playback == nil {
+        newMacros.append(index)
+      }
+      finishPress(claim, wasHeld: wasHeld)
+    }
     // A new macro can start with a zero-second wait. Give its tap a contact too.
-    for index in newMacros { updatePlayback(index) }
+    updatePlaybacks(newMacros)
     for index in states.indices where states[index].finger == nil { updateGesture(index) }
   }
 }

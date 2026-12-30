@@ -143,6 +143,38 @@ struct ButtonTests {
     #expect(rig.tick(0.2).events == [.up(800, 400)])
   }
 
+  @Test(arguments: [false, true])
+  func aDueMacroUsesTheContactFreedByDisconnect(look: Bool) throws {
+    let body = MacroControl(
+      bindings: [.controller(.a)],
+      steps: [.wait(duration: 0.1), .tap(at: point(0.8, 0.8), duration: 0.1)])
+    let macro = Control(id: "jump", label: "Jump", kind: .macro(body))
+    var rig = try Rig([macro, look ? mouseLook(stick: .left) : joystick(travelTime: 0)])
+    rig.send(.reserveContacts(ControlEngine.contactLimit - 1))
+    rig.send(.controller(ControllerState(buttons: [.a], leftX: 1)))
+    let disconnect = rig.send(.controller(ControllerState()), at: 0.1)
+    let release: [Event] = look ? [.move(800, 250), .up(800, 250)] : [.up(300, 250)]
+    #expect(disconnect.events == release + [.down(800, 400)])
+    #expect(rig.tick(0.2).events == [.up(800, 400)])
+    #expect(!rig.engine.needsTicks)
+  }
+
+  @Test(arguments: [false, true])
+  func aDueMacroUsesTheContactFreedByATurboLift(macroFirst: Bool) throws {
+    let body = MacroControl(
+      bindings: [.key(Keys.r)],
+      steps: [.wait(duration: 0.05), .tap(at: point(0.8, 0.8), duration: 0.1)])
+    let macro = Control(id: "jump", label: "Jump", kind: .macro(body))
+    var rig = try Rig(macroFirst ? [macro, turbo()] : [turbo(), macro])
+    rig.send(.reserveContacts(ControlEngine.contactLimit - 1))
+    rig.send(.keyDown(Keys.e))
+    rig.send(.keyDown(Keys.r))
+    #expect(rig.tick(0.05).events == [.up(500, 250), .down(800, 400)])
+    #expect(rig.send(.keyUp(Keys.e), at: 0.1).isEmpty)
+    #expect(rig.tick(0.15).events == [.up(800, 400)])
+    #expect(!rig.engine.needsTicks)
+  }
+
   @Test func releasingABlockedDiagonalDoesNotStartIt() throws {
     var stick = joystick(travelTime: 0, stick: nil)
     stick.setBindings([.controller(.dpadUp)], for: .up)
