@@ -242,6 +242,62 @@ struct ProfileDocumentTests {
     }
   }
 
+  @Test(arguments: [true, false])
+  func retryingDraftRemovalAfterStorageReturns(save: Bool) async throws {
+    defer { remove() }
+    try await bounded { @MainActor in
+      try await files.save(saved)
+      try await files.keepDraft(edited, replacing: nil)
+      let document = await open()
+      let url = root.appending(path: "Drafts/\(package).json")
+      let offline = root.appending(path: "Offline")
+      let manager = FileManager.default
+      try manager.moveItem(at: url, to: offline)
+      try Data().write(to: url)
+      if save { document.save { _ in } } else { document.revert() }
+      let first = await document.pending?.value
+      #expect(first == false && document.message != nil)
+      #expect(document.history.current == edited && document.hasUnsavedChanges == !save)
+
+      try manager.removeItem(at: url)
+      try manager.moveItem(at: offline, to: url)
+      if save {
+        document.history.change(to: saved)
+        document.save { _ in }
+      } else {
+        document.revert()
+      }
+      let retried = await document.pending?.value
+      #expect(retried == true && !document.hasUnsavedChanges)
+      let reopened = await open()
+      #expect(reopened.history.current == saved && !reopened.hasUnsavedChanges)
+    }
+  }
+
+  @Test func retryingCleanupDoesNotSaveOverAnotherWindow() async throws {
+    defer { remove() }
+    try await bounded { @MainActor in
+      try await files.keepDraft(edited, replacing: nil)
+      let document = await open()
+      let url = root.appending(path: "Drafts/\(package).json")
+      let offline = root.appending(path: "Offline")
+      try FileManager.default.moveItem(at: url, to: offline)
+      try Data().write(to: url)
+      document.save { _ in }
+      let first = await document.pending?.value
+      #expect(first == false && !document.hasUnsavedChanges && document.canSave)
+      #expect(document.message?.contains("Click Save") == true)
+      try FileManager.default.removeItem(at: url)
+      try FileManager.default.moveItem(at: offline, to: url)
+      try await files.save(saved)
+      document.save { _ in Issue.record("Cleanup reapplied the old layout") }
+      let retried = await document.pending?.value
+      #expect(retried == true && document.message == nil && !document.canSave)
+      let reopened = await open()
+      #expect(reopened.history.current == saved && !reopened.hasUnsavedChanges)
+    }
+  }
+
   @Test func aCleanupFailureDoesNotTrapTheUserInASavedDocument() async throws {
     defer { remove() }
     try await bounded { @MainActor in

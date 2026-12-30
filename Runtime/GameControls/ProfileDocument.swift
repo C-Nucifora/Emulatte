@@ -12,6 +12,7 @@ package final class ProfileDocument {
   package var message: String?
   private var savedFile: ProfileStore.FileState
   private var restored: ProfileStore.OpenedProfile?
+  private var savedWithDraft = false
   package private(set) var pending: Task<Bool, Never>?
 
   package init(files: ProfileFiles, contents: ProfileFiles.Contents) {
@@ -29,19 +30,28 @@ package final class ProfileDocument {
     }
   }
 
-  package var hasUnsavedChanges: Bool { history.hasUnsavedChanges || restored != nil }
+  package var hasUnsavedChanges: Bool {
+    history.hasUnsavedChanges || (restored != nil && !savedWithDraft)
+  }
   package var canSave: Bool {
-    if case .saved = savedFile { return hasUnsavedChanges }
+    if case .saved = savedFile { return history.hasUnsavedChanges || restored != nil }
     return true
   }
 
   package func save(onSaved: @escaping @MainActor (ControlProfile) -> Void) {
+    // Another window may have saved since the first attempt. When only
+    // cleanup failed, retry it without writing or applying the layout again.
+    if savedWithDraft && !history.hasUnsavedChanges {
+      perform { [self] in try await removeDraft() }
+      return
+    }
     let profile = history.current
     let saved = savedFile
     perform { [self] in
       try await files.save(profile, ifUnchangedFrom: saved)
       history.markSaved(profile)
       savedFile = .saved(profile)
+      savedWithDraft = restored != nil
       onSaved(profile)
       try await removeDraft()
     }
@@ -56,10 +66,21 @@ package final class ProfileDocument {
 
   private func removeDraft() async throws {
     guard let restored else { return }
-    // A cleanup error should be reported, but must not trap the user in a
-    // window that cannot close because the file is no longer writable.
+    // Keep the handle for a retry. Cleanup alone must not block closing after a save.
+    do {
+      try await files.discard(restored)
+    } catch {
+      guard savedWithDraft else { throw error }
+      throw DraftCleanupError()
+    }
     self.restored = nil
-    try await files.discard(restored)
+    savedWithDraft = false
+  }
+
+  private struct DraftCleanupError: LocalizedError {
+    var errorDescription: String? {
+      "Your layout was saved, but the old draft could appear again. Click Save to retry removing it."
+    }
   }
 
   package func importProfile(from url: URL) {
