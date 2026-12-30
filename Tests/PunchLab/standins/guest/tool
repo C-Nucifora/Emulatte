@@ -1,0 +1,95 @@
+#!/bin/bash
+# Stands in for every guest tool that would need Android, by the name of the link.
+name=${0##*/}
+if [[ $TRACE_SCAN == 1 ]]; then
+    step="$name ${1:-}"
+    if [[ $1 == blockdev ]]; then step+=" $2"; fi
+    echo "$step" >> "$MAC/scan-steps"
+fi
+
+mount_info() {
+    echo "1 0 ${3:-253:1} / /data $1,nosuid shared:1 - f2fs /dev/block/dm-1 $2,lazytime"
+}
+
+case $name in
+getprop)
+    case $1 in
+        ro.boot.punchlab) echo "$TOKEN" ;;
+        init.svc.zygote)
+            case $HURT in
+                running) echo running ;;
+                no-state) ;;
+                *) echo stopped ;;
+            esac ;;
+        init.svc.zygote_secondary) if [[ $HURT == secondary ]]; then echo restarting; fi ;;
+        init.svc.zygote_next) ;;
+        *) echo 1 ;;
+    esac ;;
+id) echo 0 ;;
+stop)
+    [[ $HURT != stop ]] || exit 1
+    mount_info rw rw > "$MAC/mountinfo"
+    echo "block device fd:1" > "$MAC/node"
+    case $HURT in
+        duplicate) mount_info rw rw >> "$MAC/mountinfo" ;;
+        loop-alias) mount_info rw rw 7:9 > "$MAC/mountinfo" ;;
+        wrong-node) echo "block device 7:9" > "$MAC/node" ;;
+    esac ;;
+sync) [[ $HURT != sync ]] || exit 1 ;;
+awk)
+    [[ $1 == -v && $4 == /proc/self/mountinfo ]] || exit 2
+    exec /usr/bin/awk "$1" "$2" "$3" "$MAC/mountinfo" ;;
+toybox)
+    case "$*" in
+        "mount -o remount,ro /data")
+            case $HURT in
+                remount) exit 1 ;;
+                frozen) ;;  # successful command, still writable
+                bind) mount_info ro rw > "$MAC/mountinfo" ;;
+                changed) mount_info ro ro | sed 's/dm-1/dm-2/' > "$MAC/mountinfo" ;;
+                replaced) mount_info ro ro | sed 's/^1 /2 /' > "$MAC/mountinfo" ;;
+                *) mount_info ro ro > "$MAC/mountinfo" ;;
+            esac ;;
+        "realpath -e /dev/block/dm-1") echo "$MAC/node" ;;
+        "stat -Lc %F %t:%T /dev/block/dm-1") exec cat "$MAC/node" ;;
+        "stat -Lc %F %t:%T /proc/self/fd/0")
+            if [[ $HURT == renamed ]]; then
+                mv "$MAC/node" "$MAC/original"
+                echo "block device 7:9" > "$MAC/node"
+            fi
+            exec cat /proc/self/fd/0 ;;
+        "blockdev --setro /proc/self/fd/0")
+            [[ $HURT != setro && $(cat /proc/self/fd/0) == "block device fd:1" ]] || exit 1
+            echo 1 > "$MAC/ro" ;;
+        "blockdev --getss /dev/block/dm-1")
+            [[ $HURT != no-getss ]] || exit 1
+            echo 512 ;;
+        "blockdev --getro /dev/block/dm-1")
+            case $HURT in
+                no-getro) exit 1 ;;
+                writable) echo 0 ;;
+                *) exec cat "$MAC/ro" ;;
+            esac ;;
+        *) exit 2 ;;
+    esac ;;
+losetup) exit 2 ;;
+reboot) kill -USR1 "$ENGINE" ;;
+fsck.f2fs)
+    scan="$(dirname "$0")/../scan.txt"
+    case "$*" in
+        "--dry-run /dev/block/dm-1")
+            sed '1aInfo: Mounted device!\nInfo: Check FS only on RO mounted device' "$scan"
+            if [[ $HURT == lost-device-ro ]]; then echo 0 > "$MAC/ro"; fi
+            if [[ $HURT == node-changed ]]; then echo "block device 7:9" > "$MAC/node"; fi
+            if [[ $HURT == scan ]]; then echo "[ASSERT] SIT bitmap is 0x0"; fi
+            if [[ $HURT == lost-ro ]]; then mount_info rw rw > "$MAC/mountinfo"; fi
+            if [[ $HURT == plain-exit ]]; then exit 4; fi ;;
+        "--dry-run -f /dev/block/dm-1")
+            sed '1aInfo: Force to fix corruption\nInfo: Mounted device!\nInfo: Force to check/repair FS on RO mounted device' "$scan"
+            if [[ $HURT == node-after ]]; then echo "block device fd:2" > "$MAC/node"; fi
+            if [[ $HURT == after ]]; then mount_info rw rw > "$MAC/mountinfo"; fi
+            if [[ $HURT == forced-exit ]]; then exit 4; fi ;;
+        *) exit 2 ;;
+    esac ;;
+esac
+exit 0

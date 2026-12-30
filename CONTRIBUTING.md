@@ -80,6 +80,7 @@ python3 -B -m unittest discover -s Tests/Android -v
 python3 -B -m unittest discover -s Tests/Acceptance -v
 python3 -B -m unittest discover -s Tests/Compatibility -v
 python3 -B -m unittest discover -s Tests/CI -v
+python3 -B -m unittest discover -s Tests/PunchLab -v
 python3 -B -m unittest discover -s Tests/Docs -v
 ```
 
