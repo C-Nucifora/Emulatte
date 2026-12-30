@@ -237,7 +237,7 @@ struct ProfileDocumentTests {
       let document = await open()
       #expect(document.message != nil && document.history.current == saved)
       document.history.change(to: edited)
-      try await document.keepUnsavedChanges()
+      await #expect(throws: ProfileStoreError.changed) { try await document.keepUnsavedChanges() }
       #expect(try Data(contentsOf: url) == damaged)
     }
   }

@@ -7,6 +7,7 @@ import Observation
 @Observable
 package final class ProfileDocument {
   package let files: ProfileFiles
+  package let recoveredDrafts: [ProfileFiles.RecoveredDraft]
   package var history: ProfileHistory
   package var message: String?
   private var savedFile: ProfileStore.FileState
@@ -15,6 +16,7 @@ package final class ProfileDocument {
 
   package init(files: ProfileFiles, contents: ProfileFiles.Contents) {
     self.files = files
+    recoveredDrafts = contents.recoveredDrafts
     var history = ProfileHistory(contents.saved?.profile ?? ControlProfile(name: files.title))
     if let draft = contents.draft { history.change(to: draft.profile) }
     self.history = history
@@ -61,8 +63,16 @@ package final class ProfileDocument {
   }
 
   package func importProfile(from url: URL) {
+    load { try await ProfileFiles.read(from: url) }
+  }
+
+  package func recover(_ draft: ProfileFiles.RecoveredDraft) {
+    load { [files] in try await files.readDraft(draft) }
+  }
+
+  private func load(_ read: @escaping @MainActor () async throws -> ControlProfile) {
     perform { [self] in
-      let imported = try await ProfileFiles.read(from: url)
+      let imported = try await read()
       history.change(to: imported)
       message = "Imported. Save to keep it."
     }

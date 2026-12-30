@@ -7,12 +7,24 @@ package struct ProfileFiles: Sendable {
   package let title: String
   private let profiles: ProfileStore
   private let drafts: ProfileStore
+  private let recovery: (any DraftRecovery)?
 
-  package init(package: String, title: String, profiles: ProfileStore, drafts: ProfileStore) {
+  package typealias RecoveredDraft = (url: URL, date: Date)
+
+  package protocol DraftRecovery: Sendable {
+    func save(_ data: Data, for package: String) throws
+    func copies(for package: String) -> [RecoveredDraft]
+  }
+
+  package init(
+    package: String, title: String, profiles: ProfileStore, drafts: ProfileStore,
+    recovery: (any DraftRecovery)? = nil
+  ) {
     self.package = package
     self.title = title
     self.profiles = profiles
     self.drafts = drafts
+    self.recovery = recovery
   }
 
   package struct LegacyImportFailure: Error {}
@@ -42,6 +54,7 @@ package struct ProfileFiles: Sendable {
     package let savedFile: ProfileStore.FileState
     package let draft: ProfileStore.OpenedProfile?
     package let problem: String?
+    package var recoveredDrafts: [RecoveredDraft] = []
   }
 
   /// Read the two files independently. A damaged profile must not hide a good
@@ -76,9 +89,13 @@ package struct ProfileFiles: Sendable {
       problems.append(
         "Could not read the draft. \(error.localizedDescription) The file is still there.")
     }
-    return Contents(
+    var contents = Contents(
       saved: saved, savedFile: savedFile, draft: draft,
       problem: problems.isEmpty ? nil : problems.joined(separator: " "))
+    if let recovery {
+      contents.recoveredDrafts = (try? await Self.perform { recovery.copies(for: package) }) ?? []
+    }
+    return contents
   }
 
   package func save(
@@ -99,11 +116,32 @@ package struct ProfileFiles: Sendable {
     _ profile: ControlProfile, replacing opened: ProfileStore.OpenedProfile?
   ) async throws {
     guard profile != opened?.profile else { return }
-    try await Self.perform { _ = try drafts.updateDraft(profile, for: package, replacing: opened) }
+    try await Self.perform {
+      do {
+        if try drafts.updateDraft(profile, for: package, replacing: opened) { return }
+      } catch {
+        if recovery == nil { throw error }
+      }
+      // Another window may have kept or saved exactly these edits.
+      if (try? drafts.userProfile(for: package)) == profile
+        || (try? profiles.userProfile(for: package)) == profile { return }
+      guard let recovery else { throw ProfileStoreError.changed }
+      try recovery.save(profile.fileData(), for: package)
+    }
   }
 
   package static func read(from url: URL) async throws -> ControlProfile {
     try await perform { try ProfileStore.read(from: url) }
+  }
+
+  package func readDraft(_ draft: RecoveredDraft) async throws -> ControlProfile {
+    try await Self.perform {
+      // Copies may rotate while an editor is open.
+      guard let recovery, recovery.copies(for: package).contains(where: { $0 == draft }) else {
+        throw CocoaError(.fileReadNoSuchFile)
+      }
+      return try ProfileStore.read(from: draft.url)
+    }
   }
 
   package func export(_ profile: ControlProfile, to url: URL) async throws {

@@ -147,15 +147,17 @@ package enum RecoveredSettings {
   /// Tests count copies with this. Some callers must never make one.
   @TaskLocal static var onPreserve: (@Sendable (_ record: String) -> Void)?
 
+  package static func availableBytes(_ folder: URL) throws -> Int {
+    let values = try folder.resourceValues(forKeys: [.volumeAvailableCapacityKey])
+    guard let bytes = values.volumeAvailableCapacity else { throw CocoaError(.fileReadUnknown) }
+    return bytes
+  }
+
   /// A nil result means the original must not be replaced.
   @discardableResult
   package static func preserve(
     _ value: Any, record: String, message: String, support: URL = PlayerPaths.support,
-    available: (URL) throws -> Int = { folder in
-      let values = try folder.resourceValues(forKeys: [.volumeAvailableCapacityKey])
-      guard let bytes = values.volumeAvailableCapacity else { throw CocoaError(.fileReadUnknown) }
-      return bytes
-    },
+    available: (URL) throws -> Int = availableBytes,
     write: (FileHandle, Data) throws -> Void = { try $0.write(contentsOf: $1) }
   ) -> URL? {
     onPreserve?(record)
@@ -190,6 +192,47 @@ package enum RecoveredSettings {
     }
   }
 
+  /// A second editor can need a separate draft while both launchers are closing.
+  /// List the saved copies without creating a folder or removing old files.
+  package struct ControlDrafts: ProfileFiles.DraftRecovery {
+    private let support: URL
+    package init(in support: URL) { self.support = support }
+
+    package func save(_ data: Data, for package: String) throws {
+      let record = "Draft." + package
+      try withFolder(in: support) { directory in
+        _ = try RecoveredSettings.save(
+          data, in: directory, record: record, suffix: "json",
+          available: availableBytes, write: { try $0.write(contentsOf: $1) })
+      }
+      resolved(record, in: support)
+    }
+
+    package func copies(for package: String) -> [ProfileFiles.RecoveredDraft] {
+      let directory = folder(in: support)
+      var info = stat()
+      guard ProfileStore.isPackageName(package), lstat(directory.path, &info) == 0,
+        info.st_mode & S_IFMT == S_IFDIR, info.st_uid == getuid(),
+        let files = try? FileManager.default.contentsOfDirectory(
+          at: directory, includingPropertiesForKeys: nil) else { return [] }
+      let key = rotationKey("Draft." + package)
+      let prefix = key + "-"
+      let drafts = files.compactMap { url -> Copy? in
+        guard url.lastPathComponent.hasPrefix(prefix), let info = managed(url) else { return nil }
+        return Copy(url: url, info: info, record: key)
+      }
+      return drafts.sorted(by: Copy.older).reversed().map { copy in
+        (copy.url, Date(timeIntervalSince1970: TimeInterval(copy.rotationOrder.0)))
+      }
+    }
+
+    package func failed(_ error: any Error, for package: String) {
+      let reason = (error as? ProfileError)?.errorDescription ?? copyFailure(error)
+      report("Emulatte couldn’t keep your unsaved game controls. " + reason,
+             at: support, record: "Draft." + package, support: support, error: error)
+    }
+  }
+
   static func copyFailure(_ error: any Error) -> String {
     if let reason = error as? RecoveryError, let message = reason.errorDescription { return message }
     var cause: NSError? = error as NSError
@@ -205,19 +248,23 @@ package enum RecoveredSettings {
   }
 
   private static let compactControls = "Controls.~"
+  private static let compactDraft = "Draft.~"
   private static let tokenLength = 64
 
   // A JSON name can fit when its plist counterpart doesn't. Both must rotate together.
   private static func rotationKey(_ record: String) -> String {
-    guard record.hasPrefix("Controls."),
-      record.utf8.count + tokenLength + "-.plist".utf8.count > NAME_MAX else { return record }
+    let draft = record.hasPrefix("Draft.")
+    let tail = draft ? "-.json" : "-.plist"
+    guard draft || record.hasPrefix("Controls."),
+      record.utf8.count + tokenLength + tail.utf8.count > NAME_MAX else { return record }
     // FNV-1a includes the full package and stays stable across launches.
     var hash: UInt128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d
     for byte in record.utf8 {
       hash = (hash ^ UInt128(byte)) &* 0x0000_0000_0100_0000_0000_0000_0000_013b
     }
     let hex = String(hash, radix: 16)
-    return compactControls + String(repeating: "0", count: 32 - hex.count) + hex
+    let prefix = draft ? compactDraft : compactControls
+    return prefix + String(repeating: "0", count: 32 - hex.count) + hex
   }
 
   static func owns(_ name: String) -> Bool {
@@ -229,8 +276,9 @@ package enum RecoveredSettings {
     guard token.utf8.count == tokenLength,
       token.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return false }
     let key = String(stem[..<separator])
-    if key.hasPrefix(compactControls) {
-      let digest = key.dropFirst(compactControls.count)
+    if key.hasPrefix("Draft.") && !name.hasSuffix(".json") { return false }
+    if key.hasPrefix(compactControls) || key.hasPrefix(compactDraft) {
+      let digest = key.dropFirst(key.hasPrefix(compactDraft) ? compactDraft.count : compactControls.count)
       return digest.utf8.count == 32
         && digest.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
     }
@@ -248,6 +296,9 @@ package enum RecoveredSettings {
     }
     if key.hasPrefix("Controls.") {
       return ProfileStore.isPackageName(String(key.dropFirst("Controls.".count)))
+    }
+    if key.hasPrefix("Draft.") {
+      return ProfileStore.isPackageName(String(key.dropFirst("Draft.".count)))
     }
     let parts = key.split(separator: ".", omittingEmptySubsequences: false)
     if parts.count == 2, ["Instance", "androidOutput"].contains(parts[0]) {
@@ -557,7 +608,8 @@ package enum RecoveredSettings {
   }
 
   private static func destination(_ directory: URL, record: String, suffix: String) throws -> (URL, String) {
-    guard !record.contains("/"), !record.utf8.contains(0), knownRecord(record) else {
+    guard !record.contains("/"), !record.utf8.contains(0), knownRecord(record),
+      !record.hasPrefix("Draft.") || suffix == "json" else {
       throw CocoaError(.fileWriteInvalidFileName)
     }
     let token = (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "")

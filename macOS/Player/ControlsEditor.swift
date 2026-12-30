@@ -98,13 +98,27 @@ struct ControlsEditorView: View {
   @ViewBuilder
   private var notices: some View {
     let warnings = model.warnings
+    let recovered = model.document.recoveredDrafts
     let adjusted = model.draft.controls.map { model.fit($0) }
       .filter { $0.adjustment != nil }
-    if model.document.message != nil || !warnings.isEmpty || !adjusted.isEmpty {
+    if model.document.message != nil || !recovered.isEmpty || !warnings.isEmpty || !adjusted.isEmpty {
       Divider()
       ScrollView {
         VStack(alignment: .leading, spacing: 4) {
           if let message = model.document.message { Text(message) }
+          if !recovered.isEmpty {
+            HStack {
+              Menu("Recovered Drafts") {
+                ForEach(recovered.indices, id: \.self) { index in
+                  let copy = recovered[index]
+                  let date = copy.date.formatted(date: .abbreviated, time: .standard)
+                  Button("Draft \(index + 1) · \(date)") { model.recover(copy) }
+                }
+              }
+              .fixedSize()
+              Text("Review a draft before saving. Undo returns to your previous layout.")
+            }
+          }
           ForEach(adjusted, id: \.control.id) { fit in
             if let note = ControlsEditorNames.adjustment(fit) {
               Button {

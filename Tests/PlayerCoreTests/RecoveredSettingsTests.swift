@@ -1,4 +1,5 @@
 import Foundation
+import GameControls
 import Testing
 import TestSupport
 import Synchronization
@@ -352,6 +353,134 @@ struct RecoveryNoticeTests {
 
 @Suite(.offSwiftThreads)
 struct RecoveredSettingsTests {
+  enum Draft: CaseIterable { case missing, shared, identical, damaged, damagedLater }
+
+  @MainActor
+  @Test(arguments: Draft.allCases, [false, true])
+  func forcedCloseKeepsBothEditors(draft: Draft, reversed: Bool) async throws {
+    let manager = FileManager.default
+    let root = manager.temporaryDirectory.appending(component: UUID().uuidString)
+    defer { try? manager.removeItem(at: root) }
+    try PlayerPaths.privateDirectory(root)
+    let package = "org.example.game"
+    let profiles = ProfileStore(folder: root.appending(path: "Controls"))
+    let drafts = ProfileStore(folder: profiles.folder.appending(path: "Drafts"))
+    let recovery = RecoveredSettings.ControlDrafts(in: root)
+    let files = ProfileFiles(
+      package: package, title: "Game", profiles: profiles, drafts: drafts, recovery: recovery)
+    let saved = ControlProfile(name: "Saved")
+    try await files.save(saved)
+    let url = drafts.folder.appending(component: package + ".json")
+    let damage = Data("damaged".utf8)
+    if draft != .missing { try await files.keepDraft(ControlProfile(name: "Original"), replacing: nil) }
+    if draft == .damaged { try damage.write(to: url) }
+    let a = ProfileDocument(files: files, contents: await files.openEditor())
+    let b = ProfileDocument(files: files, contents: await files.openEditor())
+    if draft == .damagedLater { try damage.write(to: url) }
+    let at = ControlPoint(x: 0.4, y: 0.6)
+    let tap = Control.make(.tap, id: "fire", at: at)
+    let macro = Control.make(.macro, id: "dash", at: at)
+    a.history.change(to: ControlProfile(name: "Game", controls: [tap]))
+    b.history.change(to: ControlProfile(name: "Game", controls: [draft == .identical ? tap : macro]))
+    let (first, second) = reversed ? (b, a) : (a, b)
+    try await first.keepUnsavedChanges()
+    try await second.keepUnsavedChanges()
+    let reopened = await files.openEditor()
+    #expect(reopened.saved?.profile == saved)
+    let folder = RecoveredSettings.folder(in: root)
+    if draft == .identical {
+      #expect(reopened.draft?.profile == first.history.current && reopened.problem == nil)
+      #expect(reopened.recoveredDrafts.isEmpty)
+      #expect(!manager.fileExists(atPath: folder.path))
+      return
+    }
+    #expect(recovery.copies(for: "org.example").isEmpty)
+    let copies = try manager.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+      .map(ProfileStore.read)
+    #expect(copies.contains(second.history.current))
+    if draft == .damaged || draft == .damagedLater {
+      #expect(try Data(contentsOf: url) == damage)
+      #expect(copies.count == 2 && copies.contains(first.history.current))
+    } else {
+      #expect(reopened.draft?.profile == first.history.current && copies.count == 1)
+    }
+    let editor = ProfileDocument(files: files, contents: reopened)
+    #expect(editor.recoveredDrafts.count == copies.count)
+    let prior = editor.history.current
+    let item = try #require(try editor.recoveredDrafts.first {
+      try ProfileStore.read(from: $0.url) == second.history.current
+    })
+    editor.recover(item)
+    let imported = await editor.pending?.value
+    #expect(imported == true && editor.history.current == second.history.current)
+    #expect(try profiles.userProfile(for: package) == saved)
+    editor.history.undo()
+    #expect(editor.history.current == prior)
+  }
+
+  @Test func concurrentWindowClosesKeepEveryDistinctLayout() async throws {
+    let manager = FileManager.default
+    let root = manager.temporaryDirectory.appending(component: UUID().uuidString)
+    defer { try? manager.removeItem(at: root) }
+    try PlayerPaths.privateDirectory(root)
+    let package = "org.example.game"
+    let recovery = RecoveredSettings.ControlDrafts(in: root)
+    let profiles = ProfileStore(folder: root.appending(path: "Controls"))
+    let drafts = ProfileStore(folder: profiles.folder.appending(path: "Drafts"))
+    let files = ProfileFiles(
+      package: package, title: "Game", profiles: profiles, drafts: drafts, recovery: recovery)
+    try await files.save(ControlProfile(name: "Saved"))
+    try await files.keepDraft(ControlProfile(name: "Original"), replacing: nil)
+    let opened = try #require(try drafts.openProfile(for: package))
+    let names = ["A", "B", "C", "A", "B", "C"]
+    try await withThrowingTaskGroup(of: Void.self) { group in
+      for name in names {
+        group.addTask { try await files.keepDraft(ControlProfile(name: name), replacing: opened) }
+      }
+      try await group.waitForAll()
+    }
+    let result = await files.openEditor()
+    let primary = try #require(result.draft?.profile.name)
+    let others = try result.recoveredDrafts.map { try ProfileStore.read(from: $0.url).name }
+    #expect(([primary] + others).sorted() == ["A", "B", "C"])
+    #expect(result.saved?.profile.name == "Saved")
+  }
+
+  @Test(arguments: [16, 179, 180, 223])
+  func recoveredDraftsKeepTheirPackageAndRotationLimit(_ length: Int) async throws {
+    let manager = FileManager.default
+    let root = manager.temporaryDirectory.appending(component: UUID().uuidString)
+    defer { try? manager.removeItem(at: root) }
+    let package = "org." + String(repeating: "a", count: length - 4)
+    let other = String(package.dropLast()) + "b"
+    let recovery = RecoveredSettings.ControlDrafts(in: root)
+    let files = ProfileFiles(
+      package: package, title: "Game", profiles: ProfileStore(folder: root.appending(path: "Controls")),
+      drafts: ProfileStore(folder: root.appending(path: "Drafts")), recovery: recovery)
+    #expect(recovery.copies(for: package).isEmpty && !manager.fileExists(atPath: root.path))
+    let original = try ControlProfile(name: "Other").fileData()
+    try recovery.save(original, for: other)
+    for index in 1...5 {
+      let data = try ControlProfile(name: "Copy \(index)").fileData()
+      try recovery.save(data, for: package)
+      try recovery.save(data, for: package)
+    }
+    let copies = recovery.copies(for: package)
+    #expect(copies.count == 4)
+    #expect(recovery.copies(for: other).count == 1)
+    let copy = try #require(copies.first)
+    #expect(copy.url.lastPathComponent.hasPrefix("Draft." + package + "-") == (length <= 179))
+    if length == 223 {
+      #expect(copy.url.lastPathComponent.hasPrefix("Draft.~71d3c678b38a2f42a8f6ef3d3c8e1bdf-"))
+    }
+    let loaded = try await files.readDraft(copy)
+    #expect(loaded.name.hasPrefix("Copy "))
+    try manager.removeItem(at: copy.url)
+    await #expect(throws: CocoaError.self) { try await files.readDraft(copy) }
+    #expect(recovery.copies(for: package).count == 3)
+    #expect(!RecoveredSettings.owns(copy.url.deletingPathExtension().lastPathComponent + ".plist"))
+  }
+
   @Test func recoveryMessagesExplainWhatToDo() {
     for (bytes, rounded) in [
       (1, "1 MB"), (1_000_001, "2 MB"), (999_000_000, "999 MB"),

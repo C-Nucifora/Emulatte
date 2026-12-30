@@ -275,6 +275,12 @@ final class ControlsEditorModel {
     document.exportProfile(to: url)
   }
 
+  func recover(_ draft: ProfileFiles.RecoveredDraft) {
+    stopCapture()
+    selection = nil
+    document.recover(draft)
+  }
+
   // MARK: - Bindings
 
   func add(_ binding: InputBinding, to slot: ControlsEditorSlot) {

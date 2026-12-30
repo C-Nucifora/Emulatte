@@ -21,6 +21,7 @@ final class WindowControls {
   private let input: InputView
   private let control: EngineControl
   private let defaults = UserDefaults.standard
+  private let draftRecovery = RecoveredSettings.ControlDrafts(in: PlayerPaths.support)
   private var files: ProfileFiles?
   private var loading: Task<Void, Never>?
   private var importFailed = false
@@ -73,7 +74,8 @@ final class WindowControls {
     let files = ProfileFiles(
       package: package, title: title,
       profiles: profiles,
-      drafts: ProfileStore(folder: WindowStateKeys.drafts(in: root), bundled: [:]))
+      drafts: ProfileStore(folder: WindowStateKeys.drafts(in: root), bundled: [:]),
+      recovery: draftRecovery)
     self.files = files
     let legacyData = defaults.data(forKey: WindowStateKeys.legacyBindings)
     loading = Task { [weak self] in
@@ -237,7 +239,10 @@ final class WindowControls {
     guard let editor else { return nil }
     let document = editor.document
     editor.close()
-    return Task { _ = try? await document.keepUnsavedChanges() }
+    return Task { [draftRecovery] in
+      do { try await document.keepUnsavedChanges() }
+      catch { draftRecovery.failed(error, for: document.files.package) }
+    }
   }
 
   private func controller(_ report: GamepadReport) -> Bool {
