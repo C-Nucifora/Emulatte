@@ -113,17 +113,33 @@ package enum WindowGeometry {
   package static func cascaded(_ frame: CGRect, among others: [CGRect], in visible: CGRect)
     -> CGRect
   {
-    var result = frame
-    // Each step rules out one corner, so this many always find a free one.
-    for _ in others {
-      let isTaken = others.contains {
-        abs($0.minX - result.minX) < cascadeStep / 2 && abs($0.maxY - result.maxY) < cascadeStep / 2
+    let clearance = cascadeStep / 2
+    func isTaken(_ rect: CGRect) -> Bool {
+      others.contains {
+        abs($0.minX - rect.minX) < clearance && abs($0.maxY - rect.maxY) < clearance
       }
-      guard isTaken else { break }
+    }
+
+    var result = frame
+    for _ in others {
+      guard isTaken(result) else { return result }
       result.origin.x += cascadeStep
       result.origin.y -= cascadeStep
       if result.minY < visible.minY { result.origin.y = visible.maxY - result.height }
       if result.maxX > visible.maxX { result.origin.x = visible.minX }
+    }
+
+    // A full step can wrap back to an occupied corner. Any free window can slide
+    // right and then down until it meets the screen edge or another title bar.
+    guard isTaken(result) else { return result }
+    let xs = [visible.maxX - frame.width] + others.map { $0.minX - clearance }
+    let ys = [visible.minY] + others.map { $0.maxY + clearance - frame.height }
+    for x in xs {
+      for y in ys {
+        let rect = CGRect(origin: CGPoint(x: x, y: y), size: frame.size)
+        let candidate = position(rect, in: visible)
+        if !isTaken(candidate) { return candidate }
+      }
     }
     return result
   }

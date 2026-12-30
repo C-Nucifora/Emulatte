@@ -52,6 +52,13 @@ struct WindowGeometryTests {
     #expect(next.minY == visible.minY)
   }
 
+  @Test func cascadeUsesTheGapBetweenOccupiedEdges() {
+    let first = CGRect(x: -1200, y: 20, width: 1172, height: 830)
+    let second = first.offsetBy(dx: 28, dy: 0)
+    let third = WindowGeometry.cascaded(first, among: [first, second], in: visible)
+    #expect(third == first.offsetBy(dx: 14, dy: 0))
+  }
+
   @Test func newWindowsCascadeFromTheOnesAlreadyOpen() {
     let first = CGRect(x: -900, y: 120, width: 400, height: 700)
     var open = [first]
@@ -114,6 +121,23 @@ struct WindowPlacementTests {
       id: "external", visible: CGRect(x: 1000, y: 20, width: 1600, height: 900))
     let result = loaded.restoredFrame(screens: [main, moved], main: main, titleHeight: 30)
     #expect(result == CGRect(x: 1150, y: 120, width: 420, height: 730))
+  }
+
+  @Test func twoTabletsStaySeparateWhenTheDisplayReturnsAtHalfResolution() throws {
+    let above = WindowScreen(
+      id: "above", visible: CGRect(x: -2400, y: 900, width: 2560, height: 1696))
+    let scaled = WindowScreen(
+      id: above.id, visible: CGRect(x: -1120, y: 900, width: 1280, height: 848))
+    let left = CGRect(x: -2400, y: 1768, width: 1280, height: 828)
+    let first = WindowPlacement(frame: left, screen: above, lockedAspect: nil, alwaysOnTop: true)
+    let second = WindowPlacement(
+      frame: left.offsetBy(dx: left.width, dy: 0), screen: above, lockedAspect: nil)
+    let screens = [main, scaled]
+    let front = try #require(first.restoredFrame(screens: screens, main: main, titleHeight: 28))
+    let back = try #require(second.restoredFrame(screens: screens, main: main, titleHeight: 28))
+    #expect(front == CGRect(x: -1120, y: 920, width: 1280, height: 828))
+    let placed = WindowGeometry.cascaded(back, among: [front], in: scaled.visible)
+    #expect(placed == CGRect(x: -1120, y: 900, width: 1280, height: 828))
   }
 
   @Test func disconnectedScreenCentersAndFitsOnMain() {
