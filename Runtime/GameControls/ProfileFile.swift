@@ -8,6 +8,7 @@ public enum ProfileError: Error, Equatable, LocalizedError {
   case unsupportedVersion(Int)
   /// More than `ControlLimits.fileBytes`, or not a plain file.
   case tooLarge
+  case tooDeep
   /// A value outside what the engine accepts.
   case invalid(String)
 
@@ -19,6 +20,8 @@ public enum ProfileError: Error, Equatable, LocalizedError {
       "This profile is version \(version). This app reads versions 1 to \(ControlProfile.currentVersion)."
     case .tooLarge:
       "This is not a game controls profile, or it is larger than \(ControlLimits.fileBytes / 1024) KB."
+    case .tooDeep:
+      "This profile is nested too deeply to read. Export your edits to a different folder."
     case .invalid(let reason):
       "This profile has a bad value: \(reason)."
     }
@@ -41,6 +44,9 @@ extension ControlProfile {
       profile = try document.decode(ControlProfile.self)
       // Older macros default to one run at recorded speed.
       profile.version = currentVersion
+    } catch JSONScan.Failure.tooLarge {
+      // The byte count already passed. The scan stopped before we could check the version.
+      throw .tooDeep
     } catch let error as ProfileError {
       throw error
     } catch {

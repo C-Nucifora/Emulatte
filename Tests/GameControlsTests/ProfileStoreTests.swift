@@ -291,6 +291,19 @@ struct ProfileStoreTests {
     #expect(try Data(contentsOf: folder.appending(path: "\(package).json")) == Data(newer.utf8))
   }
 
+  @Test(arguments: [63, 64], [false, true])
+  func aScanLimitCannotAuthorizeRepair(depth: Int, padded: Bool) throws {
+    defer { remove() }
+    let store = makeStore()
+    let nested = String(repeating: "[", count: depth) + "0" + String(repeating: "]", count: depth)
+    var newer = #"{"future":\#(nested),"version":4}"#
+    if padded { newer += String(repeating: " ", count: ControlLimits.fileBytes - newer.utf8.count) }
+    try write(newer, as: "\(package).json")
+    let refusal: ProfileError = depth == 63 ? .unsupportedVersion(4) : .tooDeep
+    #expect(throws: refusal) { try store.save(profile("Mine"), for: package) }
+    #expect(try Data(contentsOf: folder.appending(path: "\(package).json")) == Data(newer.utf8))
+  }
+
   @Test func savingRepairsADamagedFile() throws {
     defer { remove() }
     let store = makeStore()

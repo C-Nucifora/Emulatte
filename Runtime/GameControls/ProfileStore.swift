@@ -288,6 +288,7 @@ public struct ProfileStore: Sendable {
     // The file grew after fstat. It no longer matches the metadata we read.
     guard data.count <= ControlLimits.fileBytes else { throw ProfileError.tooLarge }
     do { return OpenedProfile(profile: try ControlProfile.load(from: data), file: file) }
+    catch ProfileError.tooDeep { throw ProfileError.tooDeep }
     catch { throw Damage(error: error, state: .damaged(data)) }
   }
 

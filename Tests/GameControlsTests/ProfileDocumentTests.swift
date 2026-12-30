@@ -324,6 +324,31 @@ struct ProfileDocumentTests {
     }
   }
 
+  @Test func anUnreadableVersionLeavesExportAvailable() async throws {
+    defer { remove() }
+    try await bounded { @MainActor in
+      try await files.save(saved)
+      let url = root.appending(path: "\(package).json")
+      let nested = String(repeating: "[", count: 64) + "0" + String(repeating: "]", count: 64)
+      let original = Data(#"{"version":4,"future":\#(nested)}"#.utf8)
+      try original.write(to: url)
+      let contents = await files.openEditor()
+      #expect(contents.savedFile == .unavailable && contents.problem?.contains("Export") == true)
+      let document = ProfileDocument(files: files, contents: contents)
+      document.history.change(to: edited)
+      document.save { _ in Issue.record("The newer layout was replaced") }
+      _ = await document.pending?.value
+      #expect(document.hasUnsavedChanges)
+      #expect(try Data(contentsOf: url) == original)
+      let backup = root.appending(path: "Backups", directoryHint: .isDirectory)
+      try FileManager.default.createDirectory(at: backup, withIntermediateDirectories: false)
+      let target = backup.appending(component: "\(package).json")
+      document.exportProfile(to: target)
+      _ = await document.pending?.value
+      #expect(try ProfileStore.read(from: target) == edited)
+    }
+  }
+
   @Test func concurrentMigrationsBothLoadTheWinningLayout() async throws {
     defer { remove() }
     try await bounded { @MainActor in
