@@ -12,16 +12,39 @@ import android.os.Looper;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
-import java.util.Objects;
 import java.util.UUID;
 
 /** Keeps the selected files readable while the Mac save panels are open. Main thread only. */
 public final class ExportGrantService extends Service {
     private static final String EXTRA_SELECTION = "org.local.emulatte.guest.EXPORT_SELECTION";
+    private static final long DELIVERY_MILLIS = 5_000;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final Map<ExportPickerActivity.Request, Uri> ACTIVE = new LinkedHashMap<>();
-    private static String sSelection;
+    private static Selection sSelection;
     private int mStartId;
+
+    /** Android can install the grants and then miss the service callback. */
+    private static final class Selection implements Runnable {
+        final String id = UUID.randomUUID().toString();
+        private final Context context;
+        private boolean retried;
+
+        Selection(Context context) {
+            this.context = context;
+        }
+
+        @Override
+        public void run() {
+            if (sSelection != this) return;
+            // A late callback from either attempt covers the same files.
+            if (!retried && send(context, id)) {
+                retried = true;
+                MAIN.postDelayed(this, DELIVERY_MILLIS);
+            } else {
+                dropGrants(context);
+            }
+        }
+    }
 
     static boolean hold(Context context, ExportPickerActivity.Request request, Uri uri) {
         if (ACTIVE.putIfAbsent(request, uri) != null || start(context)) {
@@ -41,21 +64,25 @@ public final class ExportGrantService extends Service {
             stop(context);
         } else if (!start(context)) {
             // Keep the previous grants during a retry, unless a new start supersedes it.
-            String previousSelection = sSelection;
+            Selection previousSelection = sSelection;
             MAIN.post(() -> {
-                if (Objects.equals(sSelection, previousSelection)
-                        && !ACTIVE.isEmpty() && !start(context)) {
-                    // Never hold a closed file's permission indefinitely.
-                    ACTIVE.keySet().forEach(ExportPickerActivity.Request::reject);
-                    ACTIVE.clear();
-                    stop(context);
+                if (sSelection == previousSelection && !ACTIVE.isEmpty() && !start(context)) {
+                    dropGrants(context);
                 }
             });
         }
     }
 
+    private static void dropGrants(Context context) {
+        // Never hold a closed file's permission indefinitely.
+        ACTIVE.keySet().forEach(ExportPickerActivity.Request::reject);
+        ACTIVE.clear();
+        stop(context);
+    }
+
     /** A persistent system app can restart without Android redelivering its old starts. */
     static void stop(Context context) {
+        if (sSelection != null) MAIN.removeCallbacks(sSelection);
         sSelection = null;
         Intent service = new Intent(context, ExportGrantService.class);
         try {
@@ -75,6 +102,15 @@ public final class ExportGrantService extends Service {
     }
 
     private static boolean start(Context context) {
+        Selection selection = new Selection(context);
+        if (!send(context, selection.id)) return false;
+        if (sSelection != null) MAIN.removeCallbacks(sSelection);
+        sSelection = selection;
+        MAIN.postDelayed(selection, DELIVERY_MILLIS);
+        return true;
+    }
+
+    private static boolean send(Context context, String selection) {
         // stopSelf(id) releases *all* starts through id. Give the new start every live
         // URI before releasing the old one, even when exports finish out of order.
         var files = new LinkedHashSet<>(ACTIVE.values()).iterator();
@@ -82,7 +118,6 @@ public final class ExportGrantService extends Service {
         while (files.hasNext()) {
             clip.addItem(new ClipData.Item(files.next()));
         }
-        String selection = UUID.randomUUID().toString();
         Intent hold = new Intent(context, ExportGrantService.class)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 .putExtra(EXTRA_SELECTION, selection);
@@ -94,7 +129,6 @@ public final class ExportGrantService extends Service {
         } catch (RuntimeException e) {
             return false;
         }
-        sSelection = selection;
         return true;
     }
 
@@ -116,7 +150,8 @@ public final class ExportGrantService extends Service {
         mStartId = startId;
         // Android has installed this start's grants. A newer selection can already
         // be queued, so only acknowledge the requests in the current one.
-        if (sSelection.equals(intent.getStringExtra(EXTRA_SELECTION))) {
+        if (sSelection.id.equals(intent.getStringExtra(EXTRA_SELECTION))) {
+            MAIN.removeCallbacks(sSelection);
             ACTIVE.forEach(ExportPickerActivity.Request::granted);
         }
         // Keep the delivered start record so stopSelf can remove its URI permissions.

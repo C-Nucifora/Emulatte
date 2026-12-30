@@ -297,6 +297,85 @@ final class ExportPickerTest {
         context.expect();
     }
 
+    private void missedSelection() throws Exception {
+        Looper.advance(60_000);
+        check(!result.isDone() && !task.removed);
+        select(activity);
+        context.install(); // Android installed access but never delivered onStartCommand.
+        Looper.advance(4_999);
+        check(!result.isDone() && !task.removed && context.pending.isEmpty());
+        Looper.advance(1);
+        check(context.pending.size() == 1 && !result.isDone());
+        context.deliver();
+        check(task.removed && result.isDone() && FILE.equals(result.get()));
+        Looper.advance(60_000); // The Mac save panel can stay open.
+        context.expect(FILE);
+        mainCallback(request::close).run();
+        context.expect();
+    }
+
+    private void missedRefresh() throws Exception {
+        chooseFile();
+        ExportPickerTest next = new ExportPickerTest();
+        next.select(next.activity, OTHER);
+        context.deliver();
+        mainCallback(request::close).run();
+        context.install();
+        Looper.advance(5_000);
+        context.deliver();
+        context.expect(OTHER);
+        mainCallback(next.request::close).run();
+        context.expect();
+    }
+
+    private void lateSelection() throws Exception {
+        select(activity);
+        Looper.advance(5_000);
+        check(context.pending.size() == 2);
+        context.deliver(); // The original start is still valid.
+        check(task.removed && result.isDone() && FILE.equals(result.get()));
+        context.deliver();
+        Looper.advance(5_000);
+        check(task.finishCalls == 1);
+        context.expect(FILE);
+        mainCallback(request::close).run();
+        context.expect();
+    }
+
+    private void missedAgain(boolean refused) throws Exception {
+        select(activity);
+        context.install();
+        if (refused) context.failures = 1;
+        Looper.advance(5_000);
+        if (!refused) {
+            context.install();
+            Looper.advance(5_000);
+        }
+        expectRejection();
+        context.expect();
+        mainCallback(request::close).run();
+        check(task.removed);
+    }
+
+    private void supersededDelivery() throws Exception {
+        select(activity);
+        context.install();
+        Looper.advance(4_000);
+        ExportPickerTest next = new ExportPickerTest();
+        next.select(next.activity, OTHER);
+        Looper.advance(1_000);
+        check(context.pending.size() == 1);
+        context.deliver();
+        check(result.isDone() && next.result.isDone());
+        Looper.advance(5_000);
+        context.expect(FILE, OTHER);
+        mainCallback(request::close).run();
+        context.install();
+        mainCallback(next.request::close).run();
+        Looper.advance(5_000);
+        context.expect();
+    }
+
     private void retryRefresh() throws Exception {
         chooseFile();
         ExportPickerTest next = new ExportPickerTest();
@@ -381,6 +460,12 @@ final class ExportPickerTest {
         new ExportPickerTest().queuedSelections();
         new ExportPickerTest().disconnectDuringDelivery();
         new ExportPickerTest().missedDelivery();
+        new ExportPickerTest().missedSelection();
+        new ExportPickerTest().missedRefresh();
+        new ExportPickerTest().lateSelection();
+        new ExportPickerTest().missedAgain(false);
+        new ExportPickerTest().missedAgain(true);
+        new ExportPickerTest().supersededDelivery();
         new ExportPickerTest().retryRefresh();
         new ExportPickerTest().retryStop(false);
         new ExportPickerTest().retryStop(true);
