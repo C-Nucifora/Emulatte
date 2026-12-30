@@ -222,7 +222,9 @@ package enum RecoveredSettings {
         return Copy(url: url, info: info, record: key)
       }
       return drafts.sorted(by: Copy.older).reversed().map { copy in
-        (copy.url, Date(timeIntervalSince1970: TimeInterval(copy.rotationOrder.0)))
+        let order = copy.rotationOrder
+        let seconds = TimeInterval(order.0) + TimeInterval(order.1) / 1_000_000_000
+        return (copy.url, Date(timeIntervalSince1970: seconds), ProfileStore.FileVersion(copy.info))
       }
     }
 

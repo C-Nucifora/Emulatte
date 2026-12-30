@@ -149,17 +149,46 @@ public struct ProfileStore: Sendable {
     try save(profile, for: package, replacing: true)
   }
 
+  /// Identify a particular revision of an unopened file. A replacement
+  /// can keep the same name, size and modification date as its predecessor.
+  package struct FileVersion: Equatable, Sendable {
+    private let device: dev_t
+    private let inode: ino_t
+    fileprivate let size: off_t
+    private let changedSeconds: Int
+    private let changedNanos: Int
+    private let modifiedSeconds: Int
+    private let modifiedNanos: Int
+
+    package init(_ info: stat) {
+      device = info.st_dev
+      inode = info.st_ino
+      size = info.st_size
+      #if canImport(Darwin)
+        let changed = info.st_ctimespec
+        let modified = info.st_mtimespec
+      #else
+        let changed = info.st_ctim
+        let modified = info.st_mtim
+      #endif
+      changedSeconds = changed.tv_sec
+      changedNanos = changed.tv_nsec
+      modifiedSeconds = modified.tv_sec
+      modifiedNanos = modified.tv_nsec
+    }
+  }
+
   /// A bundled preset can be visible even when the user's file is missing.
   package enum FileState: Equatable, Sendable {
     case missing
     case saved(ControlProfile)
     case damaged(Data)
-    case oversized(dev_t, ino_t, off_t, Int, Int)
+    case oversized(FileVersion)
     case unavailable
 
     var needsRecovery: Bool {
-      guard case .oversized(_, _, let size, _, _) = self else { return false }
-      return size > ControlLimits.fileBytes
+      guard case .oversized(let file) = self else { return false }
+      return file.size > ControlLimits.fileBytes
     }
   }
 
@@ -270,12 +299,12 @@ public struct ProfileStore: Sendable {
     try openProfile(at: url).profile
   }
 
-  private static func openProfile(at url: URL) throws -> OpenedProfile {
-    do { return try inspect(at: url) }
+  static func openProfile(at url: URL, matching version: FileVersion? = nil) throws -> OpenedProfile {
+    do { return try inspect(at: url, matching: version) }
     catch let damage as Damage { throw damage.error }
   }
 
-  private static func inspect(at url: URL) throws -> OpenedProfile {
+  private static func inspect(at url: URL, matching version: FileVersion? = nil) throws -> OpenedProfile {
     // A pipe would wait for a writer, and a device or a huge file would fill
     // memory. Ask about the open file, so that nothing can swap it meanwhile.
     let fd = open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
@@ -283,17 +312,16 @@ public struct ProfileStore: Sendable {
     let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
     var status = stat()
     guard fstat(fd, &status) == 0 else { throw systemError() }
+    if let version, version != FileVersion(status) { throw CocoaError(.fileReadNoSuchFile) }
     guard status.st_mode & S_IFMT == S_IFREG, status.st_size <= ControlLimits.fileBytes else {
       // Do not read an oversized file or a device just to identify it.
-      #if canImport(Darwin)
-        let changed = status.st_ctimespec
-      #else
-        let changed = status.st_ctim
-      #endif
-      throw Damage(error: .tooLarge, state: .oversized(
-        status.st_dev, status.st_ino, status.st_size, changed.tv_sec, changed.tv_nsec))
+      throw Damage(error: .tooLarge, state: .oversized(FileVersion(status)))
     }
     let data = try file.read(upToCount: ControlLimits.fileBytes + 1) ?? Data()
+    if let version {
+      guard fstat(fd, &status) == 0 else { throw systemError() }
+      guard version == FileVersion(status) else { throw CocoaError(.fileReadNoSuchFile) }
+    }
     // The file grew after fstat. It no longer matches the metadata we read.
     guard data.count <= ControlLimits.fileBytes else { throw ProfileError.tooLarge }
     do { return OpenedProfile(profile: try ControlProfile.load(from: data), file: file) }

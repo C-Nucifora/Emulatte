@@ -9,7 +9,7 @@ package struct ProfileFiles: Sendable {
   private let drafts: ProfileStore
   private let recovery: (any DraftRecovery)?
 
-  package typealias RecoveredDraft = (url: URL, date: Date)
+  package typealias RecoveredDraft = (url: URL, date: Date, version: ProfileStore.FileVersion)
 
   package protocol DraftRecovery: Sendable {
     func save(_ data: Data, for package: String) throws
@@ -141,7 +141,7 @@ package struct ProfileFiles: Sendable {
       guard let recovery, recovery.copies(for: package).contains(where: { $0 == draft }) else {
         throw CocoaError(.fileReadNoSuchFile)
       }
-      return try ProfileStore.read(from: draft.url)
+      return try ProfileStore.openProfile(at: draft.url, matching: draft.version).profile
     }
   }
 

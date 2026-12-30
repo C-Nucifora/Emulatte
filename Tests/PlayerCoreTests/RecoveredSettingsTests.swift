@@ -418,6 +418,31 @@ struct RecoveredSettingsTests {
     #expect(editor.history.current == prior)
   }
 
+  @Test(arguments: [true, false])
+  func aChangedRecoveredDraftRequiresAFreshListing(replace: Bool) async throws {
+    let manager = FileManager.default
+    let root = manager.temporaryDirectory.appending(component: UUID().uuidString)
+    defer { try? manager.removeItem(at: root) }
+    let package = "org.example.game"
+    let recovery = RecoveredSettings.ControlDrafts(in: root)
+    let files = ProfileFiles(
+      package: package, title: "Game", profiles: ProfileStore(folder: root.appending(path: "Controls")),
+      drafts: ProfileStore(folder: root.appending(path: "Drafts")), recovery: recovery)
+    try recovery.save(ControlProfile(name: "First").fileData(), for: package)
+    let url = try #require(recovery.copies(for: package).first?.url)
+    // Keep both modification dates in one second, ahead of the file's change time.
+    let second = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.up) + 60)
+    try manager.setAttributes([.modificationDate: second], ofItemAtPath: url.path)
+    let listed = try #require((await files.openEditor()).recoveredDrafts.first)
+    let updated = try ControlProfile(name: "Other").fileData()
+    try updated.write(to: url, options: replace ? .atomic : [])
+    let date = replace ? second : second.addingTimeInterval(0.5)
+    try manager.setAttributes([.modificationDate: date, .posixPermissions: 0o600], ofItemAtPath: url.path)
+    await #expect(throws: CocoaError.self) { try await files.readDraft(listed) }
+    let fresh = try #require((await files.openEditor()).recoveredDrafts.first)
+    #expect(try await files.readDraft(fresh).name == "Other")
+  }
+
   @Test func concurrentWindowClosesKeepEveryDistinctLayout() async throws {
     let manager = FileManager.default
     let root = manager.temporaryDirectory.appending(component: UUID().uuidString)
