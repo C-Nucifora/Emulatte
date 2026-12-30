@@ -172,13 +172,15 @@ final class ClipboardFilter {
         }
     }
 
-    /** Returns the new monotonic sequence number, or 0 if a lock or close overtook the read. */
+    /** Returns the next sequence number, or 0 if the read can no longer be sent. */
     synchronized long commit(long generation, long timestamp, boolean allowed) {
         if (!allowed) {
             setLocked();
             return 0;
         }
-        if (!canSend(generation) || isDuplicateTimestamp(timestamp, mLastTimestamp)) {
+        // A callback during the read may mean a newer copy. Leave its poll pending
+        // without consuming the timestamp in case it was just the classifier.
+        if (mDirty || !canSend(generation) || isDuplicateTimestamp(timestamp, mLastTimestamp)) {
             return 0;
         }
         mLastTimestamp = timestamp;

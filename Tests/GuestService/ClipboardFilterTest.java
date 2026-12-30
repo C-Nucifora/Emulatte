@@ -179,6 +179,23 @@ final class ClipboardFilterTest {
             equal(1L, filter.commit(unlocked.generation(), 3_000L, true));
         });
 
+        test("state: a callback during a read leaves the next poll to send the current clip", () -> {
+            // The callback can be classification of the same clip or a newer copy.
+            for (long timestamp : new long[] {2_000L, 3_000L}) {
+                ClipboardFilter filter = new ClipboardFilter();
+                baseline(filter, 1_000L);
+                filter.clipChanged();
+                ClipboardFilter.Poll reading = filter.beginPoll();
+                filter.clipChanged();
+                equal(0L, filter.commit(reading.generation(), 2_000L, true));
+
+                ClipboardFilter.Poll next = filter.beginPoll();
+                check(next.dirty());
+                equal(1_000L, next.lastTimestamp());
+                equal(1L, filter.commit(next.generation(), timestamp, true));
+            }
+        });
+
         test("state: locking during an in-flight read cancels commit and keeps seq intact", () -> {
             ClipboardFilter filter = new ClipboardFilter();
             baseline(filter, 1_000L);
