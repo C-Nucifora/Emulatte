@@ -233,8 +233,37 @@ public final class TextInputService extends InputMethodService {
     private static void finishIfDetached(TextInputSession session) {
         TextInputService service = sService;
         if (service != null && service.mComposer == session && !sSessions.contains(session)
-                && !deferFinish(session) && session.accepts(service.mEditorDisplay)) {
-            service.settle();
+                && session.accepts(service.mEditorDisplay)) {
+            finishWordFirst(session);
+            if (!deferFinish(session)) {
+                service.settle();
+            }
+        }
+    }
+
+    // The Mac may unmark a word with FINISH followed by a commit of its suffix.
+    // Complete the closed window's word before another window types over the mark.
+    // Only plain edits on this port have interchangeable slots in TextInputOrder.
+    private static void finishWordFirst(TextInputSession owner) {
+        if (sPending.size() < 2) {
+            return;
+        }
+        ArrayDeque<Pending> word = new ArrayDeque<>();
+        for (var it = sPending.iterator(); it.hasNext();) {
+            Pending next = it.next();
+            TextInputSession.Operation edit = next.operation();
+            if (next.session().port() != owner.port() || edit.keys().length != 0
+                    || edit.skipped() != 0 || edit.settle()
+                    || (edit.kind() != TextInputSession.Kind.FINISH && !replacesMark(edit))) {
+                break;
+            }
+            if (next.session() == owner) {
+                word.addLast(next);
+                it.remove();
+            }
+        }
+        while (!word.isEmpty()) {
+            sPending.addFirst(word.removeLast());
         }
     }
 

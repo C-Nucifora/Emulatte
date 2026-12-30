@@ -3,11 +3,13 @@ package org.local.emulatte.guest;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.system.Os;
+import android.view.KeyEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 import org.json.JSONTokener;
 
@@ -316,15 +318,33 @@ final class TextInputServiceTest {
         }
     }
 
+    private enum Finish { NONE, PLAIN, AFTER_KEY, SETTLE }
+
     private void typeAndClose(String mark, String commit) throws Exception {
+        typeAndClose(mark, Finish.NONE, commit);
+    }
+
+    private void typeAndClose(String mark, Finish finish, String commit, String... updates)
+            throws Exception {
         FakeMac.Pipe keys = new FakeMac.Pipe();
+        int seq = 0;
         if (mark != null) {
             Wire.writeReply(keys.output, new JSONObject(Map.of("v", 1, "op", "compose",
-                    "seq", 1, "text", mark)).toString());
+                    "seq", ++seq, "text", mark)).toString());
+        }
+        for (String update : updates) {
+            Wire.writeReply(keys.output, new JSONObject(Map.of("v", 1, "op", "compose",
+                    "seq", ++seq, "text", update)).toString());
+        }
+        if (finish != Finish.NONE) {
+            JSONObject end = new JSONObject(Map.of("v", 1, "op", "finish", "seq", ++seq));
+            if (finish == Finish.AFTER_KEY) end.put("keys", new JSONArray().put(30));
+            if (finish == Finish.SETTLE) end.put("settle", true);
+            Wire.writeReply(keys.output, end.toString());
         }
         if (commit != null) {
             Wire.writeReply(keys.output, new JSONObject(Map.of("v", 1, "op", "commit",
-                    "seq", 2, "text", commit)).toString());
+                    "seq", ++seq, "text", commit)).toString());
         }
         keys.end();
         try (FakeMac.Input input = new FakeMac.Input(keys)) {
@@ -360,7 +380,7 @@ final class TextInputServiceTest {
         }
     }
 
-    private void overlap(boolean composing) throws Exception {
+    private void overlap(boolean composing, Finish finish, String replacement) throws Exception {
         ime.display = ime.displays.getDisplay(0);
         ime.onCreate();
         try {
@@ -371,8 +391,8 @@ final class TextInputServiceTest {
             Runnable probe = Looper.take();
             // Post from a worker so the two sockets' messages can interleave.
             FutureTask<Void> windows = new FutureTask<>(() -> {
-                typeAndClose("draft", "");
-                if (composing) typeAndClose("猫", null);
+                typeAndClose("draft", finish, replacement);
+                if (composing) typeAndClose("ねこ", Finish.NONE, null, "猫");
                 else typeAndClose(null, "猫");
                 return null;
             });
@@ -380,19 +400,40 @@ final class TextInputServiceTest {
             windows.get(5, TimeUnit.SECONDS);
             Looper.take().run(); // Attach the first window.
             Looper.take().run(); // Compose the draft.
-            Runnable cancel = Looper.take();
+            Runnable unmark = finish != Finish.NONE ? Looper.take() : null;
+            Runnable commit = replacement == null ? null : Looper.take();
             Runnable close = Looper.take();
             Looper.take().run(); // Attach the second window.
-            Looper.take().run(); // Type before the first window cancels.
-            cancel.run();
+            Looper.take().run(); // Type before the first window finishes.
+            if (composing) Looper.take().run(); // Replace the first mark with a candidate.
+            if (unmark != null) unmark.run();
+            if (commit != null) commit.run();
             close.run();
             probe.run();
             Looper.drain();
             check(first.marked.equals(composing ? "猫" : ""));
+            boolean waits = finish == Finish.SETTLE || finish == Finish.AFTER_KEY;
+            if (finish == Finish.AFTER_KEY) {
+                check(first.text.equals("draft猫")); // The suffix must still wait.
+                ime.onKeyDown(29, new KeyEvent(0, 0, KeyEvent.ACTION_DOWN, 29, 0,
+                        0, 1, 30, 0, 0));
+                Looper.drain();
+            }
             Looper.take().run(); // The second window closes.
+            if (waits) {
+                // A raw key starts its wait after the confirmation already in flight.
+                int replies = TextInputOrder.SETTLES + (finish == Finish.AFTER_KEY ? 1 : 0);
+                for (int i = 0; i < replies; i++) {
+                    check(first.text.equals("draft猫"));
+                    Looper.take().run();
+                    Looper.drain();
+                }
+            }
             Looper.take().run(); // The editor confirms the edits.
             Looper.drain();
-            check(first.text.equals("猫") && first.marked.isEmpty());
+            String kept = (finish == Finish.NONE ? "" : "draft")
+                    + (replacement == null ? "" : replacement);
+            check(first.text.equals(waits ? "draft猫ing" : kept + "猫") && first.marked.isEmpty());
         } finally {
             ime.onDestroy();
             Looper.drain();
@@ -400,8 +441,15 @@ final class TextInputServiceTest {
     }
 
     public static void main(String[] args) throws Exception {
-        new TextInputServiceTest().overlap(false);
-        new TextInputServiceTest().overlap(true);
+        for (boolean composing : new boolean[] {false, true}) {
+            new TextInputServiceTest().overlap(composing, Finish.NONE, "");
+            new TextInputServiceTest().overlap(composing, Finish.NONE, "é");
+            new TextInputServiceTest().overlap(composing, Finish.PLAIN, null);
+            // Unmarking in the middle of a word sends finish, then restores its suffix.
+            new TextInputServiceTest().overlap(composing, Finish.PLAIN, "ing");
+        }
+        new TextInputServiceTest().overlap(false, Finish.AFTER_KEY, "ing");
+        new TextInputServiceTest().overlap(false, Finish.SETTLE, "ing");
         new TextInputServiceTest().reopen("é");
         new TextInputServiceTest().reopen("");
         new TextInputServiceTest().reopen(null);
