@@ -241,7 +241,9 @@ Use `--redo` to replace old records.
 
 The runners share the [launch measurement rules](../Acceptance/README.md#launch-measurements).
 Prefer `draw_ms`. Android reports when the activity drew. The fallback uses
-150 ms of visible content after excluding grey transitions and edge bars.
+150 ms of visible content. It ignores edge bars and requires two pairs of
+touching pixels at least 24 levels apart in one RGB channel. A single bright
+or dark pixel cannot establish a draw.
 A splash can earn a draw time before the screen goes blank. Compare
 `visible_since_ms` with `frame_draw_ms` to see when sustained content
 returned. Either picture can be a loading screen. Check interaction separately.

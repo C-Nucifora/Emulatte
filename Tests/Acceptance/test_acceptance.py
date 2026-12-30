@@ -182,6 +182,38 @@ class AcceptanceTests(unittest.TestCase):
         self.assertGreater(report["measurements"]["warm_draw_ms"], 0)
         self.assertFalse(self.sim.screens)
 
+    def retired_picture(self, mode, event):
+        self.need_ring()
+        frames = LaunchFrames(self.sim)
+
+        def retire(engine, *args, **kwargs):
+            result = frames.observe(engine, *args, **kwargs)
+            engine.send(f"display {engine.port} {mode}")
+            engine.wait(event, 0)
+            return result
+
+        args = parse_args(self.arguments("--simulate", "--png", "tap"))
+        self.output.mkdir()
+        output = io.StringIO()
+        with redirect_stdout(output), patch("launch.observe", retire):
+            status = Run(args, self.sim).run()
+        self.assertEqual(status, 1, output.getvalue())
+        checks = json.loads((self.output / "report.json").read_text())["checks"]
+        self.assertEqual(checks["frame"]["status"], "fail")
+        self.assertIn("display changed", checks["frame"]["detail"])
+        self.assertEqual(checks["picture"]["status"], "skip")
+        self.assertEqual(checks["tap"]["status"], "skip")
+        self.assertEqual(checks["cleanup"]["status"], "pass")
+        self.assertIn("| frame | fail |", (self.output / "report.md").read_text())
+        self.assertFalse(list(self.output.glob("*.png")))
+        self.assertFalse(self.sim.screens)
+
+    def test_retired_display_after_visibility_keeps_the_report(self):
+        self.retired_picture("off", "frames-off")
+
+    def test_same_size_replacement_cannot_inherit_a_picture(self):
+        self.retired_picture("96 80", "frames")
+
     def test_unpainted_display_can_be_removed_without_launching_an_app(self):
         self.need_ring()
         self.sim.faults.add("idle")

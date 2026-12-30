@@ -12,6 +12,7 @@ from protocol import require
 
 VISIBLE_SECONDS = 0.15
 PAUSE_SECONDS = 0.1
+CONTRAST = 24
 
 
 def oriented_size(size, package, app=None):
@@ -106,16 +107,51 @@ def baseline(engine):
     return engine.ring.snapshot() if engine.ring else None
 
 
+def _has_pair(channel, width, low, high):
+    """Two touching pixels in the given range, including diagonal strokes."""
+    mask = channel.translate(bytes(low) + b"\1" * (high - low + 1) + bytes(255 - high))
+    # Each matching pixel sets one bit per byte. Shift whole rows by one
+    # pixel to check neighbours without wrapping across the cropped edges.
+    hit = mask.find(b"\1")
+    while hit >= 0:
+        start = hit - hit % width
+        row = int.from_bytes(mask[start:start + width], "little")
+        below = int.from_bytes(mask[start + width:start + 2 * width], "little")
+        if row & (row << 8 | below | below << 8 | below >> 8):
+            return True
+        hit = mask.find(b"\1", start + width)
+    return False
+
+
 def has_content(layout, rgb):
-    """Ignore the edge bars and the small colour spread of grey transitions."""
+    """Ignore edge bars, grey transitions and isolated bright or dark pixels."""
     width, height = layout.width, layout.height
     x, y = width // 10, height // 10
-    inner = b"".join(rgb[(row * width + x) * 3:((row + 1) * width - x) * 3]
-                     for row in range(y, height - y))
+    stride = width - 2 * x
+    if stride * (height - 2 * y) < 4:
+        return False
     for offset in range(3):
-        channel = inner[offset::3]
-        if max(channel) - min(channel) >= 24:
-            return True
+        channel = b"".join(rgb[(row * width + x) * 3 + offset:((row + 1) * width - x) * 3:3]
+                           for row in range(y, height - y))
+        # Start near the background even if the first pixel is noise. The
+        # corner only guides the search. Both checks use the whole channel.
+        shade = sorted(channel[:2] + channel[stride:stride + 2])[1]
+        # A flat transition plus one outlier cannot supply two contrasting pairs.
+        start = min(shade, 256 - CONTRAST)
+        if len(channel.translate(None, bytes(range(start, start + CONTRAST)))) < 2:
+            continue
+        # Raise the cutoff until a dark pair fits, or lower it if no light
+        # pair is at least CONTRAST levels brighter.
+        low, high = 0, 255 - CONTRAST
+        level = min(shade, high)
+        while low <= high:
+            if not _has_pair(channel, stride, 0, level):
+                low = level + 1
+            elif not _has_pair(channel, stride, level + CONTRAST, 255):
+                high = level - 1
+            else:
+                return True
+            level = (low + high) // 2
     return False
 
 
@@ -205,6 +241,9 @@ def app_picture(engine, start, before, size, package, log):
     layout, rgb = observe(engine, start, before, result, engine.timeout, size=size)
     log.finish(package, result)
     require(result["frame_draw_ms"] is not None, f"No sustained app picture: {result}")
+    # Reading the event that ended the interval can also retire its ring.
+    require(layout is engine.layout and engine.ring is not None,
+            "The display changed before the app picture could be confirmed")
     return layout, rgb, result
 
 

@@ -84,7 +84,9 @@ class Screen:
         elif self.pattern:
             center = offset + (self.width * (self.height // 2) + self.width // 2) * 4
             pixel = b"\x99\xaa\xbb\xff" if self.touched else b"\xff" * 4
-            self.data[offset:offset+4] = self.data[center:center+4] = pixel
+            self.data[offset:offset+4] = pixel
+            # The corner is cropped out. Give the app a visible stroke.
+            self.data[center-4:center+8] = pixel * 3
             if self.behaviour == "exit":
                 self.pattern = False
                 self.package = None

@@ -116,15 +116,53 @@ class ObservationTests(unittest.TestCase):
             run.observe(display, 1, before, row)
         return row
 
+    def test_isolated_pixels_cannot_supply_interior_contrast(self):
+        layout = Layout(1, 96, 80, 384, 0, "/test")
+        for paper, ink in ((0, 255), (255, 0), (128, 152)):
+            with self.subTest(paper=paper, ink=ink):
+                rgb = bytearray([paper]) * (96 * 80 * 3)
+                # The last and first pixels of consecutive cropped rows are far apart.
+                for x, y in ((86, 8), (9, 9), (48, 40), (60, 40), (48, 52)):
+                    start = (y * 96 + x) * 3
+                    rgb[start:start + 3] = bytes([ink]) * 3
+                self.assertFalse(has_content(layout, rgb))
+
+    def test_thin_letter_at_the_crop_boundary_needs_24_levels_in_one_channel(self):
+        layout = Layout(1, 96, 80, 384, 0, "/test")
+        for channel in range(3):
+            with self.subTest(channel=channel):
+                rgb = bytearray(96 * 80 * 3)
+                for x, y in ((8, 8), (8, 9), (9, 7), (10, 7), (87, 8), (87, 9), (9, 72), (10, 72)):
+                    rgb[(y * 96 + x) * 3 + channel] = 255
+                self.assertFalse(has_content(layout, rgb))
+                for ink in (23, 24):
+                    for x, y in ((9, 8), (10, 9), (11, 10), (9, 10), (11, 8)):
+                        rgb[(y * 96 + x) * 3 + channel] = ink
+                    self.assertEqual(has_content(layout, rgb), ink == 24)
+
+    def test_contrast_requires_neighbouring_pixels_at_both_ends(self):
+        layout = Layout(1, 8, 1, 32, 0, "/test")
+        rgb = bytearray(8 * 3)
+        for level in (123, 124):
+            # The darkest pair reaches 100 and the brightest pair starts at level.
+            rgb[1::3] = bytes((112, 99, 100, 112, level, 132, 112, 255))
+            self.assertEqual(has_content(layout, rgb), level == 124)
+
+    def test_tiny_pictures_still_need_two_pairs(self):
+        for width in range(1, 5):
+            layout = Layout(1, width, 1, width * 4, 0, "/test")
+            rgb = (bytes(6) + b"\xff" * 6)[:width * 3]
+            self.assertEqual(has_content(layout, rgb), width == 4)
+
     def test_only_the_last_readable_picture_before_launch_is_the_baseline(self):
-        initial = b"\0\0\0\xff\xff\xff"
-        latest = b"\xff\xff\xff\0\0\0"
+        initial = bytes(6) + b"\xff" * 6
+        latest = b"\xff" * 6 + bytes(6)
 
         class Picture:
-            layout = Layout(1, 2, 1, 8, 0, "/test")
+            layout = Layout(1, 4, 1, 16, 0, "/test")
 
             def snapshot(self, sequence, *, exact):
-                return {1: bytes(6), 2: latest, 3: None, 4: latest, 5: initial}[sequence]
+                return {1: bytes(12), 2: latest, 3: None, 4: latest, 5: initial}[sequence]
 
         queued = [(0.6, 1), (0.8, 2), (0.9, 3)]
         none = self.observe(queued.copy(), Picture(), before=initial)
@@ -141,10 +179,10 @@ class ObservationTests(unittest.TestCase):
 
     def test_retired_layout_cannot_supply_the_prelaunch_picture(self):
         class Picture:
-            layout = Layout(1, 2, 1, 8, 0, "/test")
+            layout = Layout(1, 4, 1, 16, 0, "/test")
 
             def snapshot(self, sequence, *, exact):
-                return b"\0\0\0\xff\xff\xff"
+                return bytes(6) + b"\xff" * 6
 
         for retirement in ([(0.9, "frames")], [(0.8, "frames-off"), (0.9, "frames")]):
             with self.subTest(retirement=retirement):
@@ -154,10 +192,10 @@ class ObservationTests(unittest.TestCase):
 
     def test_slow_start_can_go_blank_between_splash_and_content(self):
         class Picture:
-            layout = Layout(1, 2, 1, 8, 0, "/test")
+            layout = Layout(1, 4, 1, 16, 0, "/test")
 
             def snapshot(self, sequence, **kwargs):
-                return bytes(6) if sequence == 2 else b"\0\0\0\xff\xff\xff"
+                return bytes(12) if sequence == 2 else bytes(6) + b"\xff" * 6
 
         # Launch at 1 s. The splash lasts a second, then the app takes 42 s to draw.
         events = [(1.25, 1), (2.25, 2), (44.25, 3)]
@@ -188,7 +226,7 @@ class ObservationTests(unittest.TestCase):
     def test_two_solid_colours_are_still_blank_without_a_baseline(self):
         class Solid:
             def snapshot(self, sequence, **kwargs):
-                return bytes([sequence] * 6)
+                return bytes([sequence] * 12)
 
         row = self.observe([(1.01, 1), (1.02, 2)], Solid())
         self.assertIsNone(row["first_change_ms"])
@@ -196,10 +234,10 @@ class ObservationTests(unittest.TestCase):
 
     def test_replacement_layout_needs_its_own_sustained_picture(self):
         class Picture:
-            layout = Layout(1, 2, 1, 8, 0, "/test")
+            layout = Layout(1, 4, 1, 16, 0, "/test")
 
             def snapshot(self, sequence, **kwargs):
-                return b"\0\0\0\xff\xff\xff"
+                return bytes(6) + b"\xff" * 6
 
         replaced = [(1.01, 1), (1.08, "frames")]
         empty = self.observe(replaced.copy(), Picture())
@@ -217,14 +255,14 @@ class ObservationTests(unittest.TestCase):
 
     def test_overwritten_slot_breaks_visibility_even_if_the_picture_returns(self):
         class Overwritten:
-            layout = Layout(1, 2, 1, 8, 0, "/test")
+            layout = Layout(1, 4, 1, 16, 0, "/test")
 
             def snapshot(self, sequence, **kwargs):
                 if sequence == 2:
                     return None
                 if sequence == 3:
-                    return bytes(6)
-                return b"\0\0\0\xff\xff\xff"
+                    return bytes(12)
+                return bytes(6) + b"\xff" * 6
 
         gap = [(1.01, 1), (1.04, 2)]
         blank = self.observe(gap + [(1.20, 3)], Overwritten())
@@ -620,6 +658,23 @@ class RunnerTests(unittest.TestCase):
         self.assertIsNone(row["png"])
         self.assertIsNone(row["frames"])
         self.assertTrue(row["closed"])
+
+    def test_one_changed_channel_of_one_pixel_is_not_a_healthy_foreground_app(self):
+        self.need_ring()
+        self.add("noise")
+        self.sim.faults.add("idle")  # No publication before launch.
+        noise = bytearray(96 * 80 * 3)
+        noise[(40 * 96 + 48) * 3] = 24
+        with patch.object(Ring, "snapshot", return_value=noise), \
+                patch("launch.adb", return_value=""), patch.object(run, "adb", return_value="Success"), \
+                patch.object(run, "activity_state", return_value="app"):
+            row = self.invoke("--all", "--adb", "test")["noise"]
+        self.assertTrue(row["foreground"])
+        self.assertEqual(row["outcome"], "transition")
+        self.assertEqual(row["frames"], "transition")
+        self.assertIsNotNone(row["first_rgb_change_ms"])
+        self.assertIsNone(row["frame_draw_ms"])
+        self.assertIsNone(row["visible_since_ms"])
 
     def test_picture_queued_before_launch_is_not_a_new_draw(self):
         self.need_ring()
