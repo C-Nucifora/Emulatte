@@ -1045,6 +1045,9 @@ before distributing them.
 The export collects the WebView credits, the guest service licence and the
 Protobuf, Guava, [libfuse](../../../ThirdParty/Android/libfuse/) and
 [FEC](../../../ThirdParty/Android/FEC/NOTICE) notices.
+Keep the [V8 supplement](../../../ThirdParty/Android/WebView/V8/NOTICE)
+and both licence files with the WebView credits. It identifies six
+tables in each of the two native libraries.
 It also preserves the [copyright statements in the system fonts](../../../ThirdParty/Android/Fonts/NOTICE)
 and the [Roboto licence](../../../ThirdParty/Android/Fonts/Roboto-OFL.txt).
 The system notice index gives the Apache text for `Roboto-Regular.ttf`
@@ -1079,6 +1082,14 @@ licence.
 Keep the [Microdroid runtime credits](../../../ThirdParty/Android/Microdroid/LLVM/NOTICE)
 with the Terminal LLVM and native library notices and the guest service
 licence. The credits refer to texts in all three files.
+
+For Microdroid the export also includes the
+[e2fsprogs credits](../../../ThirdParty/Android/Microdroid/e2fsprogs/README.md),
+[strace credits](../../../ThirdParty/Android/Microdroid/strace/README.md),
+[crosvm FUSE notices](../../../ThirdParty/Android/Microdroid/FUSE/NOTICE)
+and [Rust dependencies](../../../ThirdParty/Android/Microdroid/Rust/).
+The original `lib/et/com_right.NOTICE` uses ISO-8859-1. Preserve its
+bytes when copying the files.
 
 Choose a new directory outside both the checkout and the image folder.
 Use the same offline tools as above. Add

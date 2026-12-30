@@ -347,6 +347,12 @@ signed phone image. The original phone build shared one more. The release
 tool [removes the phone's copy of strace](../Android/Image/release/removed.txt)
 but leaves the copy in Microdroid. All 11 runtime files matched the phone.
 
+The [strace inventory](../ThirdParty/Android/Microdroid/strace/README.md)
+identifies the nested executable and its four shared libraries. Both
+Android notice files include the project's licence. The supplement adds
+the contributor list and credits from 229 source files. The build lists
+two static libraries. Check which archive members the linker kept.
+
 Microdroid's `system/etc/mkshrc` also matches the phone and vendor copies
 and the [389-byte source script](https://android.googlesource.com/platform/external/mksh/+/f123c9992710311a165e597895b2653169454a4e/mkshrc).
 We found the [mksh notice](https://android.googlesource.com/platform/external/mksh/+/f123c9992710311a165e597895b2653169454a4e/NOTICE)
@@ -364,11 +370,26 @@ name the GNU Library GPL version 2. The [quota library](https://android.googleso
 includes `devname.c` and `plausible.c`, whose headers name the GNU Public
 License. Keep the full e2fsprogs project and check the terms for each library.
 
+The [e2fsprogs source inventory](../ThirdParty/Android/Microdroid/e2fsprogs/README.md)
+traces 187 C files and 63 local headers. The Microdroid builds of `e2fsck`
+and `mke2fs` list the quota library as a shared dependency. Other variants
+link it statically. Check which objects the final binaries contain before
+applying the terms in the [file credits](../ThirdParty/Android/Microdroid/e2fsprogs/CREDITS).
+
 [`authfs`](https://android.googlesource.com/platform/packages/modules/Virtualization/+/52a278e3355aeffb1bd87e355a17a76a75d228a6/guest/authfs/Android.bp#20)
 and [`zipfuse`](https://android.googlesource.com/platform/packages/modules/Virtualization/+/52a278e3355aeffb1bd87e355a17a76a75d228a6/guest/zipfuse/Android.bp#15)
 use [crosvm's Rust FUSE library](https://android.googlesource.com/platform/external/crosvm/+/bf4364a7e23ef770fa980db2ba75d2fbb813414d/fuse/Android.bp),
 which declares BSD-3-Clause. Both files contain paths to its server and
 worker sources. Neither lists MediaProvider's `libfuse.so` as a dependency.
+
+The [FUSE supplement](../ThirdParty/Android/Microdroid/FUSE/NOTICE) adds
+two ChromiumOS notices from the Rust sources. The APEX already includes
+the crosvm licence. The debug information in `authfs_service` identifies
+[`shared_child` 1.1.1](../ThirdParty/Android/Microdroid/Rust/shared_child/NOTICE).
+Both `zipfuse` and `microdroid_manager` name files from
+[`zip`, `flate2` and `zlib-rs`](../ThirdParty/Android/Microdroid/Rust/zip/NOTICE).
+The build rules also name [Rust protobuf and protobuf-support](../ThirdParty/Android/Microdroid/Rust/protobuf/NOTICE).
+Check their contribution against the final link maps.
 
 ### Android Terminal guest media
 
@@ -503,6 +524,14 @@ The HTML is identical in all three copies, 20,685,530 bytes with SHA-256
 `d60dfd89d622bc601f9d90cddce9c5c01e6206a6190c90e29a968904b8f70fa3`.
 Chromium's [credits generator](https://chromium.googlesource.com/chromium/src/+/refs/tags/149.0.7827.5/components/resources/BUILD.gn#153)
 scans directories. A credit alone cannot tell us which code went into the APK.
+
+Both WebView libraries contain six tables from the
+[pinned V8 sources](https://chromium.googlesource.com/v8/v8/+/5a0cd8bf1802ad5130b3e21808a947bfe595c254/third_party/).
+The WebView credits omit separate entries for the UTF-8 decoder and
+glibc. The [V8 supplement](../ThirdParty/Android/WebView/V8/NOTICE)
+records each table's offset in both libraries and preserves the MIT
+and LGPL texts. Determine how recipients can rebuild and relink the
+glibc parts under LGPL 2.1 or later.
 
 Both statements in the [AOSP provenance file](https://android.googlesource.com/platform/external/chromium-webview/+/d623e7b66d22b878a13763e88c9b154bab22438f/149.0.7827.5/arm64/webview.apk.intoto.jsonl)
 name the prebuilt SHA-256 `61017c2a3ca20fb7018ae72a5a9303d31bc9c151848bda9d09bc132617049b95`.

@@ -53,6 +53,36 @@ SUPPLEMENTS = {
     "ThirdParty/Android/Kernel/virtio-media/LICENSE": "3b8f1d358534badfd256d93143899d4d6ed5923ffe5b2a38fb8d464049cda6d1",
     "ThirdParty/Android/Microdroid/LLVM/NOTICE":
         "869c33cf60f2270fe9583c220ac5bf93e1dc101e90987e53cbe6d381d2fda52d",
+    "ThirdParty/Android/Microdroid/strace/COPYING":
+        "df862ba273812c589fd69acc74197a25d38c5295baccab00a62d39d1894c0253",
+    "ThirdParty/Android/Microdroid/strace/CREDITS":
+        "3d0ef1157c7407a2cd744c20887d127cda8f556359d87eb6dd31bf26e82b3c74",
+    "ThirdParty/Android/Microdroid/strace/NOTICE":
+        "b2a6bc53d062ee89b3ee60e273a94b8455fcabc13bb539faa25102471ae55bd3",
+    "ThirdParty/Android/Microdroid/e2fsprogs/CREDITS":
+        "7c5fee3e0a5cde25a2e8faea6dd7445cd4d48e8dcef2cdfa3c8a55fb8e2c2ce1",
+    "ThirdParty/Android/Microdroid/e2fsprogs/ERROR-TABLES":
+        "9c9a9d11dc8f5a473c3dcef7de0e1d5997127fec8520221047c7570c8d5c8766",
+    "ThirdParty/Android/Microdroid/e2fsprogs/NOTICE":
+        "5da5ef153e559c1d990d4c3eedbedd4442db892d37eae1f35fff069de8ec9020",
+    "ThirdParty/Android/Microdroid/e2fsprogs/lib/et/com_right.NOTICE":
+        "af69f02131013388385d0fe40b2c8eacf711021310248ca53f8c99cee7136bea",
+    "ThirdParty/Android/Microdroid/e2fsprogs/lib/uuid/COPYING":
+        "9b718a9460fed5952466421235bc79eb49d4e9eacc920d7a9dd6285ab8fd6c6d",
+    "ThirdParty/Android/Microdroid/FUSE/NOTICE":
+        "1be4afbf0e699c676925f8094855ed8f22c655a0898bc177bd0175095fa0682b",
+    "ThirdParty/Android/Microdroid/Rust/protobuf/NOTICE":
+        "a8a84a468f2f84833a57fece8997fd5712f79c8bf7ae12790e3fa7c690fb5d24",
+    "ThirdParty/Android/Microdroid/Rust/shared_child/NOTICE":
+        "bbea97dea12bcbda034d042f30c075f520d76d8d887edb1a22fe299c670a789e",
+    "ThirdParty/Android/Microdroid/Rust/zip/NOTICE":
+        "b1f6381c2a2fb8b2126281b655245d1a48cb30a0383d00d1f462951fbc44a487",
+    "ThirdParty/Android/WebView/V8/NOTICE":
+        "badf566f61cb597deb47c2e7333be03c292b2b81360eecae09032f8392f5854b",
+    "ThirdParty/Android/WebView/V8/glibc/LICENSE":
+        "b634ab5640e258563c536e658cad87080553df6f34f62269a21d554844e58bfe",
+    "ThirdParty/Android/WebView/V8/utf8-decoder/LICENSE":
+        "3f712e5fbdfdbd5ee7d9b8c8152580220df55de47f4eba2f26c95c4de19ad096",
     "ThirdParty/Android/Terminal/NOTICE": "c189c0cc61a49332ce8db0d065652d3a2c6ebc384b9b6c11ab462153154fccd7",
     "ThirdParty/Android/Terminal/AVF/NOTICE": "92f989d8bfd76f9593157e805642fbc4929a375445dfa4fec688a970523e89ff",
     "ThirdParty/Android/Terminal/Frameworks/NOTICE":
