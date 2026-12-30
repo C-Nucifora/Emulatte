@@ -1,7 +1,7 @@
 """Exercise the hosted file fixtures without a window server."""
 
 import base64
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import hashlib
 import io
 import json
@@ -18,7 +18,7 @@ from unittest.mock import patch
 HERE = Path(__file__).resolve().parents[1] / "UISmoke"
 sys.path.insert(0, str(HERE))
 import file_transfer_walk as walk
-from protocol import Guest, read_exact, receive, send_json
+from protocol import Guest, Rejected, read_exact, receive, send_json
 import sim
 
 
@@ -140,6 +140,46 @@ class FileTransferTests(unittest.TestCase):
         with self.guest.request("file.import", name=name, size=len(data), **fields) as (sock, stream):
             sock.sendall(data)
             return receive(stream)["name"]
+
+    @contextmanager
+    def install_prompt(self, package, data):
+        parts = [dict(name="base.apk", size=len(data))]
+        with self.guest.request("install", package=package, parts=parts, installPrompt=True) as (sock, stream):
+            sock.sendall(data)
+            self.assertEqual(receive(stream)["event"], "installPrompt")
+            yield sock, stream
+
+    def test_cancelling_an_install_leaves_the_next_answer_for_the_new_package(self):
+        for package in ("test.second", "test.first"):
+            with self.subTest(package=package):
+                with self.install_prompt("test.first", b"old"):
+                    self.assertEqual(self.sim.installed, {})
+                with self.install_prompt(package, b"new") as (_, stream):
+                    self.guest.call("test.confirmInstall", confirm=True)
+                    self.assertEqual(receive(stream), dict(v=1, ok=True))
+                    self.assertEqual(stream.read(), b"")
+                self.assertEqual(self.sim.installed, {package: [("base.apk", hashlib.sha256(b"new").hexdigest())]})
+                self.sim.installed.clear()
+
+    def test_refusal_and_incompatibility_only_answer_the_front_prompt(self):
+        with self.install_prompt("test.first", b"old") as (_, first):
+            with self.install_prompt("test.second", b"new") as (_, second):
+                self.guest.call("test.confirmInstall", confirm=False)
+                with self.assertRaises(Rejected) as reply:
+                    receive(second)
+                self.assertEqual(reply.exception.code, "aborted")
+            self.guest.call("test.incompatibleInstall")
+            with self.assertRaisesRegex(Rejected, "incompatible"):
+                receive(first)
+        self.assertEqual(self.sim.installed, {})
+
+    def test_closing_an_install_ends_its_prompt_without_an_answer(self):
+        with self.install_prompt("test.first", b"apk") as (sock, stream):
+            sock.shutdown(socket.SHUT_WR)
+            self.assertEqual(stream.read(), b"")
+        with self.assertRaises(Rejected):
+            self.guest.call("test.confirmInstall", confirm=True)
+        self.assertEqual(self.sim.installed, {})
 
     def test_receipts_include_the_actual_bytes_assigned_name_and_only_the_image_date(self):
         png = base64.b64decode(walk.icon(48)["png"])

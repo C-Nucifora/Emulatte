@@ -8,7 +8,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import queue
 import signal
 import socket
 import socketserver
@@ -113,19 +112,19 @@ class WindowService(sim.Service):
                 if len(data) != part["size"]:
                     raise ConnectionError("Short install")
                 parts.append((part["name"], hashlib.sha256(data).hexdigest()))
-            if engine.install_locked:
-                self.reply(dict(ok=False, code="locked"))
-                raise Watching
-            self.reply(dict(event="installPrompt"))
-            refusal = engine.install_answers.get()
-            if refusal:
-                self.reply(refusal)
-                raise Watching
-            # The fixture has no launcher in the grid. The manager checks app.info.
+            # A cancelled transfer closes its connection. Its handler can
+            # still be waking up when the next prompt appears.
             with engine.lock:
-                engine.installed[request["package"]] = parts
-                engine.replaced.discard(request["package"])
-            self.reply({})
+                if engine.install_locked:
+                    self.reply(dict(ok=False, code="locked"))
+                    raise Watching
+                self.reply(dict(event="installPrompt"))
+                engine.install_prompts[self] = (request["package"], parts)
+            try:
+                self.rfile.read(1)
+            finally:
+                with engine.lock:
+                    engine.install_prompts.pop(self, None)
             raise Watching
         if request["op"] == "displays.watch":
             self.watch(self.server.sim)
@@ -159,7 +158,7 @@ class WindowSimulator(Simulator):
         # The simulator keeps its own guest watchers by operation. These are this engine's.
         self.window_watchers = set()
         self.install_locked = False
-        self.install_answers = queue.SimpleQueue()
+        self.install_prompts = {}
         self.replaced = set()
         self.file_offer = None
         self.finish_file = threading.Event()
@@ -397,11 +396,24 @@ class WindowSimulator(Simulator):
         if op == "test.installLock":
             self.install_locked = req["locked"]
             return {}
-        if op == "test.confirmInstall":
-            self.install_answers.put(None if req["confirm"] else dict(ok=False, code="aborted"))
-            return {}
-        if op == "test.incompatibleInstall":
-            self.install_answers.put(dict(ok=False, error="install incompatible: private detail"))
+        if op in ("test.confirmInstall", "test.incompatibleInstall"):
+            if not self.install_prompts:
+                raise ValueError("No installation is waiting")
+            if op == "test.incompatibleInstall":
+                answer = dict(ok=False, error="install incompatible: private detail")
+            else:
+                answer = {} if req["confirm"] else dict(ok=False, code="aborted")
+            # Answer the newest prompt, even if a previous one is still closing.
+            peer, (package, parts) = self.install_prompts.popitem()
+            try:
+                # Wake the handler. It closes the connection once we release the lock.
+                peer.connection.shutdown(socket.SHUT_RD)
+                peer.reply(answer)
+            except OSError as error:
+                raise ValueError("The installation was cancelled") from error
+            if not answer:
+                self.installed[package] = parts
+                self.replaced.discard(package)
             return {}
         if op == "test.replaceInstalled":
             if req["package"] not in self.installed:
