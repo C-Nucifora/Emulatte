@@ -610,6 +610,25 @@ final class A11yTreeTest {
                 check(item.customActions.isEmpty() && node.offeredLinks == 0);
             }
         });
+        test("limit: a lone surrogate costs the encoder's replacement bytes", () -> {
+            for (String lone : List.of("\uD800", "\uDC00")) {
+                // The error appears in both the help text and the error field.
+                String error = lone + "é";
+                int room = 3 + 2 * error.getBytes(StandardCharsets.UTF_8).length;
+                int last = A11yTree.MAX_TEXT_BYTES / A11yTree.MAX_STRING_BYTES;
+                A11yNode[] nodes = new A11yNode[last + 1];
+                for (int i = 0; i < last; i++) {
+                    nodes[i] = text(i + 1, "x".repeat(A11yTree.MAX_STRING_BYTES - (i == 0 ? room : 0)));
+                }
+                nodes[last] = text(last + 1, "語");
+                nodes[last].error = error;
+                A11yTree.Snapshot tree = build(nodes);
+                equal(error, tree.nodes().get(last + 1).help);
+                equal(error, tree.nodes().get(last + 1).error);
+                equal(A11yTree.MAX_TEXT_BYTES, sent(tree));
+                check(!tree.truncated());
+            }
+        });
         test("limit: an action needs room for itself and some of its label", () -> {
             A11yNode[] nodes = new A11yNode[A11yTree.MAX_TEXT_BYTES / A11yTree.MAX_STRING_BYTES + 1];
             int last = nodes.length - 1;

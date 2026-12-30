@@ -114,10 +114,14 @@ final class A11yTree {
             tree.add(window, roots, 1);
         }
         // Offered links are known now. Assign final numbers before resolving any references.
+        boolean hasLabels = false;
         for (Item item : tree.mItems) {
             item.id = number.applyAsInt(item);
+            hasLabels |= item.node.labeledBy != null;
         }
-        tree.resolveLabels();
+        if (hasLabels) {
+            tree.resolveLabels();
+        }
         for (Item item : tree.mItems) {
             if (isTable(item)) {
                 resolveHeaders(item);
@@ -241,8 +245,9 @@ final class A11yTree {
         if (isBlank(value)) {
             return null;
         }
-        String kept = prefix(value, MAX_STRING_BYTES);
-        int bytes = kept.getBytes(StandardCharsets.UTF_8).length;
+        Prefix part = fit(value, MAX_STRING_BYTES);
+        String kept = part.text();
+        int bytes = part.bytes();
         if (kept.length() < value.length() || mTextBytes + bytes > MAX_TEXT_BYTES) {
             mTruncated = item.truncated = true;
         }
@@ -302,7 +307,8 @@ final class A11yTree {
                 && node.live == 0 && node.expanded == A11yNode.UNKNOWN
                 && node.customActions.isEmpty()
                 // Android offers this one on every view.
-                && node.actions.stream().allMatch(A11yActions.A11Y_FOCUS::equals)
+                && (node.actions.isEmpty() || node.actions.size() == 1
+                        && node.actions.contains(A11yActions.A11Y_FOCUS))
                 && isBlank(node.text) && isBlank(node.description) && isBlank(node.title)
                 && isBlank(node.hint) && isBlank(node.state) && isBlank(node.tooltip)
                 && isBlank(node.error);
@@ -401,28 +407,46 @@ final class A11yTree {
 
     /** Spends no more than what is left for the whole snapshot. Null if not one character fits. */
     private String cut(Item item, String value) {
-        String kept = prefix(value, Math.min(MAX_STRING_BYTES, MAX_TEXT_BYTES - mTextBytes));
+        Prefix part = fit(value, Math.min(MAX_STRING_BYTES, MAX_TEXT_BYTES - mTextBytes));
+        String kept = part.text();
         if (kept.length() < value.length()) {
             item.truncated = true;
             mTruncated = true;
         }
-        mTextBytes += kept.getBytes(StandardCharsets.UTF_8).length;
+        mTextBytes += part.bytes();
         return kept.isEmpty() ? null : kept;
     }
 
     /** Shortens a string to this much UTF-8 without splitting a character. */
     static String prefix(String value, int limit) {
+        return fit(value, limit).text();
+    }
+
+    private record Prefix(String text, int bytes) {}
+
+    private static Prefix fit(String value, int limit) {
+        boolean malformed = false;
         int bytes = 0;
         int end = 0;
         while (end < value.length()) {
-            int c = value.codePointAt(end);
-            bytes += c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
-            if (bytes > limit) {
+            char c = value.charAt(end);
+            int size = c < 0x80 ? 1 : c < 0x800 ? 2 : 3;
+            if (Character.isSurrogate(c)) {
+                if (end + 1 < value.length() && Character.isSurrogatePair(c, value.charAt(end + 1))) {
+                    size = 4;
+                } else {
+                    malformed = true;
+                }
+            }
+            if (bytes + size > limit) {
                 break;
             }
-            end += Character.charCount(c);
+            bytes += size;
+            end += size == 4 ? 2 : 1;
         }
-        return value.substring(0, end);
+        String text = value.substring(0, end);
+        // An unpaired surrogate uses the encoder's replacement bytes.
+        return new Prefix(text, malformed ? text.getBytes(StandardCharsets.UTF_8).length : bytes);
     }
 
     /** Some containers report no area. Use the area of what they contain. */
