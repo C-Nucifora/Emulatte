@@ -40,6 +40,8 @@ SUPPLEMENTS = {
     "ThirdParty/Android/libfuse/NOTICE": "73b9a97e60aa9fe1daaae22ee303ea6669a6dff47389a5fbcce6596d235e70db",
     "ThirdParty/Android/Composer/NOTICE": "20f18eca1800a9a65b19719905149c9de2a61bdf8d42da8bc2e94bbe3634b496",
     "ThirdParty/Android/FEC/NOTICE": "3af1b50a5cd19f0d8e02bf9f6f958f38c2939668f563770aaf55e79f68170066",
+    "ThirdParty/Android/Fonts/NOTICE": "275b679558f5c27050c22fd73907eca97bbda96887002b1425385d102da68232",
+    "ThirdParty/Android/Fonts/Roboto-OFL.txt": "061402327a96aadb0bfb694a960ed289ecd38d383e396243831ab81feb109c41",
     "ThirdParty/Android/Boot.md": "7c003519fa6fd7e33d4741a6b34ef07eef1de8386c8276fea7c09afd103df527",
     "ThirdParty/Android/Kernel/COPYING": "fb5a425bd3b3cd6071a3a9aff9909a859e7c1158d54d32e07658398cd67eb6a0",
     "ThirdParty/Android/Kernel/LICENSES/exceptions/Linux-syscall-note":

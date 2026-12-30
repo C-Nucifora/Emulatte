@@ -900,6 +900,11 @@ before distributing them.
 The export collects the WebView credits, the guest service licence and the
 Protobuf, Guava, [libfuse](../../../ThirdParty/Android/libfuse/) and
 [FEC](../../../ThirdParty/Android/FEC/NOTICE) notices.
+It also preserves the [copyright statements in the system fonts](../../../ThirdParty/Android/Fonts/NOTICE)
+and the [Roboto licence](../../../ThirdParty/Android/Fonts/Roboto-OFL.txt).
+The system notice index gives the Apache text for both Roboto files, but
+[the two versions have different licences](../../../Docs/Licences.md#system-fonts).
+
 It includes the [kernel and bootloader texts](../../../ThirdParty/Android/Boot.md)
 for build 17174557, including the two Microdroid kernels, U-Boot,
 [its libraries](../../../ThirdParty/Android/U-Boot/NOTICE) and notices

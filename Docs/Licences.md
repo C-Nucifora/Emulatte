@@ -647,7 +647,33 @@ The search found no obvious licence filename in 54 archives. Their manifests or 
 
 The [Window build rules](https://android.googlesource.com/platform/frameworks/base/+/008444ab4b0b846a884dcbe6de97d8d5cd4e7451/libs/WindowManager/Jetpack/Android.bp#24) also use a [separate Sidecar archive](https://android.googlesource.com/platform/frameworks/base/+/008444ab4b0b846a884dcbe6de97d8d5cd4e7451/libs/WindowManager/Jetpack/lib/window-sidecar-release.aar). It matches the [2021 import](https://android.googlesource.com/platform/frameworks/base/+/7dc16384dac034ea9291d3233362b116fe975cdd). Its manifest and the [corresponding Java sources](https://android.googlesource.com/platform/frameworks/support/+/93316e6e7208b2122812d5d3aa32529ee4a5f37c/window/window-sidecar/src/main/java/androidx/window/sidecar/) carry Apache-2.0 notices. The exact AndroidX build revision remains unconfirmed.
 
-Elsewhere in the image, some files carry MPL, EPL or CDDL texts with their own source terms. Fonts use the SIL Open Font License. These still need a file-by-file review.
+### System fonts
+
+The signed test image and the target files for build 17174557 had the same
+206 regular files in `/system/fonts`. All bytes matched. The two remaining
+names, `DroidSans.ttf` and `DroidSans-Bold.ttf`, both link to `Roboto-Regular.ttf`.
+
+| Files | Licence evidence |
+| --- | --- |
+| 201 | The system index includes the SIL Open Font License 1.1. The embedded licence fields agree wherever present. The two Noto Color Emoji files and Noto Sans Hanifi Rohingya have no embedded licence field. Keep the Unicode notice for the emoji files too. |
+| 1 | `Roboto-Regular.ttf` matches [Roboto 3.015](https://android.googlesource.com/platform/external/roboto-fonts/+/eae1f30075e6817d7ac9d90122ceeb5aa4c10bcf/font/3.015/). Its metadata and [upstream licence](https://github.com/googlefonts/roboto-classic/blob/91d5d3e5b81efa04a77925cc609fdcdd7ee663d1/OFL.txt) specify the SIL Open Font License 1.1. |
+| 4 | [AndroidClock and DroidSansMono](https://android.googlesource.com/platform/frameworks/base/+/008444ab4b0b846a884dcbe6de97d8d5cd4e7451/data/fonts/), [Coming Soon](https://android.googlesource.com/platform/external/gf-fonts/+/82b08364c0b169529bd242d47f56882e41881ecf/comingsoon/Android.bp#30) and [Roboto Static 2.138](https://android.googlesource.com/platform/external/roboto-fonts/+/eae1f30075e6817d7ac9d90122ceeb5aa4c10bcf/RobotoStatic-Regular.ttf) match the pinned files. Their metadata and the system index agree on Apache 2.0. |
+
+The [Roboto build rule](https://android.googlesource.com/platform/external/roboto-fonts/+/eae1f30075e6817d7ac9d90122ceeb5aa4c10bcf/Android.bp#22)
+lists both licences but supplies only the Apache text. Keep the
+[Roboto licence](../ThirdParty/Android/Fonts/Roboto-OFL.txt) with the
+[font credits](../ThirdParty/Android/Fonts/NOTICE) and the original Android
+notices. The credits preserve the copyright statements from all 214 font
+faces, including the five faces in each of the two CJK collections.
+Some statements differ from the ones in the index.
+
+Keep the OFL fonts under the OFL when bundling them with the image. Check
+reserved font names before modifying them. The same licence text also
+appears against two HarfBuzz libraries. The [build rules](https://android.googlesource.com/platform/external/harfbuzz_ng/+/55c7a2d0c620a1f7dfdbc68be827547d870a0837/Android.bp#61)
+apply project notices broadly and put the [two OFL test fonts](https://android.googlesource.com/platform/external/harfbuzz_ng/+/55c7a2d0c620a1f7dfdbc68be827547d870a0837/Android.bp#388)
+in an unused file group. Exclude those two references from the font count.
+
+The MPL, EPL and CDDL entries elsewhere in the image need a separate review.
 
 ## Optional microG image
 

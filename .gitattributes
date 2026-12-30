@@ -5,6 +5,8 @@ Tools/Engine/moltenvk-patches/*.patch whitespace=-blank-at-eol,-space-before-tab
 # Keep the upstream licence bytes, including the final blank lines in the exceptions.
 ThirdParty/Android/Composer/NOTICE -text
 ThirdParty/Android/FEC/** -text
+# The upstream Roboto licence has one trailing space on line 21.
+ThirdParty/Android/Fonts/Roboto-OFL.txt -text whitespace=-blank-at-eol
 ThirdParty/Android/Kernel/** -text
 ThirdParty/Android/Microdroid/LLVM/NOTICE -text
 ThirdParty/Android/Terminal/** -text

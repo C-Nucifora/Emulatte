@@ -134,6 +134,7 @@ class NoticeTests(unittest.TestCase):
             "ThirdParty/Android/Protobuf/LICENSE-APACHE", "ThirdParty/Android/Protobuf/NOTICE",
             "ThirdParty/Android/libfuse/LICENSE", "ThirdParty/Android/libfuse/LGPL2.txt",
             "ThirdParty/Android/libfuse/NOTICE", "ThirdParty/Android/Composer/NOTICE", "ThirdParty/Android/FEC/NOTICE",
+            "ThirdParty/Android/Fonts/NOTICE", "ThirdParty/Android/Fonts/Roboto-OFL.txt",
             "ThirdParty/Android/Boot.md",
             "ThirdParty/Android/Kernel/COPYING", "ThirdParty/Android/Kernel/NOTICE",
             "ThirdParty/Android/Kernel/LICENSES/preferred/GPL-2.0",
@@ -171,6 +172,31 @@ class NoticeTests(unittest.TestCase):
             self.assertEqual((android / name).read_bytes().count(b"\f"), 5)
         for name in ("Kernel/LICENSES/exceptions/Linux-syscall-note", "U-Boot/Licenses/Exceptions"):
             self.assertTrue((android / name).read_bytes().endswith(b"\n\n"))
+
+    def test_font_credits_match_the_installed_faces_and_roboto_licence(self):
+        fonts = ROOT / "ThirdParty/Android/Fonts"
+        blocks = (fonts / "NOTICE").read_text(encoding="utf-8").strip().split("\n\n")
+        # Each regular file in build 17174557 has one copyright statement
+        # across all its faces. The two DroidSans names are links.
+        rows = {}
+        family = None
+        for block in blocks:
+            credit, *names = block.splitlines()
+            if credit in ("Apache License, Version 2.0", "SIL Open Font License, Version 1.1"):
+                family = "Apache" if credit.startswith("Apache") else "OFL"
+            elif family:
+                for name in names:
+                    name = name.strip()
+                    self.assertNotIn(name, rows)
+                    rows[name] = f"{family}\t{name}\t{credit}\n"
+        self.assertEqual(len(rows), 206)
+        data = "".join(sorted(rows.values())).encode()
+        self.assertEqual(hashlib.sha256(data).hexdigest(),
+                         "14901b620dbf16ae576d8aa883ef4d3678f011fd490f81a287ba998a62976d64")
+        licence = (fonts / "Roboto-OFL.txt").read_bytes()
+        roboto = licence.splitlines()[0].decode()
+        self.assertEqual(rows["Roboto-Regular.ttf"], f"OFL\tRoboto-Regular.ttf\t{roboto}\n")
+        self.assertIn(b"SIL OPEN FONT LICENSE Version 1.1", licence)
 
     def test_composer_notice_preserves_the_source_credits_and_terms(self):
         data = (ROOT / "ThirdParty/Android/Composer/NOTICE").read_bytes()
@@ -342,6 +368,7 @@ class NoticeTests(unittest.TestCase):
     def test_changed_licence_leaves_no_partial_review_or_staging_directory(self):
         for name in ("ThirdParty/Android/Protobuf/NOTICE", "ThirdParty/Android/libfuse/NOTICE",
                      "ThirdParty/Android/Composer/NOTICE", "ThirdParty/Android/FEC/NOTICE",
+                     "ThirdParty/Android/Fonts/NOTICE", "ThirdParty/Android/Fonts/Roboto-OFL.txt",
                      "ThirdParty/Android/Kernel/NOTICE", "ThirdParty/Android/U-Boot/Licenses/gpl-2.0.txt",
                      "ThirdParty/Android/Terminal/NOTICE", "ThirdParty/Android/Terminal/AVF/NOTICE",
                      "ThirdParty/Android/Terminal/Weston/COPYING", "ThirdParty/Android/Terminal/musl/COPYRIGHT",

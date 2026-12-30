@@ -1,0 +1,311 @@
+System fonts
+Android CI build 17174557, aosp_cf_arm64_only_phone-userdebug
+
+These are the copyright statements embedded in the fonts under
+/system/fonts. Keep the credits and licence texts in the Android
+notice index as well. DroidSans.ttf and DroidSans-Bold.ttf both
+link to Roboto-Regular.ttf.
+
+Apache License, Version 2.0
+See Android/GuestService/LICENSE in the notice export.
+
+Font data copyright Google 2012
+    AndroidClock.ttf
+
+Copyright (c) 2010 by Open Window. All rights reserved.
+    ComingSoon.ttf
+
+Digitized data copyright © 2007, Google Corporation.
+    DroidSansMono.ttf
+
+Copyright 2011 Google Inc. All Rights Reserved.
+    RobotoStatic-Regular.ttf
+
+SIL Open Font License, Version 1.1
+See Roboto-OFL.txt for the licence and the Roboto 3.015 credit.
+The upstream file comes from googlefonts/roboto-classic at
+91d5d3e5b81efa04a77925cc609fdcdd7ee663d1.
+
+Copyright (c) 2011 by Ralph du Carrois, with Reserved Font Name 'Carrois'
+    CarroisGothicSC-Regular.ttf
+
+Copyright 2012 The Cutive Project Authors (vern@newtypography.co.uk)
+    CutiveMono.ttf
+
+Copyright 2016 The Dancing Script Project Authors (https://github.com/googlefonts/DancingScript), with Reserved Font Name "Dancing Script".
+    DancingScript-Regular.ttf
+
+Copyright 2022 Google Inc.
+    NotoColorEmoji.ttf
+    NotoColorEmojiFlags.ttf
+
+Copyright 2014 Google Inc. All Rights Reserved.
+    NotoNaskhArabic-Bold.ttf
+    NotoNaskhArabic-Regular.ttf
+    NotoSansSyriacEastern-Regular.ttf
+    NotoSansSyriacEstrangela-Regular.ttf
+    NotoSansSyriacWestern-Regular.ttf
+    NotoSansThaana-Bold.ttf
+    NotoSansThaana-Regular.ttf
+
+Copyright 2013 Google Inc. All Rights Reserved.
+    NotoNaskhArabicUI-Bold.ttf
+    NotoNaskhArabicUI-Regular.ttf
+    NotoSansAvestan-Regular.ttf
+    NotoSansBalinese-Regular.ttf
+    NotoSansBamum-Regular.ttf
+    NotoSansBatak-Regular.ttf
+    NotoSansBrahmi-Regular.ttf
+    NotoSansBuginese-Regular.ttf
+    NotoSansBuhid-Regular.ttf
+    NotoSansCoptic-Regular.ttf
+    NotoSansCuneiform-Regular.ttf
+    NotoSansDeseret-Regular.ttf
+    NotoSansEgyptianHieroglyphs-Regular.ttf
+    NotoSansGujarati-Bold.ttf
+    NotoSansGujaratiUI-Bold.ttf
+    NotoSansGujaratiUI-Regular.ttf
+    NotoSansHanunoo-Regular.ttf
+    NotoSansKaithi-Regular.ttf
+    NotoSansKayahLi-Regular.ttf
+    NotoSansKharoshthi-Regular.ttf
+    NotoSansLepcha-Regular.ttf
+    NotoSansLimbu-Regular.ttf
+    NotoSansLinearB-Regular.ttf
+    NotoSansMandaic-Regular.ttf
+    NotoSansMeeteiMayek-Regular.ttf
+    NotoSansMongolian-Regular.ttf
+    NotoSansNKo-Regular.ttf
+    NotoSansNewTaiLue-Regular.ttf
+    NotoSansOlChiki-Regular.ttf
+    NotoSansOldTurkic-Regular.ttf
+    NotoSansPhagsPa-Regular.ttf
+    NotoSansRejang-Regular.ttf
+    NotoSansSamaritan-Regular.ttf
+    NotoSansSaurashtra-Regular.ttf
+    NotoSansSundanese-Regular.ttf
+    NotoSansSylotiNagri-Regular.ttf
+    NotoSansSymbols-Regular-Subsetted.ttf
+    NotoSansSymbols-Regular-Subsetted2.ttf
+    NotoSansTagalog-Regular.ttf
+    NotoSansTagbanwa-Regular.ttf
+    NotoSansTaiTham-Regular.ttf
+    NotoSansTaiViet-Regular.ttf
+    NotoSansUgaritic-Regular.ttf
+    NotoSansVai-Regular.ttf
+    NotoSansYi-Regular.ttf
+
+Copyright 2017-2019 Google LLC. All Rights Reserved.
+    NotoSansAdlam-VF.ttf
+
+Copyright 2018 Google Inc. All Rights Reserved.
+    NotoSansAhom-Regular.otf
+    NotoSansElbasan-Regular.otf
+    NotoSansHatran-Regular.otf
+    NotoSansJavanese-Regular.otf
+    NotoSansKhojki-Regular.otf
+    NotoSansManichaean-Regular.otf
+    NotoSansModi-Regular.ttf
+    NotoSansMro-Regular.otf
+    NotoSansMultani-Regular.otf
+    NotoSansNabataean-Regular.otf
+    NotoSansNewa-Regular.otf
+    NotoSansOldNorthArabian-Regular.otf
+    NotoSansPalmyrene-Regular.otf
+    NotoSansSharada-Regular.otf
+    NotoSansSoraSompeng-Regular.otf
+
+Copyright 2017 Google Inc. All Rights Reserved.
+    NotoSansAnatolianHieroglyphs-Regular.otf
+    NotoSansBassaVah-Regular.otf
+    NotoSansBengali-VF.ttf
+    NotoSansBengaliUI-VF.ttf
+    NotoSansBhaiksuki-Regular.otf
+    NotoSansChakma-Regular.otf
+    NotoSansLao-Bold.ttf
+    NotoSansLinearA-Regular.otf
+    NotoSansMarchen-Regular.otf
+    NotoSansMeroitic-Regular.otf
+    NotoSansMiao-Regular.otf
+    NotoSansOldPermic-Regular.otf
+    NotoSansOsage-Regular.ttf
+    NotoSansPahawhHmong-Regular.otf
+    NotoSansPauCinHau-Regular.otf
+    NotoSerifLao-Bold.ttf
+
+Copyright 2022 The Noto Project Authors (https://github.com/notofonts/armenian)
+    NotoSansArmenian-VF.ttf
+    NotoSerifArmenian-VF.ttf
+
+(c) 2014-2021 Adobe (http://www.adobe.com/), with Reserved Font Name 'Source'.
+    NotoSansCJK-Regular.ttc
+
+Copyright 2018-2022 Google LLC. All Rights Reserved.
+    NotoSansCanadianAboriginal-Regular.ttf
+
+Copyright 2012 Google Inc. All Rights Reserved.
+    NotoSansCarian-Regular.ttf
+    NotoSansCham-Bold.ttf
+    NotoSansCham-Regular.ttf
+    NotoSansCypriot-Regular.ttf
+    NotoSansGlagolitic-Regular.ttf
+    NotoSansGothic-Regular.ttf
+    NotoSansInscriptionalPahlavi-Regular.ttf
+    NotoSansInscriptionalParthian-Regular.ttf
+    NotoSansKhmerUI-Bold.ttf
+    NotoSansKhmerUI-Regular.ttf
+    NotoSansLaoUI-Bold.ttf
+    NotoSansLaoUI-Regular.ttf
+    NotoSansLisu-Regular.ttf
+    NotoSansLycian-Regular.ttf
+    NotoSansLydian-Regular.ttf
+    NotoSansOgham-Regular.ttf
+    NotoSansOldItalic-Regular.ttf
+    NotoSansOldPersian-Regular.ttf
+    NotoSansOsmanya-Regular.ttf
+    NotoSansPhoenician-Regular.ttf
+    NotoSansRunic-Regular.ttf
+    NotoSansTaiLe-Regular.ttf
+    NotoSansThaiUI-Bold.ttf
+    NotoSansThaiUI-Regular.ttf
+    NotoSerif-Bold.ttf
+    NotoSerif-BoldItalic.ttf
+    NotoSerif-Italic.ttf
+    NotoSerif-Regular.ttf
+
+Copyright 2016 Google Inc. All Rights Reserved.
+    NotoSansCherokee-Regular.ttf
+    NotoSansSinhalaUI-VF.ttf
+    NotoSerifKhmer-Bold.otf
+    NotoSerifMyanmar-Bold.otf
+    NotoSerifMyanmar-Regular.otf
+    NotoSerifThai-Bold.ttf
+
+Copyright 2022 The Noto Project Authors (https://github.com/notofonts/devanagari)
+    NotoSansDevanagari-VF.ttf
+    NotoSerifDevanagari-VF.ttf
+
+Copyright 2015 Google Inc. All Rights Reserved.
+    NotoSansDevanagariUI-VF.ttf
+    NotoSansMyanmar-Bold.otf
+    NotoSansMyanmar-Medium.otf
+    NotoSansMyanmar-Regular.otf
+    NotoSansMyanmarUI-Bold.otf
+    NotoSansMyanmarUI-Medium.otf
+    NotoSansMyanmarUI-Regular.otf
+    NotoSansOriya-Bold.ttf
+    NotoSansOriya-Regular.ttf
+    NotoSansOriyaUI-Bold.ttf
+    NotoSansOriyaUI-Regular.ttf
+
+Copyright 2022 The Noto Project Authors (https://github.com/notofonts/ethiopic)
+    NotoSansEthiopic-VF.ttf
+    NotoSerifEthiopic-VF.ttf
+
+Copyright 2019 Google LLC. All Rights Reserved.
+    NotoSansGeorgian-VF.ttf
+    NotoSansGunjalaGondi-Regular.otf
+    NotoSansMasaramGondi-Regular.otf
+    NotoSansSoyombo-VF.ttf
+    NotoSansWancho-Regular.otf
+    NotoSerifDogra-Regular.ttf
+    NotoSerifGeorgian-VF.ttf
+
+Copyright 2020 Google Inc. All Rights Reserved.
+    NotoSansGrantha-Regular.ttf
+    NotoSansMedefaidrin-VF.ttf
+    NotoSansTakri-VF.ttf
+    NotoSerifNyiakengPuachueHmong-VF.ttf
+    NotoSerifYezidi-VF.ttf
+
+Copyright 2022 The Noto Project Authors (https://github.com/notofonts/gujarati)
+    NotoSansGujarati-Regular.ttf
+    NotoSerifGujarati-VF.ttf
+
+Copyright 2022 The Noto Project Authors (https://github.com/notofonts/gurmukhi)
+    NotoSansGurmukhi-VF.ttf
+    NotoSerifGurmukhi-VF.ttf
+
+Copyright 2019 Google Inc. All Rights Reserved.
+    NotoSansGurmukhiUI-VF.ttf
+    NotoSansHanifiRohingya-Regular.otf
+    NotoSansTifinagh-Regular.otf
+    NotoSerifBengali-VF.ttf
+
+Copyright 2024 The Noto Project Authors (https://github.com/notofonts/hebrew)
+    NotoSansHebrew-Bold.ttf
+    NotoSansHebrew-Regular.ttf
+
+Copyright 2011 Google Inc. All Rights Reserved.
+    NotoSansImperialAramaic-Regular.ttf
+    NotoSansOldSouthArabian-Regular.ttf
+    NotoSansShavian-Regular.ttf
+    NotoSansThai-Bold.ttf
+    NotoSansThai-Regular.ttf
+
+Copyright 2022 The Noto Project Authors (https://github.com/notofonts/kannada)
+    NotoSansKannada-VF.ttf
+    NotoSansKannadaUI-VF.ttf
+    NotoSerifKannada-VF.ttf
+
+Copyright 2022 The Noto Project Authors (https://github.com/notofonts/khmer)
+    NotoSansKhmer-VF.ttf
+    NotoSerifKhmer-Regular.ttf
+
+Copyright 2022 The Noto Project Authors (https://github.com/notofonts/lao)
+    NotoSansLao-Regular.ttf
+    NotoSerifLao-Regular.ttf
+
+Copyright 2022 The Noto Project Authors (https://github.com/notofonts/malayalam)
+    NotoSansMalayalam-VF.ttf
+    NotoSansMalayalamUI-VF.ttf
+    NotoSerifMalayalam-VF.ttf
+
+Copyright 2022 The Noto Project Authors (https://github.com/notofonts/sinhala)
+    NotoSansSinhala-VF.ttf
+    NotoSerifSinhala-VF.ttf
+
+Copyright 2022 The Noto Project Authors (https://github.com/notofonts/tamil)
+    NotoSansTamil-VF.ttf
+    NotoSansTamilUI-VF.ttf
+    NotoSerifTamil-VF.ttf
+
+Copyright 2022 The Noto Project Authors (https://github.com/notofonts/telugu)
+    NotoSansTelugu-VF.ttf
+    NotoSansTeluguUI-VF.ttf
+    NotoSerifTelugu-VF.ttf
+
+Copyright 2020 Google LLC. All Rights Reserved.
+    NotoSansWarangCiti-Regular.otf
+
+© 2017-2023 Adobe (http://www.adobe.com/).
+    NotoSerifCJK-Regular.ttc
+
+Copyright 2016-2021 Google LLC. All Rights Reserved.
+    NotoSerifHebrew-Bold.ttf
+
+Copyright 2022 The Noto Project Authors (https://github.com/notofonts/hebrew)
+    NotoSerifHebrew-Regular.ttf
+
+Copyright 2023 The Noto Project Authors (https://github.com/notofonts/hentaigana)
+    NotoSerifHentaigana.ttf
+
+Copyright 2022 The Noto Project Authors (https://github.com/notofonts/thai)
+    NotoSerifThai-Regular.ttf
+
+Copyright 2018 Google LLC. All Rights Reserved.
+    NotoSerifTibetan-VF.ttf
+
+Copyright 2011 The Roboto Project Authors (https://github.com/googlefonts/roboto-classic)
+    Roboto-Regular.ttf
+
+Copyright 2017 The Roboto Flex Project Authors (https://github.com/TypeNetwork/Roboto-Flex)
+    RobotoFlex-Regular.ttf
+
+Copyright 2010, 2012, 2014 Adobe Systems Incorporated (http://www.adobe.com/), with Reserved Font Name ‘Source’.
+    SourceSansPro-Bold.ttf
+    SourceSansPro-BoldItalic.ttf
+    SourceSansPro-Italic.ttf
+    SourceSansPro-Regular.ttf
+    SourceSansPro-SemiBold.ttf
+    SourceSansPro-SemiBoldItalic.ttf
