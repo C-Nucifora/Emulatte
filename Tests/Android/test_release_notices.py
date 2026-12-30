@@ -156,6 +156,7 @@ class NoticeTests(unittest.TestCase):
             "ThirdParty/Android/U-Boot/Licenses/Exceptions", "ThirdParty/Android/U-Boot/Licenses/gpl-2.0.txt",
             "ThirdParty/Android/U-Boot/Licenses/bsd-2-clause.txt", "ThirdParty/Android/U-Boot/Licenses/bsd-3-clause.txt",
             "ThirdParty/Android/U-Boot/Licenses/lgpl-2.1.txt", "ThirdParty/Android/U-Boot/Licenses/mit.txt",
+            "ThirdParty/Android/U-Boot/dtc/BSD-2-Clause", "ThirdParty/Android/U-Boot/dtc/README.license",
             "ThirdParty/Android/U-Boot/libxbc/COPYING", "ThirdParty/Android/U-Boot/NOTICE")}
         expected["webview-credits.bin"] = CREDITS
         self.assertEqual({p.relative_to(output).as_posix() for p in output.rglob("*") if p.is_file()},
@@ -349,6 +350,18 @@ class NoticeTests(unittest.TestCase):
         self.assertEqual(hashlib.sha256(notice).hexdigest(),
                          "66513d79868f01529373e08e424efcdb5936426a03919ec42c607f167107264c")
 
+    def test_bootloader_credits_cover_the_linked_libraries(self):
+        root = ROOT / "ThirdParty/Android/U-Boot"
+        data = (root / "NOTICE").read_bytes()
+        self.assertIn(b"boot/android_bootloader.c\ncmd/boot_android.c\n", data)
+        self.assertIn(b"lib/lz4_wrapper.c\n\n// SPDX-License-Identifier: GPL 2.0+ OR BSD-3-Clause\n"
+                      b"/*\n * Copyright 2015 Google Inc.", data)
+        self.assertIn(b"Copyright (C) 1995-1998 Mark Adler", data.split(b"\nlib/crc32.c\n")[1])
+        dtc = data.split(b"\nplatform/external/dtc at ")[1]
+        self.assertIn(b"Copyright 2012 Kim Phillips, Freescale Semiconductor.", dtc)
+        self.assertIn(b"dtc/BSD-2-Clause", dtc)
+        self.assertIn(b"COPYRIGHT HOLDER", (root / "dtc/BSD-2-Clause").read_bytes())
+
     def test_supplemental_notices_require_a_new_directory_outside_the_image_and_checkout(self):
         images = self.fs / "images"
         images.mkdir()
@@ -378,6 +391,7 @@ class NoticeTests(unittest.TestCase):
                      "ThirdParty/Android/Microdroid/LLVM/NOTICE",
                      "ThirdParty/Android/Terminal/Rust/crates/NOTICE",
                      "ThirdParty/Android/Terminal/Rust/compiler-builtins/LICENSE.txt",
+                     "ThirdParty/Android/U-Boot/dtc/BSD-2-Clause", "ThirdParty/Android/U-Boot/dtc/README.license",
                      "ThirdParty/Android/U-Boot/NOTICE", "ThirdParty/Android/U-Boot/libxbc/COPYING"):
             self.assertIn(name, notices.SUPPLEMENTS)
             with self.subTest(name=name), patch.dict(notices.SUPPLEMENTS, {name: "0" * 64}):

@@ -89,6 +89,7 @@ lib/libavb/avb_rsa.h
 Licence text in Licenses/bsd-2-clause.txt
 
 boot/android_bootloader.c
+cmd/boot_android.c
 drivers/fastboot/fb_command.c
 drivers/fastboot/fb_getvar.c
 include/android_bootloader.h
@@ -478,6 +479,22 @@ net/dns.c
  * this stuff is worth it, you can buy me a beer in return.
  */
 
+Licence texts in Licenses/gpl-2.0.txt and Licenses/bsd-3-clause.txt
+
+lib/lz4_wrapper.c
+
+// SPDX-License-Identifier: GPL 2.0+ OR BSD-3-Clause
+/*
+ * Copyright 2015 Google Inc.
+ */
+
+include/u-boot/lz4.h
+
+/* SPDX-License-Identifier: GPL-2.0+ */
+/*
+ * Copyright 2019 Google LLC
+ */
+
 lib/lz4.c
 
 // SPDX-License-Identifier: GPL 2.0+ OR BSD-2-Clause
@@ -508,6 +525,27 @@ lib/lz4.c
  * You can contact the author at :
  *	- LZ4 homepage : http://www.lz4.org
  *	- LZ4 source repository : https://github.com/lz4/lz4
+ */
+
+include/u-boot/crc.h
+
+/* SPDX-License-Identifier: GPL-2.0+ */
+/*
+ * (C) Copyright 2009
+ * Marvell Semiconductor <www.marvell.com>
+ * Written-by: Prafulla Wadaskar <prafulla@marvell.com>
+ */
+
+lib/crc32.c
+
+/*
+ * This file is derived from crc32.c from the zlib-1.1.3 distribution
+ * by Jean-loup Gailly and Mark Adler.
+ */
+
+/* crc32.c -- compute the CRC-32 of a data stream
+ * Copyright (C) 1995-1998 Mark Adler
+ * For conditions of distribution and use, see copyright notice in zlib.h
  */
 
 include/u-boot/zlib.h
@@ -622,19 +660,25 @@ lib/zlib/adler32.c
 
 platform/external/dtc at 6ab7e35a241f6b1513c4701c66fe479ab040eafb
 
-Licence texts in Licenses/gpl-2.0.txt and Licenses/bsd-2-clause.txt
+Licence texts in Licenses/gpl-2.0.txt and dtc/BSD-2-Clause
+See dtc/README.license for the choice of terms for libfdt.
 
 libfdt/fdt.c
-libfdt/fdt.h
 libfdt/fdt_ro.c
 libfdt/fdt_rw.c
 libfdt/fdt_strerror.c
 libfdt/libfdt.h
-libfdt/libfdt_env.h
 libfdt/libfdt_internal.h
 
 SPDX-License-Identifier: (GPL-2.0-or-later OR BSD-2-Clause)
 Copyright (C) 2006 David Gibson, IBM Corporation.
+
+libfdt/fdt.h
+libfdt/libfdt_env.h
+
+SPDX-License-Identifier: (GPL-2.0-or-later OR BSD-2-Clause)
+Copyright (C) 2006 David Gibson, IBM Corporation.
+Copyright 2012 Kim Phillips, Freescale Semiconductor.
 
 libfdt/fdt_addresses.c
 

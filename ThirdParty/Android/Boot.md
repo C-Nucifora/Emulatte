@@ -110,8 +110,14 @@ identified from the map, source headers and build rules.
   also list `include/search.h`, `include/bcd.h` and `include/u-boot/sha1.h`.
   Review the header terms, GPL conversion and relinking options.
 - The [device tree library](https://android.googlesource.com/platform/external/dtc/+/6ab7e35a241f6b1513c4701c66fe479ab040eafb/libfdt/fdt.c#1)
-  offers GPLv2 or later or BSD two-clause terms. U-Boot imports it from
-  a separate project.
+  comes from the device tree compiler project. Its [licence guide](U-Boot/dtc/README.license)
+  offers GPLv2 or later or the project's own [BSD two-clause text](U-Boot/dtc/BSD-2-Clause).
+  The GPLv2 text matches U-Boot's copy. The link map includes code from
+  `fdt.c`, `fdt_ro.c`, `fdt_rw.c`, `fdt_strerror.c` and `fdt_addresses.c`.
+- The [LZ4 wrapper](https://android.googlesource.com/platform/external/u-boot/+/9d63f7b17f6915f6fccf9f7941df675449466b27/lib/lz4_wrapper.c#1)
+  offers GPLv2 or later or BSD three-clause terms. The decoder it includes
+  offers GPLv2 or later or BSD two-clause terms. The [CRC32 implementation](https://android.googlesource.com/platform/external/u-boot/+/9d63f7b17f6915f6fccf9f7941df675449466b27/lib/crc32.c#1)
+  credits Mark Adler and refers to the zlib terms in `include/u-boot/zlib.h`.
 
 Use the [bootloader build manifest](https://ci.android.com/builds/submitted/16106771/u-boot_crosvm_aarch64/1/raw/manifest_16106771.xml)
 for the external sources and the [ARM64 build rules](https://android.googlesource.com/platform/external/u-boot/+/9d63f7b17f6915f6fccf9f7941df675449466b27/BUILD.bazel#15)

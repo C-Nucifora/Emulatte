@@ -42,7 +42,7 @@ SUPPLEMENTS = {
     "ThirdParty/Android/FEC/NOTICE": "3af1b50a5cd19f0d8e02bf9f6f958f38c2939668f563770aaf55e79f68170066",
     "ThirdParty/Android/Fonts/NOTICE": "275b679558f5c27050c22fd73907eca97bbda96887002b1425385d102da68232",
     "ThirdParty/Android/Fonts/Roboto-OFL.txt": "061402327a96aadb0bfb694a960ed289ecd38d383e396243831ab81feb109c41",
-    "ThirdParty/Android/Boot.md": "7c003519fa6fd7e33d4741a6b34ef07eef1de8386c8276fea7c09afd103df527",
+    "ThirdParty/Android/Boot.md": "82141ba6b0682d43326a653b83a2d5598be885ce7d78c1ed772a37c4f35e3151",
     "ThirdParty/Android/Kernel/COPYING": "fb5a425bd3b3cd6071a3a9aff9909a859e7c1158d54d32e07658398cd67eb6a0",
     "ThirdParty/Android/Kernel/LICENSES/exceptions/Linux-syscall-note":
         "8e378ab93586eb55135d3bc119cce787f7324f48394777d00c34fa3d0be3303f",
@@ -84,8 +84,10 @@ SUPPLEMENTS = {
     "ThirdParty/Android/U-Boot/Licenses/bsd-3-clause.txt": "e27a3e87706b3aa5ff2e50eaafe2e6ed5397fbf2d7679eaf444a6d000518a3a6",
     "ThirdParty/Android/U-Boot/Licenses/lgpl-2.1.txt": LGPL21_SHA256,
     "ThirdParty/Android/U-Boot/Licenses/mit.txt": "bd53240dd357ae51323b0522fa033d79e1d947178bc4811f8a02101d30855946",
+    "ThirdParty/Android/U-Boot/dtc/BSD-2-Clause": "6313108c23efffa36948f8b2cff1560a5935373b527b0e1a837cc77e6ed1bacd",
+    "ThirdParty/Android/U-Boot/dtc/README.license": "78e1e1ce5728a990d59c7de61d4741c49185d5129daf783b386380a214328d68",
     "ThirdParty/Android/U-Boot/libxbc/COPYING": APACHE_SHA256,
-    "ThirdParty/Android/U-Boot/NOTICE": "ef85210aa770966bc141f01b842a2d743b30d9d8febf7f1f65a04b4c01ea2f07",
+    "ThirdParty/Android/U-Boot/NOTICE": "f76853082f865bf9719e76d1d51e0301c028b605429d83aa60b10698a5c66659",
 }
 
 

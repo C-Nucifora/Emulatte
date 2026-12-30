@@ -77,6 +77,8 @@ class SourceExportTests(unittest.TestCase):
         self.assertTrue(os.access(self.output / "uboot/u-boot/Makefile", os.X_OK))
         self.assertIn("ThirdParty/Android/Kernel/NOTICE", report["buildFilesAndNotices"])
         self.assertIn("ThirdParty/Android/U-Boot/NOTICE", report["buildFilesAndNotices"])
+        self.assertIn("ThirdParty/Android/U-Boot/dtc/README.license", report["buildFilesAndNotices"])
+        self.assertIn("ThirdParty/Android/U-Boot/dtc/BSD-2-Clause", report["buildFilesAndNotices"])
         self.assertIn("Android/Image/remix/inputs.ini", report["buildFilesAndNotices"])
         for name in ("rebuild_phone_kernel", "rebuild_avf_kernels", "rebuild_uboot", "compare_phone_build"):
             command = [sys.executable, "-EB", f"Android/Image/release/{name}.py", "--help"]
