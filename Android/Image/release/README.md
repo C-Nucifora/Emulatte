@@ -890,6 +890,32 @@ that a renamed and rebuilt program is absent. Review the source inputs,
 licences and notices separately. This check does not sign images, change
 the upgrade policy or authorise distribution.
 
+### Check display composer inputs
+
+Use [composer_inputs.py](composer_inputs.py) to check which files the
+compiler read against the [composer credits](../../../ThirdParty/Android/Composer/NOTICE).
+Keep the dependency records from a single build and use its original
+compilation directory as the root. For example, after running
+`ninja -t deps` on the ARM64 composer objects and saving its output, run
+
+```sh
+python3 -B Android/Image/release/composer_inputs.py \
+  --aosp-root "$ANDROID_BUILD_TOP" --ninja-deps "$REVIEW/composer.deps"
+```
+
+The standalone builder normally discards its intermediate files.
+For a separate review build, pass `-MD -MF <object>.d` to Clang for
+each native object under `out/obj` and keep the files before cleanup.
+Use `--depfile "$REVIEW"/*.d` in place of `--ninja-deps` for the saved
+files. Check the service hash against [inputs.ini](../composer/inputs.ini).
+
+The report lists each path with an individual credit under `listed`.
+For each `unlisted` path it names the objects that used it, the pinned
+directory and whether that directory appears in the
+[project table](../../../Docs/Licences.md#code-in-the-patched-composer).
+Review these paths alongside project notices and linker output. A header
+can appear in many dependency records without contributing any code.
+
 ### Compare VNDK libraries with the pinned binaries
 
 Extract the four VNDK modules from one image into a new directory. Set

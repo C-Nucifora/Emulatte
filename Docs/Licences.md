@@ -185,6 +185,15 @@ The [composer supplement](../ThirdParty/Android/Composer/NOTICE) preserves the o
 - Our patch is Apache-2.0.
 - The other libraries in the composer's APEX module are Google's unchanged binaries.
 
+We [checked the Clang dependency records](../Android/Image/release/README.md#check-display-composer-inputs)
+for 186 native objects in a standalone build of the patched service.
+The service matched the pinned binary byte for byte. Of 1,797 distinct
+input paths, 39 had individual credits in the supplement. The other
+1,758 included 114 generated files and 908 files under the Clang pin.
+Every path outside the pinned trees was generated. These counts measure
+compiler inputs. Project notices can cover many paths, and the linker
+can discard unused code.
+
 ### Kernel and modules
 
 The version string identifies the source.
