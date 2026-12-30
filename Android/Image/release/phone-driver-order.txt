@@ -1,0 +1,51 @@
+ambakmi.ko 2 0 1
+armmmci.ko 3 0 1 2
+btintel.ko 1 2 0
+btrtl.ko 2 0 1
+btusb.ko 1 2 0
+cfg80211.ko 2 0 4 1 8 3 11 9 10 12 13 15 14 16 17 18 19 20 5 6 7
+clk-vexpress-osc.ko 1 2 0
+drm_dma_helper.ko 2 3 0 1
+dummy-cpufreq.ko 2 0 1
+dummy_hcd.ko 2 0 1
+failover.ko 2 0 1
+goldfish_battery.ko 2 0 1
+gs_usb.ko 2 0 1
+hci_vhci.ko 1 2 0
+kfifo_buf.ko 2 0 1
+mac80211.ko 19 0 4 2 3 1 5 6 7 8 9 11 12 13 14 15 16 17 18 21 20 22 24 23 34 33 25 26 27 28 30 29 36 31 32 39 35 37 38 40 41 42 43 10 44
+mac80211_hwsim.ko 2 0 1
+mt76-usb.ko 3 0 1 2
+mt76.ko 16 0 3 1 7 5 6 2 8 12 10 11 13 14 15 4 9
+mt76x0-common.ko 5 0 1 3 2 4
+mt76x02-lib.ko 12 0 2 1 3 4 6 7 9 10 5 11 8
+mt76x02-usb.ko 3 0 1 2
+mt76x0u.ko 3 0 1 2
+mt76x2-common.ko 6 0 4 1 2 3 5
+mt76x2u.ko 7 0 2 3 1 4 5 6
+nd_virtio.ko 1 2 0
+net_failover.ko 2 0 1
+pkvm_iommu_temp.ko 3 0 1 2
+pl111_drm.ko 5 1 0 2 3 4
+psmouse.ko 10 0 3 1 5 2 6 4 7 8 9
+pulse8-cec.ko 1 2 0
+rtc-test.ko 2 0 1
+scmi_iio.ko 1 2 0
+snd-aloop.ko 2 0 1
+system_heap.ko 2 0 1
+usbip-core.ko 3 0 1 2
+v4l2-tpg.ko 3 0 1 2
+vexpress-config.ko 2 0 1
+vexpress-sysreg.ko 2 0 1
+vhci-hcd.ko 5 0 1 3 4 2
+virt_wifi.ko 2 0 1
+virtio-gpu.ko 15 0 1 2 3 4 5 6 8 11 10 9 13 12 14 7
+virtio-rng.ko 2 0 1
+virtio_dma_buf.ko 2 0 1
+virtio_input.ko 1 2 0
+virtio_mmio.ko 1 2 0
+virtio_net.ko 2 0 1
+virtio_pmem.ko 1 2 0
+virtio_snd.ko 9 1 0 6 2 3 4 5 7 8
+vivid.ko 20 0 1 3 5 18 2 7 9 8 10 11 12 13 14 16 15 17 19 4 6
+vkms.ko 10 0 1 4 2 9 5 7 8 3 6

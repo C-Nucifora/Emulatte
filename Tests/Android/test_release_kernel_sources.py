@@ -80,7 +80,10 @@ class SourceExportTests(unittest.TestCase):
         self.assertIn("ThirdParty/Android/U-Boot/dtc/README.license", report["buildFilesAndNotices"])
         self.assertIn("ThirdParty/Android/U-Boot/dtc/BSD-2-Clause", report["buildFilesAndNotices"])
         self.assertIn("Android/Image/remix/inputs.ini", report["buildFilesAndNotices"])
-        for name in ("rebuild_phone_kernel", "rebuild_avf_kernels", "rebuild_uboot", "compare_phone_build"):
+        for name in ("phone-driver-order.txt", "pahole-order.patch"):
+            self.assertIn(f"Android/Image/release/{name}", report["buildFilesAndNotices"])
+        for name in ("rebuild_phone_kernel", "rebuild_avf_kernels", "rebuild_uboot", "compare_phone_build",
+                     "replay_phone_drivers"):
             command = [sys.executable, "-EB", f"Android/Image/release/{name}.py", "--help"]
             subprocess.run(command, cwd=self.output, stdout=subprocess.DEVNULL, check=True)
 

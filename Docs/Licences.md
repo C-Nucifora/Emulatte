@@ -248,7 +248,18 @@ we traced 22 references in `mlme.c` to equivalent local and kernel
 for `cfg80211_get_drvinfo` and the kernel's prototype for `dev_hold`
 let us match the graphs after merging six duplicate function prototypes
 and three pointer records. This explains the difference in record counts.
-The release check still reports `unresolved` for the original metadata.
+The standard build comparison reports `unresolved` for that driver.
+
+On 30 December 2026 we [replayed the device driver build](../Android/Image/release/README.md#replay-the-device-driver-build)
+from both sets of local objects. Android's pahole 1.27 and a build from
+its pinned sources first reproduced the same shorter Wi-Fi module. We
+then changed only how the DWARF loader schedules the 317 compilation
+units. All 51 drivers matched Android byte for byte in both runs,
+8,266,048 bytes in total. The 2,208,496-byte Wi-Fi driver now had all
+5,561 type records. Its SHA-256 was
+`2b6712370f3ee92e57803e3b5ac7e01deec2ae9eb3a1742ee7314ee993422276`.
+We separately checked all 169 installed module paths in the image signed
+with test keys against the original target files.
 
 The module hashes in Android CI's [system](https://ci.android.com/builds/submitted/17174557/aosp_cf_arm64_only_phone-userdebug/1/raw/installed-files-system_dlkm.json), [vendor](https://ci.android.com/builds/submitted/17174557/aosp_cf_arm64_only_phone-userdebug/1/raw/installed-files-vendor_dlkm.json) and [ramdisk](https://ci.android.com/builds/submitted/17174557/aosp_cf_arm64_only_phone-userdebug/1/raw/installed-files-vendor-ramdisk.json) lists also match the build records. The [generic kernel build](https://ci.android.com/builds/submitted/16041044/kernel_aarch64/1/raw/multiple.intoto.jsonl) accounts for 105 system copies and eight in the ramdisk. The [virtual-device build](https://ci.android.com/builds/submitted/16041044/kernel_virt_aarch64/1/raw/multiple.intoto.jsonl) accounts for 44 vendor copies and 12 in the ramdisk. This compares the recorded hashes. We have not verified the signatures on those records.
 

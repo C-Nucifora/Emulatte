@@ -32,6 +32,7 @@ BUILD_FILES = (
     "composer/inputs.py", "release/README.md", "release/phone-kernel.txt",
     "release/rebuild_phone_kernel.py", "release/phone_tools.py", "release/rebuild_avf_kernels.py",
     "release/rebuild_uboot.py", "release/compare_phone_build.py", "release/module_btf.py",
+    "release/replay_phone_drivers.py", "release/phone-driver-order.txt", "release/pahole-order.patch",
     "release/compare.py", "release/engine.py", "release/kernel.py", "release/services.py",
     "release/target.py", "release/virtualization.py",
     "remix/inputs.ini", "remix/composer.py", "remix/images.py", "remix/overlay_values.py",

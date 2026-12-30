@@ -1,0 +1,42 @@
+Android external/dwarves 1.27, GPL-2.0-only
+Modified by Emulatte contributors, 30 December 2026
+
+--- a/dwarf_loader.c
++++ b/dwarf_loader.c
+@@ -3500,0 +3501,36 @@ static int dwarf_cus__threaded_process_cus(struct dwarf_cus *dcus)
++	/* Emulatte, 30 December 2026. Replay one CU per encoder in a known
++	 * order. Leave BTF generation, merging and deduplication to pahole. */
++	const char *plan = getenv("EMULATTE_CU_ORDER");
++	if (plan) {
++		int count = dcus->conf->nr_jobs;
++		Dwarf_Die storage[count + 1], *dies[count + 1];
++		struct dwarf_cu *units[count + 1];
++		uint8_t pointer_size, offset_size;
++
++		if (!dcus->conf->threads_collect)
++			return EINVAL;
++		for (i = 0; i <= count; ++i) {
++			res = dwarf_cus__nextcu(dcus, &units[i], &storage[i], &dies[i],
++						&pointer_size, &offset_size);
++			if (i == count ? res != 1 : (res || !dies[i]))
++				return EINVAL;
++		}
++		for (i = 0; i < count; ++i) {
++			char *end;
++			unsigned long id = strtoul(plan, &end, 10);
++			if (end == plan || id >= count || !dies[id] ||
++			    *end != (i + 1 == count ? '\0' : ','))
++				return EINVAL;
++			plan = end + 1;
++			res = dwarf_cus__process_cu(dcus, dies[id], units[id]->cu, thread_data[i]);
++			if (res == DWARF_CB_ABORT)
++				return EINVAL;
++			dies[id] = NULL;
++		}
++		if (dcus->conf->thread_exit) {
++			for (i = 0; i < count; ++i)
++				if (dcus->conf->thread_exit(dcus->conf, thread_data[i]))
++					return EINVAL;
++		}
++		return dcus->conf->threads_collect(dcus->conf, count, thread_data, dcus->error);
++	}

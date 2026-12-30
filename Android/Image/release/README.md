@@ -563,7 +563,9 @@ Keep the output private. Kbuild generates a fresh module signing key in
 `$GKI/certs/signing_key.pem`. Never publish it or use it for a release.
 The [comparison below](#compare-a-phone-kernel-build) needs only the public
 certificate. Our build matched the kernel outside its certificate and
-build ID. The Wi-Fi module still has [eight fewer type records](../../../Docs/Licences.md#kernel-and-modules).
+build ID. The standard build gives the Wi-Fi module eight fewer type
+records. A [separate rebuild](#replay-the-device-driver-build) reproduced
+all 51 virtual-device drivers byte for byte.
 
 ### Compare a phone kernel build
 
@@ -609,6 +611,58 @@ metadata. An invalid input or other binary difference stops the comparison
 with an error. Exit 0 allows the first three results. Use [the release
 check](#check-the-kernel-and-modules) to verify the actual installed files.
 It still requires all original hashes.
+
+### Replay the device driver build
+
+Use this optional [offline check](replay_phone_drivers.py) to investigate
+the device modules that differ in BTF. It relinks each driver from the
+original object files in `$out`. It leaves the two build trees and the
+standard comparison report unchanged. It needs no private key.
+
+Use the x86-64 Linux setup above, GNU patch, the completed phone build
+and the original `TARGET_FILES` ZIP. Fetch these two source trees from
+the [manifest for Android's host tools](https://android.googlesource.com/kernel/prebuilts/build-tools/+/484fbc79adb06e140839221736e08bd5939db17e/manifest.xml).
+The source export includes the diagnostic, [patch](pahole-order.patch)
+and [compilation orders](phone-driver-order.txt). Supply these two extra
+tool sources separately.
+
+```bash
+set -euo pipefail
+sources="$WORK/driver-tools"
+mkdir "$sources"
+for entry in dwarves:bd664d9efa0826ade58e5cd68da92c2961dcd5dc \
+             libbpf:4da3600e7890ac8761bb10c45e0da18c2e61dce0; do
+    name=${entry%:*}
+    mkdir "$sources/$name"
+    url="https://android.googlesource.com/platform/external/$name/+archive/${entry#*:}.tar.gz"
+    curl --proto '=https' --proto-redir '=https' -fLsS "$url" | tar -xz -C "$sources/$name"
+done
+```
+
+Run offline from the checkout or the exported directory.
+
+```sh
+python3 -B Android/Image/release/replay_phone_drivers.py \
+    "$WORK" "$out" "$sources" "$TARGET_FILES" > "$WORK/driver-replay.json"
+```
+
+The tool verifies the phone inputs and both extra Git trees. It builds
+pahole 1.27 with a change to how the DWARF loader schedules work. With
+that change disabled, the new tool and Android's prebuilt must reproduce
+the same Wi-Fi module with `--reproducible_build`.
+
+Each row in the order file lists a module and the zero-based positions
+of its compilation units in the linked ELF. The first unit starts the
+primary encoder. Each other unit gets its own encoder. To find matching
+orders we compared the sequence of function names in Android's BTF with
+the symbols in the local object files, then tried different positions
+for units with few or no functions. Several orders can produce identical
+bytes, so this cannot tell us which one Android used.
+
+The diagnostic runs the original BTF encoder, resolves type IDs and strips
+debug sections. It compares the result with every installed copy in the
+target files. Any byte difference fails the command. It reports the
+driver sizes, paths and SHA-256 hashes and discards the temporary binaries.
 
 ### Rebuild both nested kernels
 
