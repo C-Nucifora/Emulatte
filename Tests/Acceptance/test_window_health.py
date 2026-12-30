@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 with patch.object(sys, "path", [str(Path(__file__).resolve().parents[1]), *sys.path]):
-    from UISmoke.run import display_ready, full_screen_ready, observations
+    from UISmoke.run import display_ready, full_screen_ready, matches_window, observations
 
 
 class WindowHealthTests(unittest.TestCase):
@@ -33,6 +33,18 @@ class WindowHealthTests(unittest.TestCase):
     def test_a_picture_can_have_a_keyboard_hint_or_no_text(self):
         self.assertTrue(display_ready([]))
         self.assertTrue(display_ready(["Lime", "Click inside this window to type"]))
+
+    def test_resizing_or_leaving_full_screen_needs_the_same_single_window(self):
+        original = dict(title="Plum", bundle="org.example.plum", window=372, count=1)
+
+        def visible(row):
+            return matches_window(row, "Plum", "org.example.plum", original)
+
+        self.assertTrue(visible(dict(original, frame=[1024, 768])))
+        for changed in (dict(count=0), dict(count=2), dict(window=390, frame=[1024, 44]),
+                        dict(window=393), dict(title="Lime"), dict(bundle="org.example.lime")):
+            with self.subTest(changed=changed):
+                self.assertFalse(visible(dict(original, **changed)))
 
     def test_full_screen_title_bar_cannot_replace_the_app_window(self):
         window = dict(pid=19300, title="Plum", window=372)

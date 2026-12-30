@@ -49,6 +49,12 @@ def display_ready(shown):
     return not any(text.startswith(blocked) or "trying again" in text for text in shown)
 
 
+def matches_window(row, label, bundle, expected=None):
+    """A matching title alone can be the separate title bar on a Space transition."""
+    return (row["count"] == 1 and row["title"] == label and row["bundle"] == bundle
+            and (expected is None or row["window"] == expected["window"]))
+
+
 def full_screen_ready(tool, window):
     # AppKit can put a separate title bar above the screen. Find the original
     # window by number. The AX driver requires a single full-screen window.
@@ -473,8 +479,8 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
             plum, lime = inspect("Plum", "Lime")
             print("Always on Top", state, "Plum floating", plum.get("floating"),
                   "Lime", lime.get("floating"))
-            return (state == expected and plum.get("floating") is enabled
-                    and lime.get("floating") is False)
+            return (state == expected and visible("Plum", plum) and visible("Lime", lime)
+                    and plum.get("floating") is enabled and lime.get("floating") is False)
 
         wait(f"Always on Top {expected} with matching window levels", matches)
 
@@ -502,16 +508,16 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
     def texts(label, *, presence=False):
         return json.loads(tool("texts", running[label].pid, presence=presence))
 
-    def visible(label, row):
-        return row["count"] == 1 and row["title"] == label and row["bundle"] == bundles[label]
+    def visible(label, row, expected=None):
+        return matches_window(row, label, bundles[label], expected)
 
-    def healthy(label, row):
-        if not visible(label, row):
+    def healthy(label, row, expected=None):
+        if not visible(label, row, expected):
             return False
         shown = json.loads(tool("window-texts", row["pid"], label))
         return display_ready(shown)
 
-    def presented(label, *, full_screen=None):
+    def presented(label, *, window=None, full_screen=False):
         # Hiding a ring-backed window clears the input size, even though its old
         # picture remains visible. Editing requires a frame from the new layout.
         pid = running[label].pid
@@ -521,8 +527,8 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
                  lambda: tool("hid", "focused", pid) == "yes"
                  and observations.command_state(tool, pid, "Game", "Edit Game Controls…") == "enabled off")
         wait(f"{label} shows its picture",
-             lambda: full_screen_ready(tool, full_screen) if full_screen is not None
-             else healthy(label, inspect(label)[0]))
+             lambda: full_screen_ready(tool, window) if full_screen
+             else healthy(label, inspect(label)[0], window))
 
     def subscribed(port, cursor):
         return observations.subscription(events(), port, cursor)
@@ -872,7 +878,7 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
         if not observations.since(events, before_resize, lambda e: e.get("command") == final):
             return None
         row, = inspect("Plum")
-        if visible("Plum", row) and row["frame"] == [old_width + dx, old_height + dy]:
+        if visible("Plum", row, rows[1]) and row["frame"] == [old_width + dx, old_height + dy]:
             return row
 
     resized = wait("Final display and window size", resize_complete)
@@ -1189,7 +1195,7 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
                                                       entering=entering)
 
             wait("Plum entered full screen" if entering else "Plum left full screen", changed)
-            presented("Plum", full_screen=windows["Plum"] if entering else None)
+            presented("Plum", window=windows["Plum"], full_screen=entering)
 
         change_space(True)
         wait("Always on Top disabled and checked in full screen",
@@ -1216,7 +1222,8 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
             row, = inspect("Plum")
             latest = next((line for line in reversed(commands()[start_mode:])
                            if line.startswith(prefix)), None)
-            return row.get("frame") == [w, h + title_pixels] and latest == f"{prefix}{w} {h} 60"
+            return (visible("Plum", row, windows["Plum"]) and row["frame"] == [w, h + title_pixels]
+                    and latest == f"{prefix}{w} {h} 60")
 
         def checked_size(locked):
             states = sizes()
