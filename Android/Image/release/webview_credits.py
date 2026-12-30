@@ -1,14 +1,16 @@
 #!/usr/bin/env -S python3 -B
 """Verify and report WebView credits from Android build 17174557 offline.
 
-Requires the brotli Python module or command. The JSON report covers the
-credits only. APK signatures and licence coverage need separate checks.
+Requires the brotli Python module or command. Optionally compare the APK
+payload with the AOSP prebuilt. Check signatures and licence coverage separately.
 Treat the optional output as untrusted HTML bytes. Do not render them.
 """
 
 import argparse
 import hashlib
+from io import BytesIO
 import json
+import os
 from pathlib import Path
 import re
 import stat
@@ -18,7 +20,11 @@ import sys
 from zipfile import BadZipFile, ZipFile
 from zlib import error as ZlibError
 
+import sdk_payload
+
 # AOSP external/chromium-webview d623e7b66d22, 149.0.7827.5/arm64/webview.apk.
+PREBUILT_SHA256 = "61017c2a3ca20fb7018ae72a5a9303d31bc9c151848bda9d09bc132617049b95"
+
 # Chromium's build/android/gyp/write_build_config.py appends +package_name+.
 # Signing changes the APK. Pin the pack shared by the original and guest.
 PAK = "assets/resources.pak+com.google.android.webview.debug+"
@@ -34,23 +40,42 @@ def sha256(stream):
     return digest.hexdigest()
 
 
-def read_apk(path):
+def open_apk(path):
     if path.is_symlink() or not path.is_file():
         raise ValueError("expected a local WebView APK file")
-    with path.open("rb") as apk:
-        apk_hash = sha256(apk)
-        with ZipFile(apk) as archive:
-            if archive.namelist().count(PAK) != 1:
-                raise ValueError(f"expected one {PAK} in the APK")
-            entry = archive.getinfo(PAK)
-            if entry.orig_filename != PAK or stat.S_IFMT(entry.external_attr >> 16) not in (0, stat.S_IFREG):
-                raise ValueError("expected a regular WebView pack file")
-            with archive.open(entry) as stream:
-                # Check the member before loading it into memory or decoding it.
-                if sha256(stream) != PAK_SHA256:
-                    raise ValueError("WebView pack SHA-256 differs from build 17174557")
-                stream.seek(0)
-                return apk_hash, stream.read()
+    return open(path, "rb", opener=lambda name, flags: os.open(name, flags | os.O_NOFOLLOW))
+
+
+def read_pack(apk):
+    with ZipFile(apk) as archive:
+        if archive.namelist().count(PAK) != 1:
+            raise ValueError(f"expected one {PAK} in the APK")
+        entry = archive.getinfo(PAK)
+        if entry.orig_filename != PAK or stat.S_IFMT(entry.external_attr >> 16) not in (0, stat.S_IFREG):
+            raise ValueError("expected a regular WebView pack file")
+        with archive.open(entry) as stream:
+            # Check the member before loading it into memory or decoding it.
+            if sha256(stream) != PAK_SHA256:
+                raise ValueError("WebView pack SHA-256 differs from build 17174557")
+            stream.seek(0)
+            return stream.read()
+
+
+def read_apk(path, prebuilt):
+    if prebuilt is None:
+        with open_apk(path) as apk:
+            return sha256(apk), read_pack(apk), None
+
+    # Compare, hash and extract from the same bytes, even if a path changes.
+    with open_apk(prebuilt) as stream:
+        original = stream.read()
+    if hashlib.sha256(original).hexdigest() != PREBUILT_SHA256:
+        raise ValueError("WebView prebuilt SHA-256 differs from AOSP 149.0.7827.5")
+    with open_apk(path) as stream:
+        installed = stream.read()
+    count = sdk_payload.compare_apk(original, installed)
+    comparison = dict(path=str(prebuilt), sha256=PREBUILT_SHA256, nonSignatureEntries=count)
+    return hashlib.sha256(installed).hexdigest(), read_pack(BytesIO(installed)), comparison
 
 
 def credits_range(pak):
@@ -103,8 +128,8 @@ def decompress(data):
         raise ValueError("cannot decompress WebView credits") from error
 
 
-def inspect(apk, output=None):
-    apk_hash, pak = read_apk(apk)
+def inspect(apk, output=None, prebuilt=None):
+    apk_hash, pak, comparison = read_apk(apk, prebuilt)
     start, end, size = credits_range(pak)
     compressed = pak[start:end]
     html = decompress(compressed)
@@ -123,6 +148,8 @@ def inspect(apk, output=None):
                   brotliBytes=len(compressed), brotliSha256=hashlib.sha256(compressed).hexdigest(),
                   htmlBytes=len(html), htmlSha256=HTML_SHA256,
                   entries=len(titles), distinctTitles=len(set(titles)))
+    if comparison is not None:
+        report["prebuilt"] = comparison
     if output is not None:
         with output.open("xb") as stream:
             stream.write(html)
@@ -133,9 +160,10 @@ def inspect(apk, output=None):
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("apk", type=Path, help="local product/app/webview/webview.apk")
+    parser.add_argument("--compare-prebuilt", type=Path, help="compare all non-signature entries with the local AOSP ARM64 APK")
     parser.add_argument("--output", type=Path, help="save the verified bytes to a new file, e.g. credits.bin")
     args = parser.parse_args(argv)
-    print(json.dumps(inspect(args.apk, args.output), indent=2))
+    print(json.dumps(inspect(args.apk, args.output, args.compare_prebuilt), indent=2))
 
 
 if __name__ == "__main__":

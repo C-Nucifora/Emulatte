@@ -846,6 +846,19 @@ the target files separately, run the following command.
 Android/Image/release/webview_credits.py PRODUCT/app/webview/webview.apk
 ```
 
+To check the rest of the APK, use a local copy of the
+[AOSP ARM64 prebuilt](https://android.googlesource.com/platform/external/chromium-webview/+/d623e7b66d22b878a13763e88c9b154bab22438f/149.0.7827.5/arm64/webview.apk).
+Run this once for the target files and again for the extracted signed APK.
+
+```sh
+Android/Image/release/webview_credits.py "$APK" --compare-prebuilt "$PREBUILT"
+```
+
+The reader checks the full prebuilt SHA-256, then compares the names and
+contents of every entry except the signing files under `META-INF`. Expect
+`prebuilt.nonSignatureEntries` to be 882. A mismatch stops the check before
+it decodes or saves the credits. Verify the APK signatures separately.
+
 Compare `pakSha256` and `htmlSha256` with the values under `webviewCredits`
 in the image report. Re-signing changes `apkSha256`. The reader checks the
 resource pack before decompressing resource 41561, then verifies the

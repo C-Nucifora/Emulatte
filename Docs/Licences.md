@@ -447,7 +447,28 @@ Commits are the first 12 characters of the revision in `manifest_17174557.xml`. 
 
 The FFmpeg revision that this Chromium tag pins, `4d96f67ec9ee`, sets its Android arm64 licence to "LGPL version 2.1 or later". The AOSP project for the prebuilt APK declares only a Unicode licence. WebView has no exact path in the partition index.
 
-The [WebView credits](../Android/Image/release/README.md#save-webview-credits) in resource 41561 contain 843 entries under 830 distinct titles. The original APK and the signed test image yielded identical HTML, 20,685,530 bytes with SHA-256 `d60dfd89d622bc601f9d90cddce9c5c01e6206a6190c90e29a968904b8f70fa3`. The list includes FFmpeg and Blink. We still need to establish which dependencies went into this arm64 build and how to rebuild and relink them.
+The [WebView comparison](../Android/Image/release/README.md#save-webview-credits)
+matched all 882 non-signature entries in the AOSP prebuilt, the target files
+and the signed test image. They include native libraries for `arm64-v8a`
+and `armeabi-v7a`. Resource 41561 contains 843 credits under 830 titles.
+The HTML is identical in all three copies, 20,685,530 bytes with SHA-256
+`d60dfd89d622bc601f9d90cddce9c5c01e6206a6190c90e29a968904b8f70fa3`.
+Chromium's [credits generator](https://chromium.googlesource.com/chromium/src/+/refs/tags/149.0.7827.5/components/resources/BUILD.gn#153)
+scans directories. A credit alone cannot tell us which code went into the APK.
+
+Both statements in the [AOSP provenance file](https://android.googlesource.com/platform/external/chromium-webview/+/d623e7b66d22b878a13763e88c9b154bab22438f/149.0.7827.5/arm64/webview.apk.intoto.jsonl)
+name the prebuilt SHA-256 `61017c2a3ca20fb7018ae72a5a9303d31bc9c151848bda9d09bc132617049b95`.
+We decoded them without verifying their signatures. The first lists 71
+build inputs but omits the GN arguments. The second references an SPDX
+inventory with SHA-256 `040b393f4d8650f8616781abdfb0658656497adb662c2447c15f8640fb05ad11`.
+Obtain that inventory and the effective arguments before relying on them.
+
+For a candidate rebuild, start with [Chromium 149.0.7827.5](https://chromium.googlesource.com/chromium/src/+/e11828fd7b797af0ed52d4c775057d590240f2d5/DEPS)
+and the tag's [AOSP build options](https://chromium.googlesource.com/chromium/src/+/refs/tags/149.0.7827.5/android_webview/docs/aosp-system-integration.md#choosing-build-options).
+Build `system_webview_apk` for ARM64 with both ABIs. Save the resolved GN
+arguments, dependency list and link maps. Check the FFmpeg configuration,
+then demonstrate a rebuild with modified FFmpeg and Blink code and verify
+the resulting libraries for both ABIs.
 
 The notice scan found the uppercase GNU Lesser or Library General Public License phrase in 21 of the 91 APEX notices. The earlier inventory counted 24 modules with LGPL texts. A literal search can miss formatted text and match a passing reference. Neither count identifies the covered files.
 

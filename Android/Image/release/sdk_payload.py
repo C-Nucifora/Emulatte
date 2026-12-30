@@ -32,6 +32,9 @@ def apk_names(apk):
         name = entry.filename
         if name != entry.orig_filename or not safe(name.removesuffix("/")):
             raise ValueError(f"unsafe APK entry {entry.orig_filename!r}")
+        expected = stat.S_IFDIR if entry.is_dir() else stat.S_IFREG
+        if stat.S_IFMT(entry.external_attr >> 16) not in (0, expected):
+            raise ValueError(f"expected a regular APK file or directory: {name}")
         if name in seen:
             raise ValueError(f"duplicate APK entry {name}")
         seen.add(name)
@@ -48,8 +51,14 @@ def compare_apk(stock, installed):
         if not original:
             raise ValueError("no non-signature APK entries")
         for name in sorted(original):
-            if before.read(name) != after.read(name):
+            if before.getinfo(name).file_size != after.getinfo(name).file_size:
                 raise ValueError(f"APK entry differs: {name}")
+            with before.open(name) as left, after.open(name) as right:
+                while block := left.read(1024 * 1024):
+                    if block != right.read(len(block)):
+                        raise ValueError(f"APK entry differs: {name}")
+                if right.read(1):
+                    raise ValueError(f"APK entry differs: {name}")
         return len(original)
 
 

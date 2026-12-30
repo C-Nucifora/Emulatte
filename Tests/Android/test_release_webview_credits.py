@@ -124,6 +124,79 @@ class WebViewCreditsTests(unittest.TestCase):
         decode.assert_not_called()
         self.assertFalse(self.output.exists())
 
+    def prebuilt(self):
+        path = self.apk.with_name("upstream.apk")
+        path.write_bytes(self.apk.read_bytes())
+        pin = patch.object(credits, "PREBUILT_SHA256", digest(path.read_bytes()))
+        pin.start()
+        self.addCleanup(pin.stop)
+        return path
+
+    def test_compare_prebuilt_accepts_resigning_and_reports_the_checked_payload(self):
+        prebuilt = self.prebuilt()
+        with ZipFile(self.apk, "a") as archive:
+            archive.writestr("META-INF/CERT.RSA", b"new certificate")
+        stdout = io.StringIO()
+        with patch.object(credits, "decompress", return_value=HTML), redirect_stdout(stdout):
+            ordinary = credits.inspect(self.apk)
+            credits.main([str(self.apk), "--compare-prebuilt", str(prebuilt), "--output", str(self.output)])
+        report = json.loads(stdout.getvalue())
+        self.assertEqual(report.pop("prebuilt"), {
+            "path": str(prebuilt), "sha256": digest(prebuilt.read_bytes()), "nonSignatureEntries": 2,
+        })
+        self.assertEqual(report.pop("output"), str(self.output))
+        self.assertEqual(report, ordinary)
+        self.assertEqual(self.output.read_bytes(), HTML)
+
+    def assert_refused(self, prebuilt, reason):
+        with patch.object(credits, "decompress") as decode, self.assertRaisesRegex(ValueError, reason):
+            credits.inspect(self.apk, self.output, prebuilt)
+        decode.assert_not_called()
+        self.assertFalse(self.output.exists())
+
+    def test_compare_prebuilt_checks_the_whole_reference_first(self):
+        prebuilt = self.prebuilt()
+        alias = self.apk.with_name("alias.apk")
+        alias.symlink_to(prebuilt)
+        self.assert_refused(alias, "local")
+        with ZipFile(prebuilt, "a") as archive:
+            archive.writestr("META-INF/CERT.RSA", b"different signature")
+        self.apk.write_bytes(b"malformed")
+        self.assert_refused(prebuilt, "prebuilt SHA-256")
+
+    def test_compare_prebuilt_extracts_from_the_bytes_it_compared(self):
+        prebuilt = self.prebuilt()
+        original = self.apk.read_bytes()
+        compare = credits.sdk_payload.compare_apk
+
+        def replace_after_check(before, after):
+            count = compare(before, after)
+            self.apk.write_bytes(b"another APK")
+            return count
+
+        with patch.object(credits.sdk_payload, "compare_apk", side_effect=replace_after_check), \
+                patch.object(credits, "decompress", return_value=HTML):
+            report = credits.inspect(self.apk, self.output, prebuilt)
+        self.assertEqual(report["apkSha256"], digest(original))
+        self.assertEqual(self.output.read_bytes(), HTML)
+
+    def test_compare_prebuilt_refuses_unrelated_payload_changes_before_decoding(self):
+        prebuilt = self.prebuilt()
+        extra = "assets/chrome_100_percent.pak"
+        for name, data, reason in ((extra, b"other", "entry differs"), ("classes.dex", b"dex", "entries differ"),
+                                   (ZipInfo(extra), b"unrelated", "regular")):
+            with self.subTest(reason=reason):
+                if isinstance(name, ZipInfo):
+                    name.external_attr = stat.S_IFLNK << 16
+                with ZipFile(self.apk, "w") as archive:
+                    archive.writestr(MEMBER, pack())
+                    archive.writestr(name, data)
+                self.assert_refused(prebuilt, reason)
+        self.write_apk()
+        with ZipFile(self.apk, "a") as archive, self.assertWarns(UserWarning):
+            archive.writestr(extra, b"unrelated")
+        self.assert_refused(prebuilt, "duplicate APK entry")
+
     def test_offsets_come_from_the_index_including_aliases(self):
         for pak in (pack(prefix=b"other data"), pack(prefix=b""),
                     pack(prefix=RESOURCE, resource=b"other", key=41562, alias=(41561, 0))):

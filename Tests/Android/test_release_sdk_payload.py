@@ -109,6 +109,17 @@ class SdkPayloadTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing .*classes.dex.*added .*other.dex"):
             self.check()
 
+    def test_compare_reads_past_the_first_chunk_across_compression_methods(self):
+        prefix = b"a" * (1024 * 1024)
+        original = apk([("lib/native.so", prefix + b"b")])
+        for last in (b"b", b"c"):
+            installed = apk([("lib/native.so", prefix + last)], ZIP_DEFLATED)
+            if last == b"b":
+                self.assertEqual(sdk_payload.compare_apk(original, installed), 1)
+            else:
+                with self.assertRaisesRegex(ValueError, "lib/native.so"):
+                    sdk_payload.compare_apk(original, installed)
+
     def test_reject_duplicate_entries_even_in_signatures_and_reject_unsafe_names(self):
         for name in ("classes.dex", "META-INF/CERT.SF"):
             with self.subTest(name=name), self.assertWarns(UserWarning):
