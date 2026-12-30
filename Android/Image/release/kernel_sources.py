@@ -15,6 +15,11 @@ import rebuild_avf_kernels as avf
 import rebuild_uboot as uboot
 
 CHECKOUT = Path(__file__).resolve().parents[3]
+# These modules define the tree and manifest hashes already in memory.
+PIN_SCRIPTS = {
+    path.relative_to(CHECKOUT).as_posix(): avf.inputs.sha256(path)
+    for path in (Path(module.__file__).resolve() for module in (phone_tools, avf, uboot))
+}
 # The phone's tools directory mixes build sources with prebuilt compilers and libraries.
 PHONE_TREES = {
     "phone/common", "tools/virtual-device", "tools/virtio-media", "tools/kleaf",
@@ -35,7 +40,7 @@ BUILD_FILES = (
 )
 
 
-def inventory(phone):
+def inventory(phone, *, pins=None):
     """Return archive paths with file or Git tree digests, keeping host tools separate."""
     sources, tools = {}, {}
 
@@ -49,7 +54,7 @@ def inventory(phone):
     record("phone-build/manifest.xml", "file", phone_tools.MANIFEST)
     required = PHONE_TREES | PHONE_ABI
     missing = required.copy()
-    for kind, name, digest, _ in phone_tools.sources(phone):
+    for kind, name, digest, _ in phone_tools.sources(phone, pins=pins):
         if name in required and (name in PHONE_TREES) != (kind == "tree"):
             raise ValueError(f"unexpected input kind for {name}")
         record(f"phone-build/{name}", kind, digest, host=name not in required)
@@ -68,6 +73,12 @@ def inventory(phone):
         raise ValueError("missing U-Boot sources")
     for name, digest in uboot.SOURCES.items():
         record(f"uboot/{name}", "tree", digest, host=name not in UBOOT_TREES)
+    # A nested tool would be included by copy_tree even though the manifest excludes it.
+    paths = sources.keys() | tools.keys()
+    for name in sorted(paths):
+        for parent in Path(name).parents:
+            if str(parent) in paths:
+                raise ValueError(f"overlapping inputs: {parent} and {name}")
     return sources, tools
 
 
@@ -116,10 +127,19 @@ def export(phone, nested, loader, directory):
         if parent.is_relative_to(root):
             raise ValueError("place the destination outside the checkout and build inputs")
 
-    sources, tools = inventory(phone)
-    files = {}
     with tempfile.TemporaryDirectory(dir=parent, prefix=".kernel-sources-") as tmp:
         stage = Path(tmp)
+        files = {}
+        names = ["LICENSE", "NOTICE", "Docs/Licences.md", *("Android/Image/" + n for n in BUILD_FILES)]
+        names.extend(n for n in notices.SUPPLEMENTS if n == "ThirdParty/Android/Boot.md"
+                     or n.startswith(("ThirdParty/Android/Kernel/", "ThirdParty/Android/U-Boot/")))
+        for name in names:
+            expected = PIN_SCRIPTS.get(name, notices.SUPPLEMENTS.get(name))
+            files[name] = copy_file(CHECKOUT / name, stage / name, expected)
+
+        # A checkout can change while the trees are being copied. Read the
+        # same pin file the recipient will use to verify the restored tools.
+        sources, tools = inventory(phone, pins=stage / "Android/Image/release/phone-kernel.txt")
         for name, pin in sources.items():
             group, relative = name.split("/", 1)
             source, target = roots[group] / relative, stage / name
@@ -129,12 +149,6 @@ def export(phone, nested, loader, directory):
             avf.check_tree(source, pin["sha256"])
             copy_tree(source, target)
             avf.check_tree(target, pin["sha256"])
-
-        names = ["LICENSE", "NOTICE", "Docs/Licences.md", *("Android/Image/" + n for n in BUILD_FILES)]
-        names.extend(n for n in notices.SUPPLEMENTS if n == "ThirdParty/Android/Boot.md"
-                     or n.startswith(("ThirdParty/Android/Kernel/", "ThirdParty/Android/U-Boot/")))
-        for name in names:
-            files[name] = copy_file(CHECKOUT / name, stage / name, notices.SUPPLEMENTS.get(name))
 
         manifest = {
             "scope": "For review only. Covers the three kernels, phone drivers and U-Boot. Check the final image separately.",

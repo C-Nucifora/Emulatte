@@ -21,12 +21,13 @@ def check(path, expected):
         raise ValueError(f"{path}: expected a regular file with SHA-256 {expected}")
 
 
-def sources(root):
+def sources(root, *, pins=None):
     """Map the kernel manifest and its external drivers to Gitiles exports."""
     manifest = root / "manifest.xml"
     check(manifest, MANIFEST)
     revisions = {p.get("name"): p.get("revision") for p in ET.parse(manifest).iter("project")}
-    for line in PINS.read_text().splitlines():
+    pin_file = PINS if pins is None else pins
+    for line in pin_file.read_text().splitlines():
         kind, name, digest, project, path = line.split()
         revision = revisions[project]
         suffix = "" if path == "-" else "/" + path

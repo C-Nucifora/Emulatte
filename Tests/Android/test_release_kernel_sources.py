@@ -41,7 +41,8 @@ class SourceExportTests(unittest.TestCase):
         self.pins = [("tree", n, tree(self.phone / n), "") for n in sorted(kit.PHONE_TREES)]
         self.pins.extend(("file", n, file(self.phone / n), "") for n in sorted(kit.PHONE_ABI))
         self.pins.append(("file", "tools/phone-pahole", file(self.phone / "tools/phone-pahole"), ""))
-        self.change(kit.phone_tools, "sources", lambda _: self.pins)
+        self.read_sources = kit.phone_tools.sources
+        self.change(kit.phone_tools, "sources", lambda _, **kwargs: self.pins)
         self.change(kit.avf, "KERNELS", {
             name: replace(k, common=tree(self.nested / name / "common"),
                           manifest=file(self.nested / name / "manifest.xml"))
@@ -91,6 +92,57 @@ class SourceExportTests(unittest.TestCase):
                          {"phone-build/" + n for n in kit.PHONE_TREES if n.startswith("tools/")})
         self.assertIn("avf/microdroid/rust", external)
         self.assertIn("avf/crashdump/rust", external)
+
+    def test_checkout_change_during_export_cannot_change_the_rebuild_pins(self):
+        checkout = self.root / "checkout"
+        pins = checkout / "Android/Image/release/phone-kernel.txt"
+        pins.parent.mkdir(parents=True)
+        (checkout / "Docs").mkdir()
+        for name in ("LICENSE", "NOTICE", "Docs/Licences.md"):
+            (checkout / name).write_text(name)
+        pins.write_text("".join(f"{kind} {name} {digest} project -\n" for kind, name, digest, _ in self.pins))
+        manifest = self.phone / "manifest.xml"
+        manifest.write_text('<manifest><project name="project" revision="abc"/></manifest>')
+        self.change(kit, "CHECKOUT", checkout)
+        self.change(kit, "BUILD_FILES", ("release/phone-kernel.txt",))
+        self.change(kit.notices, "SUPPLEMENTS", {})
+        self.change(kit.phone_tools, "MANIFEST", kit.avf.inputs.sha256(manifest))
+        self.change(kit.phone_tools, "PINS", pins)
+
+        def read_then_change(root, **kwargs):
+            yield from self.read_sources(root, **kwargs)
+            pins.write_text(pins.read_text().replace("tools/phone-pahole", "tools/different-tool"))
+
+        self.change(kit.phone_tools, "sources", read_then_change)
+        report = self.export()
+        exported = (self.output / pins.relative_to(checkout)).read_text()
+        self.assertIn("phone-build/tools/phone-pahole", report["requiredToolsNotIncluded"])
+        self.assertIn("tools/phone-pahole", exported)
+        self.assertNotIn("different-tool", exported)
+
+    def test_excluded_tools_cannot_overlap_source_trees(self):
+        for name in ("tools/kleaf/Makefile", "tools"):
+            for first in (False, True):
+                pin = ("tree", name, "0" * 64, "")
+                rows = [pin, *self.pins] if first else [*self.pins, pin]
+                with self.subTest(name=name, first=first), patch.object(
+                    kit.phone_tools, "sources", return_value=rows
+                ):
+                    with self.assertRaisesRegex(ValueError, "overlap"):
+                        kit.inventory(self.phone)
+
+    def test_changed_rebuild_script_cannot_replace_the_loaded_pins(self):
+        copy = kit.copy_blob
+
+        def change_script(source, target):
+            copy(source, target)
+            if source.name == "rebuild_uboot.py":
+                target.write_text("SOURCES = {}\n")
+
+        self.change(kit, "copy_blob", change_script)
+        with self.assertRaisesRegex(ValueError, "SHA-256 mismatch.*rebuild_uboot.py"):
+            self.export()
+        self.assertFalse(self.output.exists())
 
     def test_changed_tree_aborts_without_publishing_any_files(self):
         (self.loader / "u-boot/Makefile").chmod(0o644)

@@ -469,7 +469,8 @@ Use the three input directories from the [phone](#rebuild-the-phone-kernel-and-d
 [nested kernel](#rebuild-both-nested-kernels) and [U-Boot](#rebuild-the-stock-bootloader)
 instructions below. Set `PHONE`, `AVF` and `UBOOT` to their respective `WORK` paths.
 Choose a new directory `NEW` outside the checkout and the inputs. Its parent must exist.
-From the Emulatte checkout, run the [exporter](kernel_sources.py) offline.
+Run this offline in the Emulatte checkout. The export contains the rebuild
+scripts and their inputs. The exporter itself stays in the checkout.
 
 ```sh
 python3 -B Android/Image/release/kernel_sources.py "$PHONE" "$AVF" "$UBOOT" "$NEW"
