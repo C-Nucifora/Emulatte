@@ -6,6 +6,23 @@ import PlayerInput
 /// stay inside Android. `ClipboardSync` handles the optional automatic sync.
 @MainActor
 enum TextTransfer {
+  // The next key window may belong to a different process, and the watch
+  // may have been disconnected when the copy finished.
+  private static let androidOrigin = NSPasteboard.PasteboardType("org.local.emulatte.android-text")
+
+  static func androidItem(_ text: String) throws -> NSPasteboardItem {
+    let item = NSPasteboardItem()
+    guard item.setString(text, forType: .string), item.setString("1", forType: androidOrigin) else {
+      throw PlayerError("The Mac clipboard could not accept the text.")
+    }
+    return item
+  }
+
+  static func canSyncToAndroid(_ item: NSPasteboardItem) -> Bool {
+    !item.types.contains(androidOrigin)
+      && GuestClipboardChanges.allowsText(types: item.types.map(\.rawValue))
+  }
+
   static func copy(
     to destination: InputView.ClipboardDestination, using guest: GuestClient,
     board: NSPasteboard, isCurrent: @MainActor () -> Bool
@@ -30,8 +47,9 @@ enum TextTransfer {
       let text = try await guest.clipboardText()
       guard !Task.isCancelled, isCurrent() else { throw CancellationError() }
       guard board.changeCount == original else { throw changed }
+      let item = try androidItem(text)
       board.prepareForNewContents(with: .currentHostOnly)
-      guard board.setString(text, forType: .string) else {
+      guard board.writeObjects([item]) else {
         throw PlayerError("The Mac clipboard could not accept the text.")
       }
     }

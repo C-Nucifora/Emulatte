@@ -70,6 +70,26 @@
         })
     }
 
+    @Test func pausingAfterSubmissionStillLetsTheGuestConfirmTheWrite() async throws {
+      let sending = Mutex<Task<Bool, Never>?>(nil)
+      try await withGuest(
+        script: { guest in
+          try guest.expectRequest(["v": 1, "op": "clipboard.set", "text": "Mac"])
+          guard let task = sending.withLock({ $0 }) else { throw GuestPeerError("No write.") }
+          task.cancel()
+          try guest.reply(#"{"v":1,"ok":true}"#)
+        },
+        test: { client in
+          let task = sending.withLock { pending in
+            let task = Task { await client.forwardClipboardText("Mac") { true } }
+            pending = task
+            return task
+          }
+          let handled = try await bounded { await task.value }
+          #expect(handled)
+        })
+    }
+
     @Test func sendsTextCopiedElsewhereOnceWhenAWindowBecomesKey() {
       var changes = GuestClipboardChanges()
       var reports = GuestClipboardReports()
@@ -85,6 +105,24 @@
       #expect(forwarded([5, 5, 5, 6, 6]) == [5, 6])
       reports.becameKey()
       #expect(forwarded([6, 6]) == [])
+    }
+
+    @Test func focusLossBeforeWritingAllowsARetryButALostReplyDoesNot() async throws {
+      try await withGuest(
+        script: { try $0.waitForClose() },
+        test: { client in
+          let handled = await client.forwardClipboardText("Mac") { false }
+          #expect(!handled)
+        })
+      try await withGuest(
+        script: { guest in
+          try guest.expectRequest(["v": 1, "op": "clipboard.set", "text": "Mac"])
+          // Close without a reply after accepting the whole frame.
+        },
+        test: { client in
+          let handled = await client.forwardClipboardText("Mac") { true }
+          #expect(handled)
+        })
     }
 
     @Test func aPauseOnlyRetriesCopiesThatHaveNotBeenSent() {

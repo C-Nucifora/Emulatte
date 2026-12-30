@@ -51,7 +51,9 @@ final class TextClipboard {
                 + "Sensitive items cannot be exported.");
     }
 
-    void write(String text) throws RequestException {
+    // The manager and launchers share this clipboard. A second Mac write
+    // must not replace the first token before Android confirms it.
+    synchronized void write(String text) throws RequestException {
         try {
             requireUnlocked();
             String token = UUID.randomUUID().toString();

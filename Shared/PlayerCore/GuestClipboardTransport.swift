@@ -7,6 +7,36 @@ enum SharingError: Error {
 }
 
 extension GuestClient {
+  /// True for a rejected local clip or a fully written request. If the
+  /// reply is lost, sending the same change again could overwrite a newer one.
+  package func forwardClipboardText(
+    _ text: String, isCurrent: @MainActor @Sendable () -> Bool
+  ) async -> Bool {
+    guard !text.isEmpty,
+      let data = try? sharingData(Request(op: "clipboard.set", text: text))
+    else { return true }
+    let socket = GuestSocket()
+    let deadline = socket.expire(after: replyTimeout)
+    defer { deadline?.cancel() }
+    do {
+      try await withTaskCancellationHandler {
+        try await sharingIO { try socket.connect(route) }
+      } onCancel: {
+        socket.cancel()
+      }
+      guard await isCurrent() else { return false }
+      // Once we start writing, let Android answer before another write can
+      // overtake this one. The socket deadline still ends a stalled exchange.
+      try await sharingIO(keepResultOnCancellation: true) {
+        try writeSharingFrame(data, to: socket)
+        _ = try? Self.checkReply(SharingReply.frame(socket), operation: "clipboard.set")
+      }
+      return true
+    } catch {
+      return false
+    }
+  }
+
   func withSharingRequest<Request: Encodable & Sendable>(
     _ request: Request, timeout: Duration? = nil,
     body: @Sendable (GuestSocket) async throws -> Void
@@ -17,20 +47,29 @@ extension GuestClient {
     try await withTaskCancellationHandler {
       defer { socket.cancel() }
       try await sharingIO {
-        let data = try JSONEncoder().encode(request)
-        guard data.count <= 1 << 20 else {
-          throw PlayerError("The request exceeds the guest's 1 MiB limit.")
-        }
+        let data = try sharingData(request)
         try socket.connect(route)
-        var size = UInt32(data.count).bigEndian
-        try socket.write(withUnsafeBytes(of: &size) { Data($0) })
-        try socket.write(data)
+        try writeSharingFrame(data, to: socket)
       }
       try await body(socket)
     } onCancel: {
       socket.cancel()
     }
   }
+}
+
+private func sharingData(_ request: some Encodable) throws -> Data {
+  let data = try JSONEncoder().encode(request)
+  guard data.count <= 1 << 20 else {
+    throw PlayerError("The request exceeds the guest's 1 MiB limit.")
+  }
+  return data
+}
+
+private func writeSharingFrame(_ data: Data, to socket: GuestSocket) throws {
+  var size = UInt32(data.count).bigEndian
+  try socket.write(withUnsafeBytes(of: &size) { Data($0) })
+  try socket.write(data)
 }
 
 struct SharingReply: Decodable, Sendable {
@@ -42,11 +81,15 @@ struct SharingReply: Decodable, Sendable {
   let seq: Int?
   let text: String?
 
+  fileprivate static func frame(_ socket: GuestSocket) throws -> Data {
+    let count = try socket.read(4).reduce(0) { ($0 << 8) | Int($1) }
+    guard (1...16 << 20).contains(count) else { throw GuestError.invalidReply }
+    return try socket.read(count)
+  }
+
   static func read(_ socket: GuestSocket) async throws -> Self {
     try await sharingIO {
-      let count = try socket.read(4).reduce(0) { ($0 << 8) | Int($1) }
-      guard (1...16 << 20).contains(count) else { throw GuestError.invalidReply }
-      let body = try socket.read(count)
+      let body = try frame(socket)
       guard !body.contains(0), String(validating: body, as: UTF8.self) != nil,
         let reply = try? CheckedJSON(body, bytes: 16 << 20).decode(Self.self), reply.v == 1
       else { throw GuestError.invalidReply }
@@ -69,13 +112,15 @@ struct SharingReply: Decodable, Sendable {
   }
 }
 
-private func sharingIO<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+private func sharingIO<T: Sendable>(
+  keepResultOnCancellation: Bool = false, _ work: @escaping @Sendable () throws -> T
+) async throws -> T {
   try Task.checkCancellation()
   let result = await withCheckedContinuation { continuation in
     DispatchQueue.global(qos: .userInitiated).async {
       continuation.resume(returning: Result { try work() })
     }
   }
-  try Task.checkCancellation()
+  if !keepResultOnCancellation { try Task.checkCancellation() }
   return try result.get()
 }

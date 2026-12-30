@@ -18,6 +18,7 @@ final class ClipboardSync: NSObject, ObservableObject {
   private let reads = ClipboardReadGate()
   private var watch: Task<Void, Never>?
   private var send: Task<Void, Never>?
+  private var nextReport: (count: Int, pid: pid_t)?
   private var changes = GuestClipboardChanges()
   private var gate = ClipboardGate()
   private var isLauncher: ((NSRunningApplication) -> Bool)?
@@ -64,6 +65,7 @@ final class ClipboardSync: NSObject, ObservableObject {
 
   func disconnect() {
     stop()
+    send = nil
     session = nil
     record = nil
     gate = ClipboardGate()
@@ -145,18 +147,18 @@ final class ClipboardSync: NSObject, ObservableObject {
       guard gate.accepts() else { return }
       let board = NSPasteboard.general
       board.prepareForNewContents(with: .currentHostOnly)
-      if board.setString(text, forType: .string) { changes.reset(to: board.changeCount) }
+      if board.setString(text, forType: .string) { fromAndroid(board.changeCount) }
     case .disconnected:
       stopMonitoring()
     }
   }
 
   private func stopMonitoring() {
+    nextReport = nil
     send?.cancel()
-    send = nil
     guard reads.isWatching, let record else { return }
     reads.stop()
-    changes.cancelRead()
+    if send == nil { changes.cancelRead() }
     ClipboardSyncMonitor.shared.observe(nil)
     ClipboardSyncMonitor.announce(session: record.id, enabled: false)
   }
@@ -181,11 +183,17 @@ final class ClipboardSync: NSObject, ObservableObject {
   private func handle(_ report: ClipboardSyncMonitor.Report, from pid: pid_t) {
     if report.isFromAndroid {
       if reads.isWatching, NSPasteboard.general.changeCount == report.count {
-        changes.reset(to: report.count)
+        fromAndroid(report.count)
       }
     } else {
       forward(report.count, from: pid)
     }
+  }
+
+  private func fromAndroid(_ count: Int) {
+    nextReport = nil
+    send?.cancel()
+    changes.reset(to: count)
   }
 
   private func isFrontmost(_ pid: pid_t) -> Bool {
@@ -197,13 +205,19 @@ final class ClipboardSync: NSObject, ObservableObject {
   }
 
   private func forward(_ count: Int, from pid: pid_t) {
-    guard let record else { return }
+    guard let record, let session, reads.isWatching, isFrontmost(pid) else { return }
+    let board = NSPasteboard.general
+    guard board.changeCount == count else { return }
+    // The guest handles requests on separate threads. A second write could
+    // finish first. Keep only the latest report and recheck it after the reply.
+    if send != nil {
+      nextReport = (count, pid)
+      return
+    }
     let text = reads.read {
-      guard isFrontmost(pid) else { return nil }
-      let board = NSPasteboard.general
-      guard board.changeCount == count, changes.shouldRead(count) else { return nil }
+      guard changes.shouldRead(count) else { return nil }
       guard let items = board.pasteboardItems, items.count == 1,
-        let item = items.first, GuestClipboardChanges.allowsText(types: item.types.map(\.rawValue)),
+        let item = items.first, TextTransfer.canSyncToAndroid(item),
         let text = item.string(forType: .string), GuestClipboardChanges.fits(text)
       else {
         changes.finishRead(count, handled: true)
@@ -216,14 +230,22 @@ final class ClipboardSync: NSObject, ObservableObject {
       return text
     }
     guard let text else { return }
-    send?.cancel()
     send = Task {
-      guard !Task.isCancelled else { return }
-      let current = isFrontmost(pid) && NSPasteboard.general.changeCount == count
-      guard changes.finishRead(count, handled: current) else { return }
-      // setClipboardText checks the encoded frame, including JSON escapes.
-      // Android marks the new clip sensitive, so the watch won't echo it.
-      try? await record.guest.setClipboardText(text)
+      let handled: Bool
+      if !Task.isCancelled, isFrontmost(pid), board.changeCount == count {
+        handled = await record.guest.forwardClipboardText(text) {
+          self.reads.isWatching && self.isFrontmost(pid) && board.changeCount == count
+        }
+      } else {
+        handled = false
+      }
+      guard self.session === session else { return }
+      changes.finishRead(count, handled: handled)
+      send = nil
+      if let nextReport {
+        self.nextReport = nil
+        forward(nextReport.count, from: nextReport.pid)
+      }
     }
   }
 }
