@@ -165,6 +165,8 @@ struct TypingWaitTests {
   private let clock = ManualClock()
   private let enterDown = KeyGate.Key(code: 28, isDown: true)
   private let enterUp = KeyGate.Key(code: 28, isDown: false)
+  private let f1Down = KeyGate.Key(code: 59, isDown: true)
+  private let f1Up = KeyGate.Key(code: 59, isDown: false)
 
   init() {
     typing.channel = channel
@@ -199,6 +201,63 @@ struct TypingWaitTests {
     clock.advance(by: KeyGate.patience)
     #expect(keys.values == [enterDown, enterUp])
     #expect(channel.calls == [.commit("a", 0), .commit("b", 0)])
+  }
+
+  @Test(arguments: ["display", "accessibility", "editor"])
+  func losingTheTargetDropsAWaitingTapAndPress(loss: String) throws {
+    typing.editorChanged(notes, restarted: false)
+    if loss != "display" {
+      typing.activateAccessibilityField(display: notes.display, password: false)
+      typing.applied(through: channel.sequence)
+      try #require(typing.hasAccessibilityTyping)
+    }
+    typing.insert("a", replacing: noRange)
+    typing.post(f1Down)
+    typing.post(f1Up)
+    typing.post(f1Down)
+    #expect(keys.values.isEmpty)
+
+    // InputView still holds the second press when it releases the keyboard.
+    let release = { [weak typing, f1Up] in
+      typing?.post(f1Up)
+      typing?.releaseKeys()
+    }
+    typing.accessibilityTypingChanged = { enabled in if !enabled { release() } }
+    switch loss {
+    case "display":
+      typing.discardPendingInput()
+      release()
+    case "accessibility": typing.cancelAccessibilityTyping()
+    default: typing.editorLost()
+    }
+    clock.advance(by: KeyGate.patience)
+    typing.applied(through: channel.sequence)
+    #expect(keys.values.isEmpty)
+    #expect(channel.keysBefore.isEmpty)
+
+    typing.channel = nil
+    typing.channel = RecordingChannel()
+    typing.editorChanged(notes, restarted: false)
+    typing.post(f1Down)
+    typing.post(f1Up)
+    #expect(keys.values == [f1Down, f1Up])
+  }
+
+  @Test(arguments: [false, true])
+  func discardingARepeatStillReleasesTheOriginalPressOnce(queuedRelease: Bool) {
+    typing.post(f1Down)
+    typing.post(f1Down)
+    typing.editorChanged(notes, restarted: false)
+    typing.insert("a", replacing: noRange)
+    typing.post(f1Down)
+    if queuedRelease {
+      typing.post(f1Up)
+      typing.post(f1Down)
+    }
+    typing.discardPendingInput()
+    #expect(keys.values == (queuedRelease ? [f1Down, f1Down, f1Up] : [f1Down, f1Down]))
+    typing.post(f1Up)
+    #expect(keys.values == [f1Down, f1Down, f1Up])
   }
 
   @Test func aClickWaitsForTheTextTypedBeforeIt() {

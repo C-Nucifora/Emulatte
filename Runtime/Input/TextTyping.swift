@@ -39,6 +39,9 @@ final class TextTyping {
   private(set) var composer = TextComposer()
   private(set) var caret: TextCaret?
   private var gate = KeyGate()
+  /// InputView counts queued keys as down. The engine only sees keys that leave the gate.
+  private enum KeyPress { case sent, discarded }
+  private var keyPresses: [UInt16: KeyPress] = [:]
   /// Cancels the wait for Android to deal with the text before a key.
   private var deadline: Delay.Action?
   var delay = Delay.realTime
@@ -145,7 +148,13 @@ final class TextTyping {
     stopWaiting()
     gate.giveUp()
     while let next = gate.next(namingKeys: false) {
-      if case .key(let key) = next.item, !key.isDown { postKey(key) }
+      guard case .key(let key) = next.item else { continue }
+      if key.isDown {
+        // A discarded repeat does not cancel a press that reached the engine.
+        if keyPresses[key.code] == nil { keyPresses[key.code] = .discarded }
+      } else if keyPresses.removeValue(forKey: key.code) == .sent {
+        postKey(key)
+      }
     }
     gate = KeyGate()
     let wasBlind = isBlind
@@ -344,6 +353,12 @@ final class TextTyping {
 
   /// Sends a key to the engine once Android has dealt with the text typed before it.
   func post(_ key: KeyGate.Key) {
+    // Ignore the view's release before the gate names it to the guest.
+    // After a reconnect the next event may be a fresh press instead.
+    if keyPresses[key.code] == .discarded {
+      keyPresses[key.code] = nil
+      if !key.isDown { return }
+    }
     gate.add(.key(key))
     drain()
     if InputDoubt.canMoveInput(key) { inputMayMove() }
@@ -535,6 +550,7 @@ final class TextTyping {
     while let next = gate.next(namingKeys: hasEditor) {
       switch next.item {
       case .key(let key):
+        keyPresses[key.code] = key.isDown ? .sent : nil
         postKey(key)
       case .touch(let touch):
         postTouch(touch)
