@@ -444,7 +444,9 @@ final class RuntimeManager: NSObject, ObservableObject {
   func pauseIfIdle() { background.handle(.activityChanged, session: self) }
 
   func wakeSystemWindow() {
-    if phase == .paused || pauseRequested { wakeForWindow() } else { pauseIfIdle() }
+    // Only launchers report .appClosed. Showing Android System must keep the last exit.
+    pauseTarget?.focusWindow()
+    if phase == .paused && !pauseRequested { togglePause() } else { pauseIfIdle() }
   }
 
   func wakeForWindow() {
@@ -1735,7 +1737,7 @@ final class RuntimeManager: NSObject, ObservableObject {
       phase == .running || phase == .paused || phase == .waitingForAndroid
     else { return }
     let resuming = phase != .running
-    background.reset()
+    background.reset(keepingLastAppClose: true)
     pauseTarget = resuming ? .resuming : .pausing
     if !resuming {
       camera.setRunning(false)

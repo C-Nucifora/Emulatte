@@ -184,6 +184,13 @@ public struct AndroidLifecycle {
 
   public init() {}
 
+  /// An install prompt can wake Android after the last launcher has closed.
+  package mutating func reset(keepingLastAppClose: Bool) {
+    let pending = keepingLastAppClose && closedApp
+    self = Self()
+    closedApp = pending
+  }
+
   public mutating func handle(_ event: Event, in state: State) -> Action {
     switch event {
     case .prepare:
@@ -203,6 +210,7 @@ public struct AndroidLifecycle {
       closedApp = state.pauseAfterLastApp
       resumedByUser = false
     case .resumedByUser:
+      closedApp = false
       resumedByUser = true
     case .activityChanged: break
     case .graceElapsed:

@@ -181,6 +181,45 @@ struct AndroidLifecycleTests {
     #expect(policy.handle(.graceElapsed, in: state) == .pause)
   }
 
+  @Test(arguments: [false, true])
+  mutating func installPromptCanResumeAfterTheLastAppCloses(duringPause: Bool) {
+    state.pauseAfterLastApp = true
+    state.phase = duringPause ? .running : .paused
+    state.busy = true
+    state.installing = .app
+    #expect(policy.handle(.appClosed, in: state) == .none)
+    state.hasSystemWindow = true
+    state.phase = .paused
+    policy.reset(keepingLastAppClose: true)
+    state.phase = .running
+    #expect(policy.handle(.activityChanged, in: state) == .none)
+    state.hasSystemWindow = false
+    #expect(policy.handle(.activityChanged, in: state) == .none)
+    state.busy = false
+    state.installing = nil
+    #expect(policy.handle(.activityChanged, in: state) == .schedulePause)
+    #expect(policy.handle(.graceElapsed, in: state) == .pause)
+  }
+
+  @Test mutating func stoppingAndroidClearsBothTheTimerAndTheLastExit() {
+    state.phase = .running
+    state.pauseAfterLastApp = true
+    #expect(policy.handle(.appClosed, in: state) == .schedulePause)
+    policy.reset(keepingLastAppClose: false)
+    #expect(policy.handle(.graceElapsed, in: state) == .none)
+    #expect(policy.handle(.activityChanged, in: state) == .none)
+  }
+
+  @Test mutating func resumingByHandCancelsAPauseAfterTheLastAppCloses() {
+    state.pauseAfterLastApp = true
+    state.phase = .paused
+    #expect(policy.handle(.appClosed, in: state) == .none)
+    #expect(policy.handle(.resumedByUser, in: state) == .none)
+    state.phase = .running
+    #expect(policy.handle(.activityChanged, in: state) == .none)
+    #expect(policy.handle(.appClosed, in: state) == .schedulePause)
+  }
+
   @Test mutating func turningKeepReadyOnEndsAResumeByHand() {
     state.phase = .running
     state.keepReady = true

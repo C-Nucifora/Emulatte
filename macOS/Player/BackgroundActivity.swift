@@ -24,10 +24,10 @@ final class BackgroundActivity {
   private var policy = AndroidLifecycle()
   private var timer: Task<Void, Never>?
 
-  func reset() {
+  func reset(keepingLastAppClose: Bool = false) {
     timer?.cancel()
     timer = nil
-    policy = AndroidLifecycle()
+    policy.reset(keepingLastAppClose: keepingLastAppClose)
   }
 
   func handle(
