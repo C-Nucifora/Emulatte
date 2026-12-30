@@ -175,8 +175,12 @@ public final class VirtualWindowCoordinator {
   }
 
   private func release(_ window: Window, _ id: VirtualWindowID) throws {
-    if window.ready && !window.resizing && !window.closing {
+    guard !window.resizing, !window.closing else { return }
+    do {
+      // Held input survives resize and can be released before the new reader is ready.
       try control.send(.releaseInput, to: id)
+    } catch VirtualDeviceError.notBound where !window.ready {
+      // A close during resize skipped this generation's bind. Only close can be retried.
     }
   }
 

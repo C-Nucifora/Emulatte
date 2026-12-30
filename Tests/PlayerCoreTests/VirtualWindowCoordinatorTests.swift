@@ -560,6 +560,57 @@ struct VirtualWindowCoordinatorTests {
     #expect(window.acceptsInput(for: lab.first))
   }
 
+  @Test func releaseRetriesRejectedInputBeforeTheReplacementReaderIsReady() async throws {
+    let lab = Lab()
+    let task = lab.start()
+    defer { task.cancel() }
+    try await lab.place()
+    let window = lab.coordinator
+    try window.send(key, to: lab.first)
+    try window.send(touch, to: lab.first)
+    try window.send(.resize(initialSize), to: lab.first)
+    for op in ["key", "touch", "key", "touch", "resize"] { try await lab.control.expect(op) }
+    lab.reply(3)
+    lab.reply(4)
+    lab.reject(5)
+    lab.reject(6)
+    lab.reply(7, generation: 2)
+    try await lab.expect(.rejected(lab.first, .key))
+    try await lab.expect(.rejected(lab.first, .touch))
+    try await lab.expect(.retire(lab.first))
+    try await lab.expect(.bind(lab.second, geometry: initialSize, display: 5))
+    try await lab.replacement.expect("frames")
+
+    // Reject the session's automatic retry and withhold the reader's ready event.
+    try await lab.control.expect("key")
+    try await lab.control.expect("touch")
+    lab.reject(8)
+    lab.reject(9)
+    try await lab.expect(.rejected(lab.second, .key))
+    try await lab.expect(.rejected(lab.second, .touch))
+    #expect(throws: VirtualDeviceError.notBound) { try window.send(key, to: lab.second) }
+    try window.send(.releaseInput, to: lab.second)
+    // An unrelated open marks the end of the writes queued before ready.
+    try window.open(window: 18, package: "other", activity: "B", geometry: initialSize, ime: .hide)
+    for (op, action) in [("key", "up"), ("touch", "cancel")] {
+      let message = try await lab.control.expect(op)
+      #expect(message["window"] as? Int64 == lab.second.window)
+      #expect(message["generation"] as? Int64 == lab.second.generation)
+      #expect(message["action"] as? String == action)
+    }
+    try await lab.control.expect("open")
+
+    // Neither another rejection nor reader readiness should start a retry loop.
+    lab.reply(10, generation: 2)
+    lab.reject(11)
+    try await lab.expect(.rejected(lab.second, .touch))
+    lab.replacement.reply(#""event":"ready","window":17,"generation":2"#)
+    try await lab.replacement.draw(1, generation: 2)
+    try await lab.expectPicture(lab.second)
+    try window.send(.ime(.hide), to: lab.second)
+    try await lab.control.expect("ime")
+  }
+
   @Test func switchingBackDuringResizeRequiresAFreshClickAndPress() async throws {
     let lab = Lab()
     let task = lab.start()
