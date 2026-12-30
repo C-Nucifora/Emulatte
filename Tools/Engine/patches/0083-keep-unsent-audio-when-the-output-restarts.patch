@@ -1,0 +1,437 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Wed, 30 Dec 2026 14:40:57 +1000
+Subject: [PATCH] keep unsent audio when the output restarts
+
+---
+ engine/hvf/vmm/src/virtio/sound.rs          | 161 +++++++++++++++-----
+ engine/hvf/vmm/src/virtio/sound/playback.rs |  65 ++++++--
+ 2 files changed, 183 insertions(+), 43 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/virtio/sound.rs b/engine/hvf/vmm/src/virtio/sound.rs
+index b03040969a89000c76b71db8bbd40fd5a6b9da10..d57b595b7b28c2a35c8a7f815c0de2eaa8501d95 100644
+--- a/engine/hvf/vmm/src/virtio/sound.rs
++++ b/engine/hvf/vmm/src/virtio/sound.rs
+@@ -329,8 +329,8 @@ struct Audio {
+     idle: Vec<BufferRef>,
+     /// Every buffer in the pool, including the lead-in.
+     total: usize,
+-    /// Buffers reserved by Play jobs that the worker has yet to dispatch.
+-    reserved: usize,
++    /// Buffers in order until the worker commits to submitting them.
++    reserved: VecDeque<BufferRef>,
+     /// When the queue last handed a buffer back, started or resumed.
+     heard: Instant,
+     /// The callbacks' user data; lives as long as the queue.
+@@ -352,7 +352,7 @@ impl Audio {
+             id, queue: None, output: None, level: Default::default(), ramp: Default::default(),
+             created: Instant::now(), installed: Instant::now(),
+             failed: false, in_flight: 0,
+-            idle: Vec::new(), total: 0, reserved: 0, heard: Instant::now(), _tag: tag,
++            idle: Vec::new(), total: 0, reserved: VecDeque::new(), heard: Instant::now(), _tag: tag,
+         }
+     }
+ }
+@@ -904,8 +904,8 @@ fn pump(stream: &mut Stream, params: Params, pcm: Option<&[u8]>) {
+ // Installation can feed the device, but only a guest clock tick advances recovery.
+ fn feed_output(stream: &mut Stream, params: Params, pcm: Option<&[u8]>, wait: bool) {
+     let Some(audio) = stream.audio.as_mut() else { return };
+-    let progress = stream.backlog.pump(pcm, params.backlog_capacity(), |data| {
+-        if wait { Submission::Full } else { audio.submit(params, data) }
++    let progress = stream.backlog.pump(pcm, params.backlog_capacity(), |data, rendered| {
++        if wait { Submission::Full } else { audio.submit(params, data, rendered) }
+     });
+     stream.stats.dropped += (progress.no_queue + progress.full + progress.errors) as u64;
+     if let Some(times) = stream.startup.as_mut() {
+@@ -914,7 +914,7 @@ fn feed_output(stream: &mut Stream, params: Params, pcm: Option<&[u8]>, wait: bo
+         if progress.saved != 0 {
+             times.drained = None;
+         }
+-        if progress.drained {
++        if progress.drained && times.saved != 0 && times.drained.is_none() {
+             if let Some(output) = &audio.output {
+                 let _ = output.send(OutputJob::Drained);
+             }
+@@ -928,7 +928,7 @@ fn feed_output(stream: &mut Stream, params: Params, pcm: Option<&[u8]>, wait: bo
+ }
+ 
+ impl Audio {
+-    fn submit(&mut self, params: Params, pcm: &[u8]) -> Submission {
++    fn submit(&mut self, params: Params, pcm: &[u8], rendered: bool) -> Submission {
+         let Some(output) = &self.output else {
+             if self.failed {
+                 return Submission::Unavailable;
+@@ -947,8 +947,10 @@ impl Audio {
+             }
+             let data = (*buffer.0).data.cast::<u8>();
+             std::ptr::copy_nonoverlapping(pcm.as_ptr(), data, pcm.len());
+-            let samples = std::slice::from_raw_parts_mut(data, pcm.len());
+-            self.ramp.apply(&self.level, params.rate, params.channels, samples);
++            if !rendered {
++                let samples = std::slice::from_raw_parts_mut(data, pcm.len());
++                self.ramp.apply(&self.level, params.rate, params.channels, samples);
++            }
+             (*buffer.0).size = pcm.len() as u32;
+         }
+         // Buffer ownership passes to the worker, then to Core Audio until
+@@ -957,7 +959,7 @@ impl Audio {
+             self.idle.push(buffer);
+             return Submission::Error;
+         }
+-        self.reserved += 1;
++        self.reserved.push_back(buffer);
+         if queued == 0 {
+             self.heard = Instant::now();
+         }
+@@ -1110,6 +1112,25 @@ fn spawn_clock(state: &Arc<Mutex<State>>, stream: usize, id: u64, params: Params
+ fn new_output(state: &Arc<Mutex<State>>, entry: &mut Stream) -> Arc<Tag> {
+     let id = NEXT_RUN.fetch_add(1, Ordering::Relaxed);
+     let tag = Arc::new(Tag { state: Arc::downgrade(state), stream: PLAYBACK, id });
++    if entry.started && let (Some(old), Some(params)) = (&entry.audio, entry.params) {
++        // The watchdog holds the state lock. The old worker cannot submit
++        // or dispose of these reservations until we have copied them.
++        for buffer in old.reserved.iter().rev() {
++            let pcm = unsafe {
++                let b = &*buffer.0;
++                std::slice::from_raw_parts(b.data.cast(), b.size as usize)
++            };
++            if !entry.backlog.restore(pcm, params.backlog_capacity()) {
++                entry.stats.dropped += 1;
++                if let Some(times) = entry.startup.as_mut().filter(|s| s.first_data.is_none()) {
++                    times.full += 1;
++                }
++            }
++        }
++        if let Some(times) = entry.startup.as_mut() {
++            times.waiting_bytes = entry.backlog.bytes;
++        }
++    }
+     entry.audio = Some(Audio::new(id, Some(tag.clone())));
+     tag
+ }
+@@ -1247,28 +1268,27 @@ fn drive_output(tag: &Tag, receiver: Option<mpsc::Receiver<OutputJob>>, rate: u3
+     for job in receiver.into_iter().flatten() {
+         let Some(state) = tag.state.upgrade() else { break };
+         let mut guard = state.lock().unwrap();
+-        let Some(audio) = guard.streams[PLAYBACK].audio.as_mut().filter(|a| a.id == tag.id) else { break };
+-        // The last callback can arrive while this job waits. If every
+-        // outstanding buffer is still with the worker, Core Audio is dry.
+-        let dry = audio.queued() == audio.reserved;
+-        if matches!(job, OutputJob::Play(_)) {
+-            audio.reserved -= 1;
++        let Some(audio) = guard.streams[PLAYBACK].audio.as_ref().filter(|a| a.id == tag.id) else { break };
++        // Keep the reservation while the playhead query can block. A
++        // replacement may still take it until we commit to submission.
++        let dry = audio.queued() == audio.reserved.len();
++        let start = if dry && matches!(job, OutputJob::Play(_)) {
++            drop(guard);
++            let now = output.playhead();
++            guard = state.lock().unwrap();
++            now.map(|t| t + LEAD_IN.as_secs_f64() * rate as f64)
++        } else {
++            None
++        };
++        if let OutputJob::Play(buffer) = job {
++            let Some(audio) = guard.streams[PLAYBACK].audio.as_mut().filter(|a| a.id == tag.id) else { break };
++            let reserved = audio.reserved.pop_front();
++            debug_assert_eq!(reserved.map(|b| b.0), Some(buffer.0));
+         }
+         // No device lock while the system can block or call us back.
+         drop(guard);
+         let status = match job {
+-            OutputJob::Play(buffer) => {
+-                let start = if dry {
+-                    let now = output.playhead();
+-                    if !state.lock().unwrap().streams[PLAYBACK].current_output(tag.id) {
+-                        break;
+-                    }
+-                    now.map(|t| t + LEAD_IN.as_secs_f64() * rate as f64)
+-                } else {
+-                    None
+-                };
+-                output.submit(buffer, start)
+-            }
++            OutputJob::Play(buffer) => output.submit(buffer, start),
+             OutputJob::Pause(paused) => {
+                 output.pause(paused);
+                 continue;
+@@ -1910,7 +1930,7 @@ mod tests {
+                 assert_eq!(returned(&active), (0..=tick as u16).collect::<Vec<_>>());
+                 assert_eq!(stream.stats.dropped, 0);
+             }
+-            let OutputJob::Play(sent) = receiver.try_recv().unwrap() else { panic!("missing period") };
++            let sent = dispatch_pending(&tag, &receiver, params)[0];
+             assert_eq!(sent.0, slot.0);
+             if tick < 4 {
+                 assert_eq!(samples, [0; 16]);
+@@ -2205,7 +2225,7 @@ mod tests {
+     #[derive(Default)]
+     struct TestOutput<'a> {
+         on_time: Option<Box<dyn FnMut() + 'a>>,
+-        on_submit: Option<Box<dyn FnMut() + 'a>>,
++        on_submit: Option<Box<dyn FnMut(BufferRef) + 'a>>,
+         submissions: usize,
+         disposals: usize,
+     }
+@@ -2216,9 +2236,9 @@ mod tests {
+             Some(0.0)
+         }
+ 
+-        fn submit(&mut self, _: BufferRef, _: Option<f64>) -> i32 {
++        fn submit(&mut self, buffer: BufferRef, _: Option<f64>) -> i32 {
+             self.submissions += 1;
+-            if let Some(call) = &mut self.on_submit { call() }
++            if let Some(call) = &mut self.on_submit { call(buffer) }
+             0
+         }
+ 
+@@ -2365,7 +2385,7 @@ mod tests {
+         let receiver = install_output(&sound.state, tag.id, RECORDING, None, vec![BufferRef(&mut buffer)], 1).unwrap();
+         pump(&mut sound.state.lock().unwrap().streams[PLAYBACK], RECORDING, Some(&[9; 16]));
+         let mut fake = TestOutput {
+-            on_submit: Some(Box::new(|| {
++            on_submit: Some(Box::new(|_| {
+                 assert!(sound.state.try_lock().is_ok());
+                 assert_eq!(data, [9; 16]);
+                 sound.stop(PLAYBACK);
+@@ -2403,6 +2423,77 @@ mod tests {
+         assert!(!stream.audio.as_ref().unwrap().stalled());
+     }
+ 
++    // Run one batch through the worker without waiting for the next tick.
++    fn dispatch_pending(tag: &Tag, jobs: &mpsc::Receiver<OutputJob>, params: Params) -> Vec<BufferRef> {
++        let (send, receive) = mpsc::channel();
++        for job in jobs.try_iter() { send.send(job).unwrap() }
++        drop(send);
++        let mut buffers = Vec::new();
++        let mut output = TestOutput {
++            on_submit: Some(Box::new(|buffer| buffers.push(buffer))),
++            ..Default::default()
++        };
++        drive_output(tag, Some(receive), params.rate, &mut output);
++        drop(output);
++        buffers
++    }
++
++    #[test]
++    fn a_restart_preserves_unsent_periods_without_replaying_a_submission() {
++        for querying in [true, false] {
++            let state = Arc::new(Mutex::new(State::default()));
++            let tag = {
++                let mut guard = state.lock().unwrap();
++                guard.output.set_gain("0.5").unwrap();
++                let stream = &mut guard.streams[PLAYBACK];
++                stream.params = Some(RECORDING);
++                stream.started = true;
++                let tag = new_output(&state, stream);
++                stream.clock_id = Some(tag.id);
++                for n in [2i16, 4, 6] { pump(stream, RECORDING, Some(&n.to_le_bytes())) }
++                tag
++            };
++            let mut samples = [[0u8; 2]; 5];
++            let mut buffers = samples.each_mut().map(|pcm| {
++                let mut b: AudioQueueBuffer = unsafe { std::mem::zeroed() };
++                b.capacity = 2;
++                b.data = pcm.as_mut_ptr().cast();
++                b
++            });
++            let (old, new) = buffers.split_at_mut(2);
++            let idle = old.iter_mut().map(|b| BufferRef(b)).collect();
++            let jobs = install_output(&state, tag.id, RECORDING, None, idle, 2);
++            let replace = Box::new(|| {
++                let mut guard = state.lock().unwrap();
++                let stream = &mut guard.streams[PLAYBACK];
++                stream.audio.as_mut().unwrap().heard -= STALL_LIMIT;
++                assert!(stream.audio.as_ref().unwrap().stalled());
++                new_output(&state, stream);
++            });
++            let mut output = TestOutput::default();
++            if querying {
++                output.on_time = Some(replace);
++            } else {
++                output.on_submit = Some(Box::new(move |_| replace()));
++            }
++            drive_output(&tag, jobs, RECORDING.rate, &mut output);
++            assert_eq!(output.submissions, usize::from(!querying));
++            let next = state.lock().unwrap().streams[PLAYBACK].audio.as_ref().unwrap()._tag.clone().unwrap();
++            let idle = new.iter_mut().map(|b| BufferRef(b)).collect();
++            let jobs = install_output(&state, next.id, RECORDING, None, idle, 3).unwrap();
++            let sent = dispatch_pending(&next, &jobs, RECORDING);
++            let values: Vec<_> = sent.iter().map(|buffer| unsafe {
++                i16::from_le((*buffer.0).data.cast::<i16>().read_unaligned())
++            }).collect();
++            assert_eq!(values, if querying { &[1, 2, 3][..] } else { &[2, 3][..] });
++            let mut guard = state.lock().unwrap();
++            let stream = &mut guard.streams[PLAYBACK];
++            assert_eq!(stream.clock_id, Some(tag.id));
++            assert_eq!((stream.backlog.bytes, stream.stats.dropped), (0, 0));
++            stream.audio = None;
++        }
++    }
++
+     // Run the real clock, installation and callback paths with a six-buffer
+     // device. Return the period numbers heard, including the final drain.
+     fn delayed_output(state: &Arc<Mutex<State>>, arrivals: impl IntoIterator<Item = Option<u32>>) -> Vec<u32> {
+@@ -2429,8 +2520,10 @@ mod tests {
+         let idle = buffers.iter_mut().map(|b| BufferRef(b)).collect();
+         let receiver = install_output(state, tag.id, params, None, idle, 6).unwrap();
+         let mut played_ids = Vec::new();
++        let mut device = VecDeque::new();
+         for (tick, arrival) in arrivals.into_iter().chain([None; 36]).enumerate() {
+-            if let Some(OutputJob::Play(buffer)) = receiver.try_iter().find(|job| matches!(job, OutputJob::Play(..))) {
++            device.extend(dispatch_pending(&tag, &receiver, params));
++            if let Some(buffer) = device.pop_front() {
+                 let value = unsafe { (*buffer.0).data.cast::<u32>().read_unaligned() };
+                 played_ids.push(u32::from_le(value));
+                 played(Arc::as_ptr(&tag) as *mut c_void, std::ptr::null_mut(), buffer.0);
+diff --git a/engine/hvf/vmm/src/virtio/sound/playback.rs b/engine/hvf/vmm/src/virtio/sound/playback.rs
+index fdb6d129db76c71d188efa15eecf705947559db8..94cb0bfaf9d22c133e7f80a5a7710c1b37f7d692 100644
+--- a/engine/hvf/vmm/src/virtio/sound/playback.rs
++++ b/engine/hvf/vmm/src/virtio/sound/playback.rs
+@@ -11,6 +11,9 @@ const RECOVERY_GRACE: Duration = Duration::from_millis(1200);
+ #[derive(Default)]
+ pub(crate) struct Backlog {
+     periods: VecDeque<Box<[u8]>>,
++    // A replacement can inherit a prefix the old worker never submitted.
++    // These samples already have the requested gain and mute.
++    rendered: usize,
+     pub(crate) bytes: u32,
+     // Only periods saved before installation count towards startup drain.
+     opening: usize,
+@@ -94,6 +97,27 @@ impl Recovery {
+ }
+ 
+ impl Backlog {
++    pub(crate) fn is_full(&self, capacity: usize) -> bool {
++        capacity != 0 && self.periods.len() == capacity
++    }
++
++    /// Restore reservations in reverse order so the oldest stays first.
++    /// Return false if the FIFO had to drop the newest period.
++    pub(crate) fn restore(&mut self, pcm: &[u8], capacity: usize) -> bool {
++        if capacity == 0 { return false }
++        let full = self.is_full(capacity);
++        if full {
++            self.lost_opening |= self.opening == capacity;
++            self.bytes -= self.periods.pop_back().unwrap().len() as u32;
++        }
++        self.periods.push_front(pcm.into());
++        self.bytes += pcm.len() as u32;
++        self.rendered = (self.rendered + 1).min(capacity);
++        self.opening = (self.opening + 1).min(capacity);
++        self.catching_up = true;
++        !full
++    }
++
+     /// Run at installation and on every tick, even after the last guest
+     /// write. Keep later arrivals behind saved audio. Once caught up, a full
+     /// device resumes its usual drop policy.
+@@ -101,13 +125,13 @@ impl Backlog {
+         &mut self,
+         next: Option<&[u8]>,
+         capacity: usize,
+-        mut submit: impl FnMut(&[u8]) -> Submission,
++        mut submit: impl FnMut(&[u8], bool) -> Submission,
+     ) -> Progress {
+         use Submission::*;
+         let mut progress = Progress::default();
+         let mut blocked = None;
+         while let Some(front) = self.periods.front() {
+-            match submit(front) {
++            match submit(front, self.rendered != 0) {
+                 reason @ (Opening | Full) => {
+                     blocked = Some(reason);
+                     break;
+@@ -118,6 +142,7 @@ impl Backlog {
+             }
+             self.bytes -= front.len() as u32;
+             self.periods.pop_front();
++            self.rendered = self.rendered.saturating_sub(1);
+             if self.opening > 0 {
+                 self.lost_opening |= progress.no_queue != 0 || progress.errors != 0;
+                 self.opening -= 1;
+@@ -125,7 +150,7 @@ impl Backlog {
+             }
+         }
+         let Some(pcm) = next else { return progress };
+-        let result = blocked.unwrap_or_else(|| submit(pcm));
++        let result = blocked.unwrap_or_else(|| submit(pcm, false));
+         match result {
+             Queued => self.catching_up = false,
+             Error => progress.errors += 1,
+@@ -174,7 +199,7 @@ mod tests {
+ 
+         fn tick(&mut self, backlog: &mut Backlog, next: Option<u8>) -> Progress {
+             let data = next.map(|n| [n; 16]);
+-            backlog.pump(data.as_ref().map(|p| p.as_slice()), 3, |p| self.submit(p))
++            backlog.pump(data.as_ref().map(|p| p.as_slice()), 3, |p, _| self.submit(p))
+         }
+     }
+ 
+@@ -219,10 +244,10 @@ mod tests {
+         let mut device = VecDeque::new();
+         let mut played = Vec::new();
+         for n in 0u32..28 {
+-            backlog.pump(Some(&n.to_le_bytes()), 28, |_| Submission::Opening);
++            backlog.pump(Some(&n.to_le_bytes()), 28, |_, _| Submission::Opening);
+         }
+         // Installation fills the device before the next live tick.
+-        backlog.pump(None, 28, |data| {
++        backlog.pump(None, 28, |data, _| {
+             if device.len() == 6 { return Submission::Full }
+             device.push_back(u32::from_le_bytes(data.try_into().unwrap()));
+             Submission::Queued
+@@ -246,7 +271,7 @@ mod tests {
+                 match recovery.tick(&mut backlog, period, device.len(), 2, incoming) {
+                     Action::Wait => {
+                         assert!(tick >= resume && period * (tick - resume) >= RECOVERY_GRACE);
+-                        backlog.pump(next, 28, |_| Submission::Full);
++                        backlog.pump(next, 28, |_, _| Submission::Full);
+                         continue;
+                     }
+                     Action::CaughtUp(total) => {
+@@ -256,7 +281,7 @@ mod tests {
+                     Action::Continue => {}
+                 }
+             }
+-            backlog.pump(next, 28, |data| {
++            backlog.pump(next, 28, |data, _| {
+                 if device.len() == 6 { return Submission::Full }
+                 device.push_back(u32::from_le_bytes(data.try_into().unwrap()));
+                 Submission::Queued
+@@ -326,12 +351,34 @@ mod tests {
+         assert_eq!(output.tick(&mut backlog, Some(4)).full, 1);
+     }
+ 
++    #[test]
++    fn restored_reservations_keep_the_oldest_audio_and_its_gain() {
++        let mut backlog = Backlog::default();
++        for n in 3..=5 {
++            backlog.pump(Some(&[n; 4]), 3, |_, _| Submission::Opening);
++        }
++        assert!(!backlog.restore(&[2; 4], 3));
++        assert!(!backlog.restore(&[1; 4], 3));
++        assert_eq!(backlog.bytes, 12);
++        assert!(backlog.is_full(3));
++        let mut sent = Vec::new();
++        let progress = backlog.pump(None, 3, |pcm, rendered| {
++            sent.push((pcm[0], rendered));
++            Submission::Queued
++        });
++        assert_eq!(sent, [(1, true), (2, true), (3, false)]);
++        assert!(!progress.drained, "an opening period was lost");
++        assert_eq!(backlog.bytes, 0);
++        assert!(!backlog.restore(&[6; 4], 0));
++        assert_eq!(backlog.bytes, 0);
++    }
++
+     #[test]
+     fn enqueue_failure_does_not_count_as_a_successful_drain() {
+         let mut backlog = Backlog::default();
+         let mut output = FakeOutput::default();
+         output.tick(&mut backlog, Some(1));
+-        let progress = backlog.pump(None, 3, |_| Submission::Error);
++        let progress = backlog.pump(None, 3, |_, _| Submission::Error);
+         assert_eq!(progress.errors, 1);
+         assert!(!progress.drained);
+         assert_eq!(backlog.bytes, 0);

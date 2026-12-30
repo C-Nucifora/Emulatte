@@ -1,0 +1,224 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Wed, 30 Dec 2026 14:41:33 +1000
+Subject: [PATCH] keep the last period before a gap
+
+---
+ engine/hvf/vmm/src/virtio/sound.rs | 103 ++++++++++++++++++++++++-----
+ 1 file changed, 85 insertions(+), 18 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/virtio/sound.rs b/engine/hvf/vmm/src/virtio/sound.rs
+index d57b595b7b28c2a35c8a7f815c0de2eaa8501d95..ee6fb2955638ecfc59ff30e4bca5cb6edd34d162 100644
+--- a/engine/hvf/vmm/src/virtio/sound.rs
++++ b/engine/hvf/vmm/src/virtio/sound.rs
+@@ -331,6 +331,8 @@ struct Audio {
+     total: usize,
+     /// Buffers in order until the worker commits to submitting them.
+     reserved: VecDeque<BufferRef>,
++    /// Trailing reservations waiting for a gap or the single recovery cut.
++    deferred: usize,
+     /// When the queue last handed a buffer back, started or resumed.
+     heard: Instant,
+     /// The callbacks' user data; lives as long as the queue.
+@@ -339,7 +341,7 @@ struct Audio {
+ 
+ impl Audio {
+     fn stalled(&self) -> bool {
+-        self.queued() != 0 && self.heard.elapsed() >= STALL_LIMIT
++        self.queued() > self.deferred && self.heard.elapsed() >= STALL_LIMIT
+     }
+ 
+     /// Buffers reserved for the worker or still with Core Audio.
+@@ -352,7 +354,7 @@ impl Audio {
+             id, queue: None, output: None, level: Default::default(), ramp: Default::default(),
+             created: Instant::now(), installed: Instant::now(),
+             failed: false, in_flight: 0,
+-            idle: Vec::new(), total: 0, reserved: VecDeque::new(), heard: Instant::now(), _tag: tag,
++            idle: Vec::new(), total: 0, reserved: VecDeque::new(), deferred: 0, heard: Instant::now(), _tag: tag,
+         }
+     }
+ }
+@@ -885,18 +887,25 @@ fn play_period(active: &mut Active, stream: &mut Stream, params: Params) {
+ 
+ fn pump(stream: &mut Stream, params: Params, pcm: Option<&[u8]>) {
+     let Some(audio) = stream.audio.as_mut() else { return };
+-    let queued = audio.queued();
++    let queued = audio.queued() - audio.deferred;
+     let action = if audio.output.is_some() {
+         stream.recovery.tick(&mut stream.backlog, params.period(), queued, params.lead_in_periods(), pcm.is_some())
+     } else {
+         Action::Continue
+     };
+     if let Action::CaughtUp(discarded) = action {
++        let discarded = discarded + audio.finish_deferred(true);
+         stream.stats.dropped += discarded as u64;
+         if timing() {
+             let elapsed = audio.installed.elapsed().as_millis();
+             eprintln!("[vmm] sound: playback caught up ms-from-install {elapsed} skipped-periods {discarded} waiting-bytes 0 queued-periods {queued}");
+         }
++    } else if audio.deferred != 0 && matches!(action, Action::Continue) {
++        let errors = audio.finish_deferred(false) as u64;
++        stream.stats.dropped += errors;
++        if let Some(times) = stream.startup.as_mut().filter(|s| s.first_data.is_none()) {
++            times.enqueue_errors += errors;
++        }
+     }
+     feed_output(stream, params, pcm, matches!(action, Action::Wait));
+ }
+@@ -904,8 +913,13 @@ fn pump(stream: &mut Stream, params: Params, pcm: Option<&[u8]>) {
+ // Installation can feed the device, but only a guest clock tick advances recovery.
+ fn feed_output(stream: &mut Stream, params: Params, pcm: Option<&[u8]>, wait: bool) {
+     let Some(audio) = stream.audio.as_mut() else { return };
+-    let progress = stream.backlog.pump(pcm, params.backlog_capacity(), |data, rendered| {
+-        if wait { Submission::Full } else { audio.submit(params, data, rendered) }
++    let capacity = params.backlog_capacity();
++    // A gap can still cancel the cut. If the FIFO is full, reserve one
++    // idle device buffer for its oldest period without dispatching it.
++    let mut defer_one = wait && stream.backlog.is_full(capacity);
++    let progress = stream.backlog.pump(pcm, capacity, |data, rendered| {
++        if wait && !std::mem::take(&mut defer_one) { return Submission::Full }
++        audio.submit(params, data, rendered, wait)
+     });
+     stream.stats.dropped += (progress.no_queue + progress.full + progress.errors) as u64;
+     if let Some(times) = stream.startup.as_mut() {
+@@ -928,7 +942,25 @@ fn feed_output(stream: &mut Stream, params: Params, pcm: Option<&[u8]>, wait: bo
+ }
+ 
+ impl Audio {
+-    fn submit(&mut self, params: Params, pcm: &[u8], rendered: bool) -> Submission {
++    // A gap sends the deferred prefix first. A cut skips it with the FIFO.
++    fn finish_deferred(&mut self, cut: bool) -> usize {
++        let mut left = std::mem::take(&mut self.deferred);
++        if !cut && let Some(output) = &self.output {
++            while left > 0 {
++                let buffer = self.reserved[self.reserved.len() - left];
++                if output.send(OutputJob::Play(buffer)).is_err() { break }
++                left -= 1;
++            }
++        }
++        for _ in 0..left {
++            let buffer = self.reserved.pop_back().unwrap();
++            self.in_flight = self.in_flight.saturating_sub(unsafe { (*buffer.0).size });
++            self.idle.push(buffer);
++        }
++        left
++    }
++
++    fn submit(&mut self, params: Params, pcm: &[u8], rendered: bool, defer: bool) -> Submission {
+         let Some(output) = &self.output else {
+             if self.failed {
+                 return Submission::Unavailable;
+@@ -953,9 +985,11 @@ impl Audio {
+             }
+             (*buffer.0).size = pcm.len() as u32;
+         }
+-        // Buffer ownership passes to the worker, then to Core Audio until
+-        // the callback. At most the allocated buffer pool can be outstanding.
+-        if output.send(OutputJob::Play(buffer)).is_err() {
++        // Deferred and dispatched periods share the same buffer pool.
++        // Core Audio owns a submitted buffer until the callback.
++        if defer {
++            self.deferred += 1;
++        } else if output.send(OutputJob::Play(buffer)).is_err() {
+             self.idle.push(buffer);
+             return Submission::Error;
+         }
+@@ -2496,7 +2530,7 @@ mod tests {
+ 
+     // Run the real clock, installation and callback paths with a six-buffer
+     // device. Return the period numbers heard, including the final drain.
+-    fn delayed_output(state: &Arc<Mutex<State>>, arrivals: impl IntoIterator<Item = Option<u32>>) -> Vec<u32> {
++    fn delayed_output(state: &Arc<Mutex<State>>, arrivals: impl IntoIterator<Item = Option<u32>>, lead_in: bool) -> Vec<u32> {
+         let params = Params { buffer_bytes: 16384, period_bytes: 4096, channels: 2, rate: 48000 };
+         let tag = {
+             let mut guard = state.lock().unwrap();
+@@ -2517,21 +2551,35 @@ mod tests {
+             buffer.data = sample.as_mut_ptr().cast();
+             buffer
+         });
+-        let idle = buffers.iter_mut().map(|b| BufferRef(b)).collect();
++        let lead = if lead_in { params.lead_in_periods() } else { 0 };
++        let (silence, free) = buffers.split_at_mut(lead);
++        let mut device = VecDeque::new();
++        for buffer in silence {
++            buffer.user_data = LEAD_IN_BUFFER;
++            device.push_back(BufferRef(buffer));
++        }
++        let idle = free.iter_mut().map(|b| BufferRef(b)).collect();
+         let receiver = install_output(state, tag.id, params, None, idle, 6).unwrap();
+         let mut played_ids = Vec::new();
+-        let mut device = VecDeque::new();
+         for (tick, arrival) in arrivals.into_iter().chain([None; 36]).enumerate() {
+             device.extend(dispatch_pending(&tag, &receiver, params));
+-            if let Some(buffer) = device.pop_front() {
+-                let value = unsafe { (*buffer.0).data.cast::<u32>().read_unaligned() };
+-                played_ids.push(u32::from_le(value));
++            if (!lead_in || tick != 0) && let Some(buffer) = device.pop_front() {
++                if unsafe { (*buffer.0).user_data } != LEAD_IN_BUFFER {
++                    let value = unsafe { (*buffer.0).data.cast::<u32>().read_unaligned() };
++                    played_ids.push(u32::from_le(value));
++                }
+                 played(Arc::as_ptr(&tag) as *mut c_void, std::ptr::null_mut(), buffer.0);
+             }
+             let mut guard = state.lock().unwrap();
+             let stream = &mut guard.streams[PLAYBACK];
+             let data = arrival.map(u32::to_le_bytes);
+             pump(stream, params, data.as_ref().map(|d| d.as_slice()));
++            if lead_in && tick <= 60 {
++                assert_eq!(stream.stats.dropped, 0, "loss before a cut on tick {tick}");
++            }
++            if lead_in && tick >= 61 && arrival.is_some() {
++                assert_eq!(stream.audio.as_ref().unwrap().queued(), params.lead_in_periods());
++            }
+             if params.period() * (tick as u32) < Duration::from_millis(1200) {
+                 assert_eq!(stream.stats.dropped, 0);
+                 if arrival == Some(tick as u32 + 28) {
+@@ -2544,26 +2592,45 @@ mod tests {
+         played_ids
+     }
+ 
++    #[test]
++    fn a_full_fifo_keeps_the_last_period_if_a_gap_cancels_the_cut() {
++        // The first live tick beats both lead-in callbacks. At tick 60
++        // two buffers remain queued and all 28 waiting slots are taken.
++        let state = Arc::new(Mutex::new(State::default()));
++        let heard = delayed_output(&state, (28..=88).map(Some), true);
++        assert!(heard.into_iter().eq(0..=88));
++        assert_eq!(state.lock().unwrap().streams[PLAYBACK].stats.dropped, 0);
++    }
++
++    #[test]
++    fn continuous_audio_counts_the_deferred_period_in_the_only_cut() {
++        let state = Arc::new(Mutex::new(State::default()));
++        let heard = delayed_output(&state, (28..160).map(Some), true);
++        assert!(heard.into_iter().eq((0..60).chain(89..160)));
++        assert_eq!(state.lock().unwrap().streams[PLAYBACK].stats.dropped, 29);
++    }
++
+     #[test]
+     fn a_single_click_after_a_gap_survives_the_recovery_deadline() {
+         let state = Arc::new(Mutex::new(State::default()));
+         let arrivals = (28..59).map(Some).chain([None; 25]).chain([Some(99)]);
+-        let heard = delayed_output(&state, arrivals);
++        let heard = delayed_output(&state, arrivals, false);
+         assert!(heard.into_iter().eq((0..59).chain([99])));
+     }
+ 
+     #[test]
+     fn two_delayed_outputs_on_one_guest_clock_make_only_one_cut() {
+         let state = Arc::new(Mutex::new(State::default()));
+-        let first = delayed_output(&state, (28..160).map(Some));
++        let first = delayed_output(&state, (28..160).map(Some), false);
+         assert_eq!(first.windows(2).filter(|w| w[1] != w[0] + 1).count(), 1);
+         assert!(first.starts_with(&(0..28).collect::<Vec<_>>()));
+         assert_eq!(first.last(), Some(&159));
+         let skipped = state.lock().unwrap().streams[PLAYBACK].stats.dropped;
+         assert_eq!(skipped, 26);
+         state.lock().unwrap().streams[PLAYBACK].stats.dropped = 0;
+-        let second = delayed_output(&state, (28..160).map(Some));
++        let second = delayed_output(&state, (28..160).map(Some), false);
+         assert!(second.into_iter().eq(0..160));
++        assert_eq!(state.lock().unwrap().streams[PLAYBACK].stats.dropped, 0);
+     }
+ 
+     #[test]
