@@ -209,6 +209,40 @@
       }
     }
 
+    @Test(arguments: [false, true])
+    func aLostConnectionPreservesTheCauseAndConfirmedCount(engine: Bool) async throws {
+      try await withTemporaryFolder { folder in
+        let files = ["one.txt", "two.txt", "three.txt"].map { folder.appending(path: $0) }
+        for url in files { try Data().write(to: url) }
+        let session = GuestOfferSession(guest: GuestClient(runtime: folder))
+        let imported = Mutex<[URL]>([])
+        do {
+          try await session.send(
+            .files(files), package: "com.example.notes", port: 3, progress: { _, _ in },
+            importFile: { url in
+              imported.withLock { $0.append(url) }
+              if url == files[0] { return "one.txt" }
+              if engine { throw EngineError.noReply(command: "import") }
+              throw GuestError.unavailable
+            })
+          Issue.record("The drop finished after losing the connection.")
+        } catch let error as GuestOfferSession.InterruptedCopy {
+          let reason = "Emulatte couldn’t verify the copy of “\u{2068}two.txt\u{2069}”."
+          #expect(error.message == reason + " Android confirmed saving 1 of 3 files.")
+          if engine {
+            #expect(error.cause as? EngineError == .noReply(command: "import"))
+          } else {
+            guard case GuestError.unavailable = error.cause else {
+              Issue.record("The guest error was lost.")
+              return
+            }
+          }
+        }
+        #expect(imported.withLock { $0 } == Array(files.prefix(2)))
+        #expect(await session.isSupported)
+      }
+    }
+
     @Test func cancellingMidImportClosesTheSocketAndSkipsTheOffer() async throws {
       try await withTemporaryFolder { folder in
         let file = folder.appending(path: "video.bin")

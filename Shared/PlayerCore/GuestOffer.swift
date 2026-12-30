@@ -105,6 +105,12 @@ public actor GuestOfferSession {
     }
   }
 
+  /// The window needs the original connection error for diagnostics and recovery advice.
+  package struct InterruptedCopy: Error {
+    package let cause: any Error
+    package let message: String
+  }
+
   /// A file can disappear after validation. The manager also reports a short
   /// read as a failed import, without saying whether Android saved a copy.
   private func copy<Value: Sendable>(
@@ -115,12 +121,14 @@ public actor GuestOfferSession {
     } catch {
       try Task.checkCancellation()
       let name = InstanceText.isolatedFileName(url.lastPathComponent)
+      let progress = saved > 0 ? " Android confirmed saving \(saved) of \(total) files." : ""
+      let unverified = "Emulatte couldn’t verify the copy of “\(name)”."
       let reason: String
       switch error {
       case let failure as POSIXError where failure.code == .ENOENT:
         reason = "Emulatte couldn’t find “\(name)” on this Mac."
-      case EngineError.connectionRefused(let code) where code == LinkRefusal.failed.rawValue:
-        reason = "Emulatte couldn’t verify the copy of “\(name)”."
+      case EngineError.connectionRefused(result: LinkRefusal.failed.rawValue), is CancellationError:
+        reason = unverified
       case GuestError.locked:
         // A lock during import doesn't imply all the files are in Downloads.
         reason = "Unlock Android System to copy “\(name)”."
@@ -128,9 +136,10 @@ public actor GuestOfferSession {
         reason = "Emulatte couldn’t copy “\(name)”. \(failure.message)"
       case GuestError.rejected:
         reason = "Emulatte couldn’t copy “\(name)”. \(error.localizedDescription)"
+      case is GuestError, is EngineError:
+        throw InterruptedCopy(cause: error, message: unverified + progress)
       default: throw error
       }
-      let progress = saved > 0 ? " Android confirmed saving \(saved) of \(total) files." : ""
       throw PlayerError(reason + progress)
     }
   }
