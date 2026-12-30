@@ -439,6 +439,48 @@
     }
 
     @Test(arguments: [false, true])
+    func anUnlinkedOriginalLeavesNoEmptyFolder(sync: Bool) throws {
+      try withFolder { root, _ in
+        let path = try publishNote(in: root, swaps: true, sync: sync) { save, temporary in
+          try FileManager.default.removeItem(at: temporary)
+          #expect(save.finish(.delivered) == nil)
+        }
+        let folder = path.deletingLastPathComponent()
+        defer { rmdir(folder.path) }
+        #expect(!FileManager.default.fileExists(atPath: folder.path))
+      }
+    }
+
+    @Test func cleanupLeavesAnotherFolderAtTheSamePathAlone() throws {
+      try withFolder { root, _ in
+        let path = try publishNote(in: root, swaps: true, sync: false) { save, temporary in
+          let folder = temporary.deletingLastPathComponent()
+          try FileManager.default.removeItem(at: folder)
+          try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+          #expect(save.finish(.delivered) == nil)
+        }
+        #expect(rmdir(path.deletingLastPathComponent().path) == 0)
+      }
+    }
+
+    @Test(arguments: [false, true])
+    func lostConfirmationNeverWritesIntoAReusedFolder(swaps: Bool) throws {
+      try withFolder { root, _ in
+        let path = try publishNote(in: root, swaps: swaps, sync: false) { save, temporary in
+          let folder = temporary.deletingLastPathComponent()
+          try FileManager.default.removeItem(at: folder)
+          try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+          let copy = try #require(save.finish(.lost)?.url)
+          defer { removeTemporaryNote(copy) }
+          #expect(copy.deletingLastPathComponent() != folder)
+          #expect(try Data(contentsOf: copy) == original)
+          #expect(try Data(contentsOf: save.file) == Data("new".utf8))
+        }
+        #expect(rmdir(path.deletingLastPathComponent().path) == 0)
+      }
+    }
+
+    @Test(arguments: [false, true])
     func aPlainRenameRecoversTheOldFileOnLostConfirmation(sync: Bool) throws {
       try withFolder { root, _ in
         let path = try publishNote(in: root, swaps: false, sync: sync) { save, temporary in
@@ -553,12 +595,17 @@
       }
     }
 
-    @Test(arguments: [false, true])
-    func rollbackOnlyRestoresTheOriginal(unrelated: Bool) throws {
+    enum Conflict: CaseIterable {
+      case originalEdited, atomicSave, unrelated, bothEdited, editDuringRollback
+    }
+
+    @Test(arguments: Conflict.allCases)
+    func rollbackOnlyDiscardsAnUnchangedDraft(_ conflict: Conflict) throws {
       try withFolder { root, _ in
         let url = root.appending(path: "note.txt")
         let edited = Data("Mac edit".utf8)
-        let android = Data("Android edit".utf8)
+        let android = Data("new".utf8)
+        let later = Data("Mac".utf8)
         let other = Data("unrelated".utf8)
         try original.write(to: url)
         var temporary: URL?
@@ -566,33 +613,52 @@
         let access = try FolderAccess(folder: root) { source, folder, name, swap in
           let path = URL(filePath: source)
           temporary = path
-          guard FolderAccess.renameFile(source, folder, name, swap: swap) else { return false }
-          swaps += 1
-          if swaps == 1 {
-            do {
-              if unrelated {
-                try other.write(to: path, options: .atomic)
-              } else {
-                try edited.write(to: path)
-              }
-            } catch { Issue.record(error) }
+          do {
+            if swaps == 0 && conflict == .atomicSave { try edited.write(to: url, options: .atomic) }
+            if swaps == 1 && conflict == .editDuringRollback {
+              let editor = try FileHandle(forWritingTo: url)
+              try overwriteKeepingDate(editor, with: later)
+              try editor.close()
+            }
+            guard FolderAccess.renameFile(source, folder, name, swap: swap) else { return false }
+            swaps += 1
+            guard swaps == 1 else { return true }
+            switch conflict {
+            case .atomicSave: break
+            case .unrelated: try other.write(to: path, options: .atomic)
+            case .originalEdited, .bothEdited, .editDuringRollback: try edited.write(to: path)
+            }
+            if conflict == .bothEdited {
+              let editor = try FileHandle(forWritingTo: url)
+              try overwriteKeepingDate(editor, with: later)
+              try editor.close()
+            }
+          } catch {
+            Issue.record(error)
           }
           return true
         }
         let id = try #require(try access.list(access.root.id).first).id
-        #expect(throws: POSIXError(.ESTALE)) { try replace(id, in: access, with: android) }
-        let path = try #require(temporary)
-        #expect(swaps == (unrelated ? 1 : 2))
-        #expect(try Data(contentsOf: url) == (unrelated ? android : edited))
-        if unrelated {
-          if FileManager.default.fileExists(atPath: path.path) {
-            defer { removeTemporaryNote(path) }
-            #expect(try Data(contentsOf: path) == other)
-          } else {
-            Issue.record("The unrelated file disappeared.")
-          }
+        if conflict == .originalEdited {
+          #expect(throws: POSIXError(.ESTALE)) { try replace(id, in: access, with: android) }
         } else {
+          let warning = #expect(throws: FolderAccess.SaveConflict.self) {
+            try replace(id, in: access, with: android)
+          }
+          #expect(warning?.file == url)
+          #expect(warning?.folder == temporary?.deletingLastPathComponent())
+        }
+        let path = try #require(temporary)
+        let restored = conflict == .originalEdited || conflict == .editDuringRollback
+        #expect(swaps == (restored ? 2 : 1))
+        let shared = restored ? edited : (conflict == .bothEdited ? later : android)
+        #expect(try Data(contentsOf: url) == shared)
+        if conflict == .originalEdited {
           #expect(!FileManager.default.fileExists(atPath: path.deletingLastPathComponent().path))
+        } else {
+          defer { removeTemporaryNote(path) }
+          let kept = conflict == .unrelated ? other : (restored ? later : edited)
+          #expect(try Data(contentsOf: path) == kept)
         }
       }
     }

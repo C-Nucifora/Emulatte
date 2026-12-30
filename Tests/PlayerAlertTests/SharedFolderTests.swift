@@ -40,15 +40,34 @@ struct SharedFolderTests {
     #expect(model.failures.isEmpty)
   }
 
-  @Test func aFailedRecoveryDoesNotOfferAMissingPath() throws {
+  @Test(arguments: [false, true])
+  func aFailedRecoveryDoesNotOfferAMissingPath(edited: Bool) throws {
     let model = LibraryModel(lock: nil)
     let file = URL(filePath: "/Shared/notes.txt")
-    model.sharedFolder.onSaveWarning?(GuestClient.UnconfirmedSave(file: file, original: nil).warning)
+    model.sharedFolder.onSaveWarning?(
+      GuestClient.UnconfirmedSave(file: file, original: nil, edited: edited).warning)
     #expect(model.hasSharedSaveWarning)
     let warning = try #require(model.failures.first)
     #expect(warning.recovery == nil)
     #expect(warning.message.contains(file.path))
     #expect(warning.message.contains("couldn’t keep the previous version"))
+    #expect(!warning.message.contains("Check the previous version"))
+  }
+
+  @Test(arguments: [false, true])
+  func aSaveConflictOnlyRevealsAKnownFolder(found: Bool) throws {
+    let model = LibraryModel(lock: nil)
+    let file = URL(filePath: "/Shared/notes.txt")
+    let folder = found ? URL(filePath: "/Temporary/Replacement/") : nil
+    model.sharedFolder.onSaveWarning?(
+      .init(file: file, original: nil, reason: .conflict(folder: folder)))
+    let warning = try #require(model.failures.first)
+    #expect(model.hasSharedSaveWarning)
+    #expect(warning.message.contains(file.path))
+    #expect(!warning.message.contains("/Temporary/Replacement/notes.txt"))
+    #expect(warning.message.contains("/Temporary/Replacement") == found)
+    #expect(warning.message.contains("couldn’t locate") == !found)
+    #expect(warning.recovery == folder.map(LibraryFailure.Recovery.reveal))
   }
 
   @Test func confirmedSaveWarningsOfferOnlyKnownPaths() throws {

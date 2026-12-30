@@ -24,7 +24,7 @@ Click **Stop Sharing** after Android finishes saving. Until then, Android can re
 
 When Android replaces a file, Emulatte normally discards the previous version once Android confirms the save. It tries to keep that version in temporary storage on the same volume if confirmation fails or it detects that a Mac app edited the old file while it was still open. Older Android guests don't confirm saves. With those guests, Emulatte can miss a lost reply and discard the old version.
 
-If the previous version remains, Emulatte shows its location. Dismissing the warning doesn't delete the file. Move it to keep it or delete it in Finder. macOS can clear temporary storage. Edits in place have no recovery copy.
+If Emulatte keeps the previous version, it shows its location. If two saves overlap and Emulatte can't identify the previous version, it leaves both files alone and shows the temporary folder if it can verify its location. Dismissing the warning doesn't delete the file. Move it to keep it or delete it in Finder. macOS can clear temporary storage. Edits in place have no recovery copy.
 
 ### Camera and microphone
 

@@ -93,7 +93,42 @@ final class FolderAccess {
     let finish: (Reply) -> Previous?
   }
 
-  /// Rename and swap both change ctime. Watch the original file for writes
+  /// A swap succeeded, but neither version was safe to discard.
+  struct SaveConflict: Error {
+    let file: URL
+    let folder: URL?
+  }
+
+  /// The temporary name can outlive its directory or be reused by another file.
+  private struct TemporaryFile {
+    let url: URL
+    private let folder: URL
+    private let identity: Identity
+
+    init(for destination: URL) throws {
+      let created = try FileManager.default.url(
+        for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: destination,
+        create: true)
+      // Resolve links such as /var and record the directory behind the open handle.
+      let handle = try FolderAccess.file(Darwin.open(created.path, O_DIRECTORY | O_CLOEXEC))
+      folder = URL(fileURLWithPath: try FolderAccess.path(handle), isDirectory: true)
+      identity = try Identity(FolderAccess.status(handle))
+      url = folder.appending(path: destination.lastPathComponent, directoryHint: .notDirectory)
+    }
+
+    var verifiedFolder: URL? {
+      guard let info = try? FolderAccess.status(at: AT_FDCWD, name: folder.path),
+        info.st_mode & S_IFMT == S_IFDIR, Identity(info) == identity
+      else { return nil }
+      return folder
+    }
+
+    func removeEmptyFolder() {
+      if let verifiedFolder { rmdir(verifiedFolder.path) }
+    }
+  }
+
+  /// Rename and swap both change ctime. Watch the open file for writes
   /// across that step, even if the writer restores its size and date.
   private struct WriteWatch {
     private let queue: FileHandle
@@ -126,16 +161,15 @@ final class FolderAccess {
     let owner: String
     private let original: Darwin.stat
     let file: FileHandle
-    let folder: URL
-    let url: URL
+    let temporary: TemporaryFile
+    var url: URL { temporary.url }
     var canDiscard = true
 
-    init(owner: String, original: Darwin.stat, file: FileHandle, folder: URL, url: URL) {
+    init(owner: String, original: Darwin.stat, file: FileHandle, temporary: TemporaryFile) {
       self.owner = owner
       self.original = original
       self.file = file
-      self.folder = folder
-      self.url = url
+      self.temporary = temporary
     }
 
     /// An editor can change the contents without replacing the file.
@@ -165,7 +199,7 @@ final class FolderAccess {
       _ reply: Replacement.Reply, replaced: FileHandle, swapped: Bool, atPublication: Darwin.stat?,
       writes: WriteWatch?, destination: URL
     ) -> Replacement.Previous? {
-      let written = writes?.unchanged != true
+      var written = writes?.unchanged != true
       // A swap or unlink can change ctime. Compare it only across the wait
       // for Android's reply. Keep the file if we couldn't take that reading.
       func hasEdits(_ info: Darwin.stat) -> Bool {
@@ -184,9 +218,9 @@ final class FolderAccess {
         return .init(url: copy, edited: edited)
       }
 
-      guard swapped else { return recoverFromHandle() }
       // From here on, cleanup must never retry deleting the old file on its own.
       canDiscard = false
+      guard swapped, temporary.verifiedFolder != nil else { return recoverFromHandle() }
       guard let found = try? FolderAccess.status(at: AT_FDCWD, name: url.path) else {
         // The directory can become inaccessible. Use the descriptor to report
         // the old file's location, never to authorise deleting it by name.
@@ -198,7 +232,11 @@ final class FolderAccess {
       guard Identity(found) == Identity(original) else { return recoverFromHandle() }
       if reply == .delivered, !hasEdits(found) {
         if unlink(url.path) == 0 {
-          rmdir(folder.path)
+          // A Mac app could write between our last check and the unlink.
+          guard writes?.unchanged == true else {
+            written = true
+            return recoverFromHandle()
+          }
           return nil
         }
         guard let remaining = try? FolderAccess.status(at: AT_FDCWD, name: url.path),
@@ -216,18 +254,21 @@ final class FolderAccess {
         let flags = O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW_ANY | O_NONBLOCK | O_NOCTTY
         return Darwin.open(target.path, flags, 0o600)
       }
-      var target = url
-      var fd = create(target)
-      if fd < 0, errno == EEXIST {
-        // The name now belongs to someone else. Leave it alone even on failure.
-        canDiscard = false
-        guard let fresh = try? FolderAccess.replacementURL(for: destination) else { return nil }
+      var target = temporary
+      var fd: Int32 = -1
+      if temporary.verifiedFolder != nil {
+        fd = create(url)
+        if fd < 0 && errno != EEXIST { return nil }
+      }
+      if fd < 0 {
+        // The name or its parent changed. Leave it alone even on failure.
+        guard let fresh = try? TemporaryFile(for: destination) else { return nil }
         target = fresh
-        fd = create(target)
+        fd = create(target.url)
       }
       var complete = false
       defer {
-        if !complete, target != url { rmdir(target.deletingLastPathComponent().path) }
+        if !complete { target.removeEmptyFolder() }
       }
       guard fd >= 0 else { return nil }
       defer { Darwin.close(fd) }
@@ -235,29 +276,29 @@ final class FolderAccess {
         fcopyfile(replaced.fileDescriptor, fd, nil, copyfile_flags_t(COPYFILE_ALL)) == 0
         && fsync(fd) == 0
       guard let copy = try? FolderAccess.status(fd),
-        let found = try? FolderAccess.status(at: AT_FDCWD, name: target.path),
+        target.verifiedFolder != nil,
+        let found = try? FolderAccess.status(at: AT_FDCWD, name: target.url.path),
         Identity(copy) == Identity(found)
       else { return nil }
       guard copied, copy.st_size == source.st_size,
         let after = try? FolderAccess.status(replaced), Self.unchanged(after, since: source)
       else {
-        unlink(target.path)
+        unlink(target.url.path)
         return nil
       }
-      canDiscard = false
       complete = true
-      return target
+      return target.url
     }
 
     /// Also takes away the old contents, which are here after a publication.
     deinit {
-      guard canDiscard else { return }
-      if let info = try? FolderAccess.status(at: AT_FDCWD, name: url.path),
+      if canDiscard, temporary.verifiedFolder != nil,
+        let info = try? FolderAccess.status(at: AT_FDCWD, name: url.path),
         matches(info) || (try? FolderAccess.status(file)).map(Identity.init) == Identity(info)
       {
         unlink(url.path)
       }
-      rmdir(folder.path)
+      temporary.removeEmptyFolder()
     }
   }
 
@@ -461,16 +502,6 @@ final class FolderAccess {
     drafts[opened.id] = draft
   }
 
-  private static func replacementURL(for file: URL) throws -> URL {
-    let created = try FileManager.default.url(
-      for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: file, create: true)
-    // Without links in its path, such as the one at /var.
-    let folder = try URL(
-      fileURLWithPath: Self.path(
-        Self.file(Darwin.open(created.path, O_DIRECTORY | O_CLOEXEC))), isDirectory: true)
-    return folder.appending(path: file.lastPathComponent, directoryHint: .notDirectory)
-  }
-
   /// An empty copy with the original's permissions, tags and other attributes, in a
   /// folder that macOS keeps on the same volume for this purpose.
   private func makeDraft(of id: String, owner: String) throws -> Draft {
@@ -483,20 +514,25 @@ final class FolderAccess {
     }
     let original = try resolve(id, flags: O_RDONLY).file
     let before = try Self.status(original)
-    let url = try Self.replacementURL(for: node.url)
-    let folder = url.deletingLastPathComponent()
+    let temporary = try TemporaryFile(for: node.url)
+    let url = temporary.url
+    var created: FileHandle?
     do {
       // A clone takes no space. Other file systems get an empty file with the same attributes.
-      if fclonefileat(original.fileDescriptor, AT_FDCWD, url.path, UInt32(CLONE_ACL)) != 0 {
-        let empty = try Self.file(
-          Darwin.open(url.path, O_WRONLY | O_CREAT | O_EXCL | Self.flags, 0o600))
+      let file: FileHandle
+      if fclonefileat(original.fileDescriptor, AT_FDCWD, url.path, UInt32(CLONE_ACL)) == 0 {
+        file = try Self.file(Darwin.open(url.path, O_RDWR | Self.flags))
+        created = file
+      } else {
+        file = try Self.file(
+          Darwin.open(url.path, O_RDWR | O_CREAT | O_EXCL | Self.flags, 0o600))
+        created = file
         guard
           fcopyfile(
-            original.fileDescriptor, empty.fileDescriptor, nil, copyfile_flags_t(COPYFILE_METADATA))
+            original.fileDescriptor, file.fileDescriptor, nil, copyfile_flags_t(COPYFILE_METADATA))
             == 0
         else { throw Self.error() }
       }
-      let file = try Self.file(Darwin.open(url.path, O_RDWR | Self.flags))
       guard ftruncate(file.fileDescriptor, 0) == 0 else { throw Self.error() }
       try FileManager.default.setAttributes(
         [
@@ -505,9 +541,16 @@ final class FolderAccess {
               + Double(node.identity.nanos) / 1_000_000_000)
         ], ofItemAtPath: url.path)
       try Self.quarantine(url, file: file)
-      return Draft(owner: owner, original: before, file: file, folder: folder, url: url)
+      return Draft(owner: owner, original: before, file: file, temporary: temporary)
     } catch {
-      try? FileManager.default.removeItem(at: folder)
+      if let created, temporary.verifiedFolder != nil,
+        let owned = try? Self.status(created),
+        let found = try? Self.status(at: AT_FDCWD, name: url.path),
+        Identity(owned) == Identity(found)
+      {
+        unlink(url.path)
+      }
+      temporary.removeEmptyFolder()
       throw error
     }
   }
@@ -536,32 +579,43 @@ final class FolderAccess {
     }
     let info = try Self.status(draft.file)
     func draftInPlace() -> Bool {
-      guard let ready = try? Self.status(at: AT_FDCWD, name: draft.url.path) else { return false }
-      return Identity(ready) == Identity(info)
+      guard draft.temporary.verifiedFolder != nil,
+        let ready = try? Self.status(at: AT_FDCWD, name: draft.url.path)
+      else { return false }
+      return Draft.matches(ready, info)
     }
     guard draftInPlace() else {
       draft.canDiscard = false
       throw POSIXError(.ESTALE)
     }
     let atPublication: Darwin.stat?
+    let draftWrites = WriteWatch(draft.file)
     let swapped = rename(draft.url.path, folder.fileDescriptor, name, true)
     if swapped {
       // Whatever was there is in the draft's folder now. A program on the Mac may
       // have put something else there a moment ago, which is not Android's to replace.
-      guard let replaced = try? Self.status(at: AT_FDCWD, name: draft.url.path),
+      guard draft.temporary.verifiedFolder != nil,
+        let replaced = try? Self.status(at: AT_FDCWD, name: draft.url.path),
         draft.matches(replaced)
       else {
         // Either name can have changed during the swap. Only put back the
         // original, and only while the shared file still matches our draft.
         draft.canDiscard = false
-        if let previous = try? Self.status(at: AT_FDCWD, name: draft.url.path),
+        guard draft.temporary.verifiedFolder != nil,
+          let previous = try? Self.status(at: AT_FDCWD, name: draft.url.path),
           Identity(previous) == node.identity,
           let current = try? Self.status(at: folder.fileDescriptor, name: name),
-          Draft.matches(current, info),
-          rename(draft.url.path, folder.fileDescriptor, name, true)
-        {
-          draft.canDiscard = draftInPlace()
+          Draft.matches(current, info), draftWrites?.unchanged == true,
+          rename(draft.url.path, folder.fileDescriptor, name, true),
+          let restored = try? Self.status(at: folder.fileDescriptor, name: name),
+          Identity(restored) == node.identity,
+          draftInPlace(), draftWrites?.unchanged == true
+        else {
+          // An atomic Mac save just before the swap looks like a new file
+          // at the temporary name just after it. Never guess which one it is.
+          throw SaveConflict(file: node.url, folder: draft.temporary.verifiedFolder)
         }
+        draft.canDiscard = true
         throw POSIXError(.ESTALE)
       }
       atPublication = replaced

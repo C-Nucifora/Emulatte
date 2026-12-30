@@ -7,17 +7,24 @@ extension GuestClient {
       case unconfirmed(edited: Bool)
       case macEdit
       case cleanup
+      case conflict(folder: URL?)
     }
 
     public let file: URL
     public let original: URL?
     let reason: Reason
 
+    public var recoveryURL: URL? {
+      if case .conflict(let folder) = reason { return folder }
+      return original
+    }
+
     public var title: String {
       switch reason {
       case .unconfirmed: "Android didn’t confirm a shared file save"
       case .macEdit: "A Mac app may have edited the previous version"
       case .cleanup: "Emulatte couldn’t remove the previous version"
+      case .conflict: "The shared file changed during the save"
       }
     }
 
@@ -27,13 +34,27 @@ extension GuestClient {
       case .unconfirmed(let edited):
         detail =
           "Your Mac saved “\(file.path)”, but Android didn’t confirm the save. Check the file before saving again."
-        if edited { detail += "\n\nCheck the previous version for later edits from a Mac app." }
+        if edited, original != nil {
+          detail += "\n\nCheck the previous version for later edits from a Mac app."
+        }
       case .macEdit:
         detail =
           "Android saved “\(file.path)”. The previous version may contain changes from a Mac app."
       case .cleanup:
         detail =
           "Android saved “\(file.path)”. The previous version is still in temporary storage."
+      case .conflict(let folder):
+        detail =
+          "Check “\(file.path)” before saving again. It may already contain the Android changes."
+        guard let folder else {
+          return "\(detail)\n\nEmulatte couldn’t locate the temporary folder."
+        }
+        return """
+          \(detail)
+
+          Check this temporary folder for another version. Move any files you want to keep now.
+          \(folder.path)
+          """
       }
       guard let original else {
         return "\(detail)\n\nEmulatte couldn’t keep the previous version."
@@ -67,6 +88,16 @@ extension GuestClient {
     onSaveWarning: @escaping @MainActor @Sendable (SaveWarning) -> Void = { _ in },
     connected: @escaping @MainActor @Sendable () -> Void
   ) async throws {
+    try await shareFolder(
+      open: { _ in try FolderAccess(folder: folder) }, onSaveWarning: onSaveWarning,
+      connected: connected)
+  }
+
+  func shareFolder(
+    open: @escaping @Sendable (GuestSocket) throws -> FolderAccess,
+    onSaveWarning: @escaping @MainActor @Sendable (SaveWarning) -> Void,
+    connected: @escaping @MainActor @Sendable () -> Void
+  ) async throws {
     let socket = GuestSocket()
     try await withTaskCancellationHandler {
       try Task.checkCancellation()
@@ -74,7 +105,7 @@ extension GuestClient {
         DispatchQueue.global(qos: .userInitiated).async {
           let outcome = Result {
             let channel = FolderChannel(socket: socket, onSaveWarning: onSaveWarning)
-            let files = try FolderAccess(folder: folder)
+            let files = try open(socket)
             try socket.connect(route)
             try channel.attach(files.root)
             DispatchQueue.main.async {
@@ -189,6 +220,12 @@ private struct FolderChannel {
     } catch let error as GuestError {
       throw error
     } catch {
+      if let conflict = error as? FolderAccess.SaveConflict {
+        let warning = GuestClient.SaveWarning(
+          file: conflict.file, original: nil, reason: .conflict(folder: conflict.folder))
+        // The error reply can fail too. Queue the warning before touching the socket.
+        DispatchQueue.main.async { onSaveWarning(warning) }
+      }
       let busy = (error as? POSIXError)?.code == .EBUSY
       try send(
         Reply(

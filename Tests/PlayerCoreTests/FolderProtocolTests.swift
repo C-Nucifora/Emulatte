@@ -172,6 +172,66 @@
       }
     }
 
+    @Test(arguments: ["sync", "close"], [false, true])
+    func aConflictingMacSaveWarnsEvenIfTheErrorReplyFails(op: String, stop: Bool) async throws {
+      try await withTemporaryFolder { folder in
+        let selected = try selectedFolder(folder)
+        let file = selected.appending(path: "notes.txt")
+        try Data("old".utf8).write(to: file)
+        let warnings = Mutex<[GuestClient.SaveWarning]>([])
+        try await withGuest(
+          script: { guest in
+            guard let root = try guest.folderFrame().root else {
+              throw GuestPeerError("Expected a folder attachment.")
+            }
+            _ = try guest.replaceNote(root.id, op: op)
+            if stop {
+              try guest.waitForClose()
+              return
+            }
+            try guest.expectRequest([
+              "v": 1, "ok": false, "error": "The Mac could not complete the file operation.",
+            ])
+            try guest.reply(#"{"v":1,"op":"list","id":"\#(root.id)"}"#)
+            _ = try guest.fileID(name: "notes.txt", size: 3)
+            try guest.expectRequest(["v": 1, "ok": true, "done": true])
+          },
+          test: { client in
+            let end: any Error = stop ? CancellationError() : GuestError.transport(ECONNRESET)
+            await expectError(end) {
+              try await client.shareFolder(
+                open: { socket in
+                  try FolderAccess(folder: selected) { source, directory, name, swap in
+                    do {
+                      try Data("Mac edit".utf8).write(to: file, options: .atomic)
+                    } catch {
+                      Issue.record(error)
+                    }
+                    let saved = FolderAccess.renameFile(source, directory, name, swap: swap)
+                    if stop { socket.cancel() }
+                    return saved
+                  }
+                },
+                onSaveWarning: { warning in warnings.withLock { $0.append(warning) } }
+              ) {}
+            }
+          })
+        let received = warnings.withLock { $0 }
+        #expect(received.count == 1)
+        let warning = try #require(received.first)
+        #expect(warning.file == file)
+        #expect(warning.original == nil)
+        let temporary = try #require(warning.recoveryURL)
+        let other = temporary.appending(path: "notes.txt")
+        defer {
+          #expect(unlink(other.path) == 0)
+          #expect(rmdir(temporary.path) == 0)
+        }
+        #expect(try Data(contentsOf: other) == Data("Mac edit".utf8))
+        #expect(try Data(contentsOf: file) == Data("new".utf8))
+      }
+    }
+
     enum Interruption: CaseIterable {
       case unread, disconnected, edited, stopped
       case wrongReceipt, wrongVersion, anotherRequest, malformed

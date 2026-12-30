@@ -116,7 +116,7 @@ final class LibraryModel: ObservableObject {
     sharedFolder.onSaveWarning = { [weak self] save in
       self?.reportFileWarning(
         LibraryFailure(
-          save.title, save.message, recovery: save.original.map(LibraryFailure.Recovery.reveal)),
+          save.title, save.message, recovery: save.recoveryURL.map(LibraryFailure.Recovery.reveal)),
         sharedSave: true)
     }
     session.hasSystemWindow = { [weak self] in self?.systemDisplay != nil }
