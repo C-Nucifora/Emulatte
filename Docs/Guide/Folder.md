@@ -13,7 +13,7 @@ When an Android app replaces a file, the original stays in place until the app s
 
 If the drive can't swap two files in one step, Emulatte refuses to replace a file that already contains data. The original stays in place. An Android app that saves only when it closes the file may still report success. If your Mac warns that Android couldn't replace the file, save under a new name in Android. You can still create files, write to empty files and edit files in place.
 
-If Android doesn't confirm a replacement, Emulatte stops sharing that folder. The new file stays on your Mac even if Android reports a failed save. Check it before saving again. Choose the folder again to resume sharing.
+If Android disconnects before confirming a replacement or doesn't confirm within a minute, Emulatte stops sharing that folder. Time while your Mac sleeps doesn't count. The new file stays on your Mac even if Android reports a failed save. Check it before saving again. Choose the folder again to resume sharing.
 
 Emulatte tries to keep the previous version in temporary storage on the same drive. If it succeeds, the warning shows the path and offers **Show in Finder**. Move the previous version somewhere safe before macOS clears it. If Emulatte couldn't keep it, the warning says so.
 

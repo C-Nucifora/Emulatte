@@ -185,12 +185,16 @@ separately from the six Android checks above.
 2. **Missing confirmation after a successful swap.** Run the following command.
 
    ```sh
-   swift test --filter 'anUnconfirmedSaveLeavesBothVersions|aFailedRecoveryDoesNotOfferAMissingPath|sameNamedSavesKeepTheirSharedPathsAfterDismissal|finderSkipsAMissingOrReusedLocation'
+   swift test --filter 'anUnconfirmedSaveLeavesBothVersions|aConfirmedReplacementKeepsServingTheSameFolder|aFailedRecoveryDoesNotOfferAMissingPath|sameNamedSavesKeepTheirSharedPathsAfterDismissal|finderSkipsAMissingOrReusedLocation'
    ```
 
    The tests check both versions, the end of sharing and what the warning
-   says when recovery fails. They simulate Finder and remove their temporary
-   files. They leave no warning open in the Mac app.
+   says when recovery fails. A simulated Android guest reads the receipt
+   and stays connected without answering. The test advances the clock to
+   the one-minute deadline. A separate check confirms the save, advances
+   the clock and opens the file again on the same connection.
+   The tests simulate Finder and remove their temporary files. They leave
+   no warning open in the Mac app.
 
 ### Check the warning in the Mac app
 

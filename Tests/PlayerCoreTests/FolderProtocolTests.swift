@@ -1,5 +1,6 @@
 #if os(macOS)
   import Darwin
+  import EngineClient
   import Foundation
   import Synchronization
   import Testing
@@ -105,7 +106,8 @@
       try await withTemporaryFolder { folder in
         let file = folder.appending(path: "notes.txt")
         try Data("old".utf8).write(to: file)
-        try await withFolder(folder) { guest, root in
+        let deadline = ManualDeadline()
+        let save: @Sendable (GuestConnection, String) throws -> Void = { guest, root in
           let handle = try guest.replaceNote(root, op: op, confirm: confirm)
           if confirm {
             let receipt = try guest.saveReceipt()
@@ -119,9 +121,18 @@
             try guest.expectRequest(["v": 1, "ok": true])
           }
           try guest.reply(#"{"v":1,"op":"list","id":"\#(root)"}"#)
-          _ = try guest.fileID(name: "notes.txt", size: 3)
+          let id = try guest.fileID(name: "notes.txt", size: 3)
           try guest.expectRequest(["v": 1, "ok": true, "done": true])
+          // Once the listing arrives, a late timer must not close an idle share.
+          deadline.fire()
+          let reader = try guest.openFile(id, mode: "r")
+          try guest.reply(#"{"v":1,"op":"close","handle":"\#(reader)"}"#)
+          try guest.expectRequest(["v": 1, "ok": true])
         }
+        try await QueueDeadline.$schedule.withValue(deadline.schedule) {
+          try await withFolder(folder, script: save)
+        }
+        #expect(deadline.limit == (confirm ? GuestLimits.reply : nil))
         #expect(try Data(contentsOf: file) == Data("new".utf8))
       }
     }
@@ -288,13 +299,14 @@
     }
 
     enum Interruption: CaseIterable {
-      case unread, disconnected, edited, stopped
+      case unread, disconnected, edited, stopped, silent
       case wrongReceipt, wrongVersion, anotherRequest, malformed
     }
 
     @Test(arguments: ["sync", "close"], Interruption.allCases)
     func anUnconfirmedSaveLeavesBothVersions(op: String, loss: Interruption) async throws {
       try await withTemporaryFolder { folder in
+        let deadline = ManualDeadline()
         let selected = try selectedFolder(folder)
         let file = selected.appending(path: "notes.txt")
         try Data("old".utf8).write(to: file)
@@ -324,11 +336,16 @@
             case .anotherRequest: try guest.reply(#"{"v":1,"op":"list","receipt":"\#(receipt)"}"#)
             case .malformed: try guest.reply("{")
             case .stopped: ready.yield(true)
+            case .silent: deadline.fire()  // Stay connected without returning the receipt.
             }
             try guest.waitForClose()
           },
           test: { client in
-            let share = Task { try await client.shareFolder(selected) {} }
+            let share = Task {
+              try await QueueDeadline.$schedule.withValue(deadline.schedule) {
+                try await client.shareFolder(selected) {}
+              }
+            }
             defer { share.cancel() }
             let result = try await bounded {
               if loss == .stopped {
@@ -339,6 +356,7 @@
             }
             let warning = try #require(
               #expect(throws: GuestClient.UnconfirmedSave.self) { try result.get() })
+            #expect(deadline.limit == GuestLimits.reply)
             let previous = try #require(warning.original)
             #expect(warning.warning.location?.isCurrent == true)
             defer {

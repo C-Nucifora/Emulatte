@@ -807,6 +807,8 @@ After a refused `truncate`, the provider sends `close` because it never register
 
 The guest asks for confirmation with `"confirm":true` on `sync` and `close`. Only a successful replacement gets a fresh `receipt` string. Before sending another request, the guest returns that string in a single frame such as `{"v":1,"receipt":"8D95F576-A56F-4947-88C7-8A6356FF65DA"}`. This frame has no `op` and gets no reply. Closing after a successful `sync` does not replace the file again.
 
+The Mac allows 60 seconds of awake time to send the receipt and read the confirmation. It cancels the timer when the exchange ends. An idle share can stay connected indefinitely. Requests without `confirm` have no receipt timer.
+
 After confirmation, the Mac normally removes the old file. If an editor changed it through an open handle, Emulatte tries to keep those edits. If removal fails, the previous version can also remain in temporary storage. In either case the Mac warns the person, shows any verified location and continues sharing.
 
 If a Mac save overlaps the swap, the Mac restores the original only if it can identify both files and the new file is unchanged. Otherwise it leaves the files in place. The Mac warning shows the temporary folder when Emulatte can verify its location. The guest gets a file error without a receipt or a Mac path.

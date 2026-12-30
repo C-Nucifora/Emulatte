@@ -1,3 +1,4 @@
+import EngineClient
 import Foundation
 
 extension GuestClient {
@@ -108,20 +109,25 @@ extension GuestClient {
     connected: @escaping @MainActor @Sendable () -> Void
   ) async throws {
     let socket = GuestSocket()
+    // The blocking worker doesn't inherit the caller's deadline scheduler.
+    let schedule = QueueDeadline.schedule
     try await withTaskCancellationHandler {
       try Task.checkCancellation()
       let result: Result<Void, Error> = await withCheckedContinuation { continuation in
         DispatchQueue.global(qos: .userInitiated).async {
           let outcome = Result {
-            let channel = FolderChannel(socket: socket, onSaveWarning: onSaveWarning)
+            let channel = FolderChannel(
+              socket: socket, receiptTimeout: replyTimeout, onSaveWarning: onSaveWarning)
             let files = try open(socket)
             try socket.connect(route)
             try channel.attach(files.root)
             DispatchQueue.main.async {
               if !socket.isCancelled { connected() }
             }
-            while !socket.isCancelled {
-              try autoreleasepool { try channel.serve(files) }
+            try QueueDeadline.$schedule.withValue(schedule) {
+              while !socket.isCancelled {
+                try autoreleasepool { try channel.serve(files) }
+              }
             }
           }
           // Deliver every warning before Quit can see the last file task finish.
@@ -142,6 +148,7 @@ extension GuestClient {
 /// on this worker. Access ends when the worker drops FolderAccess.
 private struct FolderChannel {
   let socket: GuestSocket
+  let receiptTimeout: Duration
   let onSaveWarning: @MainActor @Sendable (GuestClient.SaveWarning) -> Void
   /// The guest protocol's largest read or write, 1 MiB.
   private static let maximumChunk = 1 << 20
@@ -253,6 +260,9 @@ private struct FolderChannel {
       // A successful socket write alone doesn't tell us that Android read the reply.
       let receipt = request.confirm == true ? UUID().uuidString : nil
       do {
+        // An idle share can wait indefinitely. A published save needs an answer.
+        let deadline = socket.expire(after: receipt == nil ? nil : receiptTimeout)
+        defer { deadline?.cancel() }
         try send(Reply(receipt: receipt))
         if let receipt {
           let confirmation: SaveReceipt = try receive()
