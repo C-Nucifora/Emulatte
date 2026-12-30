@@ -33,6 +33,27 @@ struct VirtualScrollTests {
     #expect(send(.ended, dy: 15) == [])
   }
 
+  @Test mutating func liveResizeKeepsTheFingerOnTheSameGuestPixels() {
+    let start = CGPoint(x: 64.5, y: 175)
+    let larger = CGRect(x: 0, y: 0, width: 400, height: 800)
+    #expect(send(.began, dy: -10, at: start) == [.down(start), .move(CGPoint(x: 64.5, y: 185))])
+    #expect(
+      scroll.handle(.changed, at: .zero, in: larger, dx: 0, dy: -8, precise: true)
+        == [.move(CGPoint(x: 29, y: 428))])
+    #expect(send(.cancelled) == [.cancel(CGPoint(x: 64.5, y: 189))])
+  }
+
+  @Test mutating func movingThePictureDoesNotStartADrag() {
+    let shifted = content.offsetBy(dx: 300, dy: 0)
+    #expect(send(.began, dy: -2) == [])
+    #expect(scroll.handle(.changed, at: .zero, in: shifted, dx: 0, dy: -1, precise: true) == [])
+    #expect(
+      scroll.handle(.ended, at: .zero, in: shifted, dx: 0, dy: -3, precise: true) == [
+        .down(CGPoint(x: 450, y: 175)), .move(CGPoint(x: 450, y: 181)),
+        .up(CGPoint(x: 450, y: 181)),
+      ])
+  }
+
   @Test mutating func noTapWithoutADrag() {
     #expect(send(.began) == [])
     #expect(send(.changed) == [])

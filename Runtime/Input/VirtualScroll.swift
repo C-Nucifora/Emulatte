@@ -23,6 +23,7 @@ package struct VirtualScroll {
   }
 
   private var state = State.idle
+  private var previousContent: CGRect?
 
   package init() {}
 
@@ -34,6 +35,7 @@ package struct VirtualScroll {
   /// The host already releases guest input on focus or placement loss and resize.
   package mutating func reset() {
     state = .idle
+    previousContent = nil
   }
 
   /// Pass AppKit's scrolling deltas and the fitted picture in bottom-left view points.
@@ -42,6 +44,14 @@ package struct VirtualScroll {
     _ phase: Phase, at pointer: CGPoint, in content: CGRect, dx: CGFloat, dy: CGFloat,
     precise: Bool
   ) -> [Touch] {
+    let valid =
+      !content.isInfinite && content.size.width > 0 && content.size.height > 0
+      && content.minX.isFinite && content.minY.isFinite
+      && content.maxX.isFinite && content.maxY.isFinite
+      && content.minX < content.maxX && content.minY < content.maxY
+    // A lift or cancellation also uses the current picture.
+    if valid, let old = previousContent, old != content { refit(from: old, to: content) }
+
     var touches: [Touch] = []
     switch phase {
     case .cancelled:
@@ -56,14 +66,12 @@ package struct VirtualScroll {
       if case .idle = state { return [] }
     }
 
-    guard !content.isInfinite, content.size.width > 0, content.size.height > 0,
-      content.minX.isFinite, content.minY.isFinite, content.maxX.isFinite, content.maxY.isFinite,
-      content.minX < content.maxX, content.minY < content.maxY
-    else {
+    guard valid else {
       touches += finish(cancelled: true)
       if phase == .began || phase == .changed { state = .ignored }
       return touches
     }
+    previousContent = content
     if case .idle = state {
       // A changed event can be the first one we see. A gesture that started in
       // a bar stays there even if the pointer crosses into the picture.
@@ -83,6 +91,26 @@ package struct VirtualScroll {
       touches += finish(cancelled: false)
     }
     return touches
+  }
+
+  /// During live resize the same guest frame moves before Android gets a new size.
+  private mutating func refit(from old: CGRect, to content: CGRect) {
+    func offset(_ value: CGFloat, from: CGFloat, to: CGFloat) -> CGFloat {
+      // Multiply first to preserve pixel boundaries when switching between 1x and 2x.
+      let scaled = value * to
+      return scaled.isFinite ? scaled / from : value / from * to
+    }
+    func point(_ p: CGPoint) -> CGPoint {
+      CGPoint(
+        x: content.minX + offset(p.x - old.minX, from: old.width, to: content.width),
+        y: content.maxY - offset(old.maxY - p.y, from: old.height, to: content.height))
+    }
+    switch state {
+    case .pending(let start, let current):
+      state = .pending(start: point(start), current: point(current))
+    case .dragging(let current): state = .dragging(point(current))
+    case .idle, .ignored: break
+    }
   }
 
   private mutating func move(dx: CGFloat, dy: CGFloat, in content: CGRect, wheel: Bool) -> [Touch] {

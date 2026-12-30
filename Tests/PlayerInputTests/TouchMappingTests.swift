@@ -1,5 +1,8 @@
-#if os(macOS)
-  import CoreGraphics
+#if os(macOS) || os(Linux)
+  #if canImport(CoreGraphics)
+    import CoreGraphics
+  #endif
+  import Foundation
   import Testing
 
   @testable import EngineClient
@@ -35,7 +38,10 @@
 
     /// The line that the engine reads, so rounding and clamping count too.
     private func touch(_ point: CGPoint, in layout: Layout) throws -> String {
-      let mapping = TouchMapping(source: layout.source, bounds: layout.bounds)
+      try touch(point, in: TouchMapping(source: layout.source, bounds: layout.bounds))
+    }
+
+    private func touch(_ point: CGPoint, in mapping: TouchMapping) throws -> String {
       let contact = try #require(mapping.contact(id: 1, at: point))
       return try EngineCommand.touch(display: 3, contacts: [contact]).encoded()
     }
@@ -54,6 +60,45 @@
         for (point, expected) in points {
           #expect(try touch(point, in: layout) == "touch 3 1:\(expected)", "\(layout.name)")
         }
+      }
+    }
+
+    @Test func fractionalFitsKeepTheCenterAndTheFlushEdge() throws {
+      for (source, size, edge) in [
+        (CGSize(width: 824, height: 1468), CGSize(width: 480, height: 1024), CGPoint(x: 0, y: 512)),
+        (CGSize(width: 1170, height: 2532), CGSize(width: 600, height: 480), CGPoint(x: 300, y: 0)),
+        (CGSize(width: 1468, height: 824), CGSize(width: 900, height: 800), CGPoint(x: 0, y: 400)),
+        (CGSize(width: 734, height: 412), CGSize(width: 900, height: 800), CGPoint(x: 0, y: 400)),
+      ] {
+        let bounds = CGRect(origin: .zero, size: size)
+        let mapping = TouchMapping(source: source, bounds: bounds)
+        #expect(mapping.video.contains(edge))
+        let center = CGPoint(x: bounds.midX, y: bounds.midY)
+        let line = try touch(center, in: mapping)
+        #expect(line == "touch 3 1:16384:16384")
+      }
+    }
+
+    @Test func aFractionalOriginKeepsTheFirstPixelInThePicture() throws {
+      let bounds = CGRect(x: 0.3, y: 0.4, width: 480, height: 480)
+      let mapping = TouchMapping(source: CGSize(width: 960, height: 960), bounds: bounds)
+      #expect(mapping.video.contains(bounds.origin))
+      #expect(try touch(bounds.origin, in: mapping) == "touch 3 1:0:32767")
+    }
+
+    @Test func clickTracksTheVisibleFrameThroughRotationAndScaleChanges() throws {
+      let bounds = CGRect(x: 0, y: 0, width: 700, height: 420)
+      let point = CGPoint(x: 450, y: 150)
+      // The old portrait frame has side bars. On the new frame both axes land
+      // at 9/14, exactly halfway between two engine coordinates.
+      for (source, expected) in [
+        (CGSize(width: 840, height: 1400), "29386:21065"),
+        (CGSize(width: 1400, height: 840), "21065:21065"),
+        (CGSize(width: 700, height: 420), "21065:21065"),
+      ] {
+        let mapping = TouchMapping(source: source, bounds: bounds)
+        let line = try touch(point, in: mapping)
+        #expect(line == "touch 3 1:\(expected)")
       }
     }
 
