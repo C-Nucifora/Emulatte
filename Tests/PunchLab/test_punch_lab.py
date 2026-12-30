@@ -667,12 +667,30 @@ class RecordTests(unittest.TestCase):
         self.assertTrue((photos / "one").exists())
 
 
+def forced_scan(plain):
+    return (plain.replace("--dry-run ", "--dry-run -f ")
+            .replace("Info: Dry run\n", "Info: Dry run\nInfo: Force to fix corruption\n")
+            .replace("Check FS only", "Force to check/repair FS"))
+
+
 class ScanTests(unittest.TestCase):
     """Synthetic output in the two formats seen on Android 17."""
 
-    PLAIN = "$ fsck.f2fs --dry-run /dev/block/loop9\n" + (HERE / "standins/scan.txt").read_text() + "EXIT=0\n"
-    FORCED = PLAIN.replace("--dry-run ", "--dry-run -f ").replace("Info: Dry run\n", "Info: Dry run\nInfo: Force to fix corruption\n")
+    LOOP = "$ fsck.f2fs --dry-run /dev/block/loop9\n" + (HERE / "standins/scan.txt").read_text() + "EXIT=0\n"
+    PLAIN = LOOP.replace("loop9\n", "dm-1\nSECTOR_SIZE=512\n").replace(
+        "Info: Dry run\n", "Info: Dry run\nInfo: Mounted device!\nInfo: Check FS only on RO mounted device\n")
+    FORCED = forced_scan(PLAIN)
     BOTH = PLAIN + "---- forced\n" + FORCED
+
+    def test_live_scan_rejects_earlier_loop_captures(self):
+        capture = self.LOOP + "---- forced\n" + forced_scan(self.LOOP)
+        with tempfile.TemporaryDirectory() as folder:
+            here = mock.Mock(token="1234", home=mock.Mock(path=Path(folder)))
+            here.sh.side_effect = ["", capture]
+            with self.assertRaises(lab.Failed):
+                lab.Lab.scan(here)
+            here.note.assert_not_called()
+        self.assertEqual(lab.judge_scans(capture, historical=True), "clean")
 
     def test_fresh_and_used_in_both_modes(self):
         used = self.BOTH.replace("[update_superblock:", "Info: checkpoint stop reason: shutdown(1) \n[update_superblock:")
@@ -687,7 +705,7 @@ class ScanTests(unittest.TestCase):
             lines = [line for line in text.splitlines() if line]
             for i, line in enumerate(lines):
                 for change in ([], [line, line], [line + " extra"], [line.replace("[Ok..]", "[Fail]")]):
-                    if change == [line]:
+                    if change == [line] or (not change and line.startswith("[update_superblock:")):
                         continue
                     with self.subTest(forced=forced, line=line, change=change), self.assertRaisesRegex(lab.Failed, "line "):
                         lab.judge_scan("\n".join(lines[:i] + change + lines[i+1:]), forced=forced)
@@ -715,17 +733,25 @@ class ScanTests(unittest.TestCase):
             lab.judge_scan(bad, forced=True)
 
     def test_false_success_in_either_run(self):
-        for old, new in (("EXIT=0", "EXIT=4"), ("EXIT=0", "EXIT=0\nEXIT=0"), ("--dry-run", "-a"),
-                         ("[0x0]", "[0x1]"), ("[0x60]", "[junk]"), ("[0x17]", "[0x18]"),
-                         ("unmount", "mounted"), ("43 :", "47 :"), ("2 / 23", "3 / 23"),
-                         ("0x15", "0x18"), ("0x60", "0x16"), ("2097152", "2097151"),
+        for old, new in (("EXIT=0", "EXIT=4"), ("EXIT=0", "EXIT=0\nEXIT=0"), ("--dry-run", "-a"), ("dm-1", "loop9"),
+                         ("[0x0]", "[0x1]"), ("[0x600]", "[junk]"), ("[0x3e9]", "[0x3ea]"),
+                         ("unmount", "mounted"), ("43 :", "47 :"), ("100 / 1001", "101 / 1001"),
+                         ("0x3e7", "0x3ea"), ("0x600", "0x3e8"), ("2097152", "2097151"),
                          ("992 MB", "991 MB"), ("[Ok..]", "[Ok..] [0x0]"), ("Done:", "Stopped:")):
             for forced, scan in ((False, self.PLAIN), (True, self.FORCED)):
                 with self.subTest(old=old, new=new, forced=forced), self.assertRaises(lab.Failed):
                     lab.judge_scan(scan.replace(old, new, 1), forced=forced)
 
+    def test_progress_only_above_1000_nodes(self):
+        at_limit = self.BOTH.replace("/ 1001", "/ 1000").replace("0x3e9", "0x3e8")
+        without = re.sub(r"\[FSCK\] Check node .*\n", "", at_limit)
+        self.assertEqual(lab.judge_scans(without), "clean")
+        for bad in (at_limit, without.replace("0x3e8", "0x3e9"), self.BOTH.replace("0x3e9", "0x3ea")):
+            with self.assertRaises(lab.Failed):
+                lab.judge_scans(bad)
+
     def test_counts_fit_the_volume(self):
-        for old, limit in (("0x60", 1024 * 256), ("0x1d0", 1024 // 2)):
+        for old, limit in (("0x600", 1024 * 256), ("0x1d0", 1024 // 2)):
             with self.subTest(count=old):
                 self.assertEqual(lab.judge_scans(self.BOTH.replace(old, hex(limit))), "clean")
                 for forced, scan in ((False, self.PLAIN), (True, self.FORCED)):
@@ -733,11 +759,8 @@ class ScanTests(unittest.TestCase):
                         lab.judge_scan(scan.replace(old, hex(limit + 1)), forced=forced)
 
     def test_mounted_device_messages_and_sector_size(self):
-        text = self.BOTH.replace("loop9\n", "dm-1\nSECTOR_SIZE=4096\n").replace("2097152", "262144")
+        text = self.BOTH.replace("SECTOR_SIZE=512", "SECTOR_SIZE=4096").replace("2097152", "262144")
         text = text.replace("[update_superblock: 941] Info: Done to update superblock\n", "")
-        text = text.replace("Info: Dry run\n", "Info: Dry run\nInfo: Mounted device!\nInfo: Check FS only on RO mounted device\n", 1)
-        text = text.replace("Info: Force to fix corruption\n",
-                            "Info: Force to fix corruption\nInfo: Mounted device!\nInfo: Force to check/repair FS on RO mounted device\n")
         self.assertEqual(lab.judge_scans(text), "clean")
         for old, new in (("Mounted device!", "Unknown"), ("Force to check/repair", "Check FS only"),
                          ("Check FS only", "Force to check/repair"), ("4096", "512"), ("262144", "262145")):
@@ -747,7 +770,7 @@ class ScanTests(unittest.TestCase):
     def test_both_runs_must_agree(self):
         for bad in ("", self.PLAIN, self.FORCED, self.BOTH * 2, self.BOTH.replace("---- forced", ""),
                     self.BOTH.replace(self.PLAIN, self.FORCED), self.BOTH.replace(self.FORCED, self.PLAIN),
-                    self.BOTH.replace("loop9", "loop10", 1), self.BOTH.replace("0x60", "0x61", 1),
+                    self.BOTH.replace("dm-1", "dm-2", 1), self.BOTH.replace("0x600", "0x601", 1),
                     self.BOTH.replace("EXIT=0", "EXIT=4", 1), self.BOTH.rstrip()[:-1]):
             with self.assertRaises(lab.Failed):
                 lab.judge_scans(bad)
@@ -831,17 +854,43 @@ class ScanSetupTests(unittest.TestCase):
 
 
 class BootTests(unittest.TestCase):
+    RUN = "[    4.320] init: [libfs_mgr] Running /system/bin/fsck.f2fs -a -c 10000 --debug-cache /dev/block/mapper/userdata"
+    AUTO = "fsck.f2fs: Info: Automatic fix mode enabled."
     STATE = "[    4.321] fsck.f2fs: Info: checkpoint state = 141 :  trimmed crc unmount"
     CLEAN = "[    4.322] fsck.f2fs: Info: No error was reported"
 
     def test_normal_and_interrupted_boot(self):
-        lab.judge_boot(["fs_mgr: Running /system/bin/fsck.f2fs -a -c 10000 --debug-cache /dev/block/dm-1",
-                        "fsck.f2fs: Info: Automatic fix mode enabled.", self.STATE, self.CLEAN])
+        lab.judge_boot([self.RUN, self.AUTO, self.STATE, self.CLEAN])
         lab.judge_boot([self.STATE.replace("141 :  trimmed crc", "185 : trimmed nat_bits compacted_summary"), self.CLEAN])
         interrupted = self.STATE.replace("141", "140").replace("unmount", "sudden-power-off")
         lab.judge_boot([interrupted, self.CLEAN], after_kill=True)
         with self.assertRaises(lab.Failed):
             lab.judge_boot([interrupted, self.CLEAN])
+
+    def test_fs_mgr_options(self):
+        for lookup, action in (("", ""), (" --nolinear-lookup=0", "enable"), (" --nolinear-lookup=1", "disable")):
+            for kernel in ("", " --no-kernel-check"):
+                lines = [self.RUN.replace(" /dev/", lookup + kernel + " /dev/"), self.AUTO]
+                if kernel:
+                    lines.append("fsck.f2fs: Info: No Kernel Check")
+                if lookup:
+                    lines += [f"fsck.f2fs: Info: linear_lookup option: {action}",
+                              f"fsck.f2fs: Info: Casefold: {action} linear lookup"]
+                with self.subTest(lookup=lookup, kernel=kernel):
+                    lab.judge_boot([*lines, self.STATE, self.CLEAN])
+
+    def test_only_one_userdata_command_before_the_report(self):
+        run, state, clean = self.RUN, self.STATE, self.CLEAN
+        for lines in ([run, run, state, clean], [state, run, clean], [state, clean, run],
+                      [run + " " + run, state, clean], [self.AUTO, self.AUTO, state, clean],
+                      [run.replace("mapper/userdata", "mapper/metadata"), state, clean],
+                      [run.replace("mapper/userdata", "dm-1"), state, clean],
+                      [run.replace("-a ", "-f "), state, clean], [run.replace("10000", "1"), state, clean],
+                      [run.replace(" /dev/", " --nolinear-lookup=2 /dev/"), state, clean],
+                      [run.replace(" /dev/", " --no-kernel-check --nolinear-lookup=1 /dev/"), state, clean],
+                      [run, "fsck.f2fs: Info: No Kernel Check", state, clean]):
+            with self.subTest(lines=lines), self.assertRaises(lab.Failed):
+                lab.judge_boot(lines)
 
     def test_boot_needs_one_consistent_report(self):
         state, clean = self.STATE, self.CLEAN

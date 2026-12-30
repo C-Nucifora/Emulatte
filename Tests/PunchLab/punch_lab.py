@@ -130,7 +130,7 @@ check
 """
 
 
-def judge_scan(text, *, forced):
+def judge_scan(text, *, forced, historical=False):
     """Read one Android 17 dry run in order. Return what must agree across runs."""
     mode = "forced" if forced else "plain"
     lines = [(n, line.strip(" \t")) for n, line in enumerate(text.splitlines(), 1) if line.strip(" \t")]
@@ -152,16 +152,16 @@ def judge_scan(text, *, forced):
         match(re.escape(line), line)
 
     command = "$ fsck.f2fs --dry-run " + ("-f " if forced else "")
-    device, = match(re.escape(command) + r"(/dev/block/(?:loop[0-9]+|(?!loop)[\w./-]+))", command + "/dev/block/DEVICE")
     # The four earlier captures used a loop with 512-byte sectors.
-    loop = device.startswith("/dev/block/loop")
+    node = r"loop[0-9]+" if historical else r"(?!loop)[\w./-]+"
+    device, = match(re.escape(command) + rf"(/dev/block/{node})", command + "/dev/block/DEVICE")
     sector = "512"
-    if not loop:
+    if not historical:
         sector, = match(r"SECTOR_SIZE=(512|1024|2048|4096)", "logical sector size")
     expect("Info: Dry run")
     if forced:
         expect("Info: Force to fix corruption")
-    if not loop:
+    if not historical:
         expect("Info: Mounted device!")
         expect("Info: Force to check/repair FS on RO mounted device" if forced else "Info: Check FS only on RO mounted device")
     first = pos
@@ -181,7 +181,7 @@ def judge_scan(text, *, forced):
         state = "47 :  crc compacted_summary"
     # check_sector_size reports an update only when the sector sizes differ.
     update = "[update_superblock: 941] Info: Done to update superblock"
-    if loop or (pos < len(lines) and lines[pos][1] == update):
+    if historical or (pos < len(lines) and lines[pos][1] == update):
         expect(update)
     expect("Info: Segments per section = 1")
     expect("Info: Sections per zone = 1")
@@ -194,12 +194,14 @@ def judge_scan(text, *, forced):
     match(r"Info: version timestamp cur: [0-9]+, prev: [0-9]+", "version timestamps")
     expect(f"Info: checkpoint state = {state} orphan_inodes unmount")
 
-    # This build reports ten equal steps and drops the remainder at 100%.
-    step, total = match(r"\[FSCK\] Check node ([1-9][0-9]*) / ([1-9][0-9]*) \(10\.00%\)", "10% node progress")
-    if int(step) != int(total) // 10:
-        raise Failed(f"fsck.f2fs {mode}: inconsistent node progress {step} / {total}")
-    for i in range(2, 11):
-        expect(f"[FSCK] Check node {i * int(step)} / {total} ({i * 10}.00%)")
+    # Above 1000 nodes fsck prints ten equal steps, dropping the remainder.
+    total = None
+    if pos < len(lines) and lines[pos][1].startswith("[FSCK] Check node "):
+        step, total = map(int, match(r"\[FSCK\] Check node ([1-9][0-9]*) / ([1-9][0-9]*) \(10\.00%\)", "10% node progress"))
+        if step != total // 10:
+            raise Failed(f"fsck.f2fs {mode}: inconsistent node progress {step} / {total}")
+        for i in range(2, 11):
+            expect(f"[FSCK] Check node {i * step} / {total} ({i * 10}.00%)")
     used, free = match(r"\[FSCK\] Max image size: ([0-9]+) MB, Free space: ([0-9]+) MB", "image and free space")
     if int(used) + int(free) != int(size):
         raise Failed(f"fsck.f2fs {mode}: image {used} + free {free} disagree with {size} MB")
@@ -220,8 +222,10 @@ def judge_scan(text, *, forced):
     de = result("valid_node_count matching with CP (de lookup)", count=True)
     nat = result("valid_node_count matching with CP (nat lookup)", count=True)
     inodes = result("valid_inode_count matched with CP", count=True)
-    if not 0 < inodes <= de == nat == int(total) <= blocks:
-        raise Failed(f"fsck.f2fs {mode}: inconsistent counts: {inodes} inodes, {de}/{nat}/{total} nodes, {blocks} blocks")
+    if not 0 < inodes <= de == nat <= blocks:
+        raise Failed(f"fsck.f2fs {mode}: inconsistent counts: {inodes} inodes, {de}/{nat} nodes, {blocks} blocks")
+    if total != (de if de > 1000 else None):
+        raise Failed(f"fsck.f2fs {mode}: inconsistent node progress for {de} nodes")
     segments = result("free segment_count matched with CP", count=True)
     # Valid blocks include reservations. Only the SIT counts physical free segments.
     if blocks * 4096 > volume_bytes:
@@ -239,12 +243,12 @@ def judge_scan(text, *, forced):
     return evidence
 
 
-def judge_scans(text):
+def judge_scans(text, *, historical=False):
     plain, marker, forced = text.replace("\r\n", "\n").partition("\n---- forced\n")
     if not marker:
         raise Failed("fsck.f2fs: missing forced scan separator")
-    before = judge_scan(plain, forced=False)
-    after = judge_scan(forced, forced=True)
+    before = judge_scan(plain, forced=False, historical=historical)
+    after = judge_scan(forced, forced=True, historical=historical)
     for a, b in zip_longest(before, after):
         if a != b:
             raise Failed(f"fsck.f2fs: plain and forced scans disagree: {a!r} versus {b!r}")
@@ -253,8 +257,11 @@ def judge_scans(text):
 
 # Android's automatic check can use the second superblock after rejecting
 # the first. A clean final line alone would hide that and other complaints.
+BOOT_COMMAND = re.compile(
+    r"(?:^|\s)Running /system/bin/fsck\.f2fs -a -c 10000 --debug-cache"
+    r"(?: --nolinear-lookup=([01]))?( --no-kernel-check)? /dev/block/mapper/userdata$")
 BOOT_INFO = re.compile(
-    r"Info: (?:Automatic fix mode enabled\.|not exist /proc/version!|MKFS version|FSCK version|"
+    r"Info: (?:not exist /proc/version!|MKFS version|FSCK version|"
     r"superblock features = 3499 : +encrypt extra_attr project_quota quota verity casefold compression|"
     r"superblock encrypt level = 0, salt = 0{32}|checkpoint stop reason: shutdown\([0-9]+\)|"
     r"Segments per section = 1|Sections per zone = 1|total FS sectors = [0-9]+ \([0-9]+ MB\)|"
@@ -265,14 +272,26 @@ BOOT_INFO = re.compile(
 
 def judge_boot(lines, *, after_kill=False):
     report = []
-    for line in lines:
+    options = {"Info: Automatic fix mode enabled."}
+    for i, line in enumerate(lines):
+        if line.count("fsck.f2fs") > 1:
+            raise Failed(f"fsck.f2fs: multiple boot messages in {line!r}")
         entry = re.search(r"(?:^|\s)fsck\.f2fs:(.*)", line)
         if not entry:
-            if re.search(r"\bRunning /system/bin/fsck\.f2fs -a -c [0-9]+ --debug-cache /dev/block/\S+$", line):
-                continue
-            raise Failed(f"fsck.f2fs: unexpected boot line {line!r}")
+            # fs_mgr checks the userdata symlink before resolving it for mount.
+            command = BOOT_COMMAND.search(line) if i == 0 else None
+            if not command:
+                raise Failed(f"fsck.f2fs: unexpected boot line {line!r}")
+            if command[1]:
+                action = "disable" if command[1] == "1" else "enable"
+                options.update((f"Info: linear_lookup option: {action}", f"Info: Casefold: {action} linear lookup"))
+            if command[2]:
+                options.add("Info: No Kernel Check")
+            continue
         message = entry[1].strip()
-        if message and not BOOT_INFO.fullmatch(message):
+        if not report and message in options:
+            options.remove(message)
+        elif message and not BOOT_INFO.fullmatch(message):
             report.append(message)
     if len(report) != 2 or report[1] != "Info: No error was reported":
         raise Failed(f"fsck.f2fs: expected one clean boot check, got {report!r}")

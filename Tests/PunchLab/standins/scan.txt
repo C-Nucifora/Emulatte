@@ -15,25 +15,25 @@ Info: CKPT version = abc
 Info: Casefold: linear_lookup [disable]
 Info: version timestamp cur: 2, prev: 1
 Info: checkpoint state = 43 :  crc orphan_inodes unmount
-[FSCK] Check node 2 / 23 (10.00%)
-[FSCK] Check node 4 / 23 (20.00%)
-[FSCK] Check node 6 / 23 (30.00%)
-[FSCK] Check node 8 / 23 (40.00%)
-[FSCK] Check node 10 / 23 (50.00%)
-[FSCK] Check node 12 / 23 (60.00%)
-[FSCK] Check node 14 / 23 (70.00%)
-[FSCK] Check node 16 / 23 (80.00%)
-[FSCK] Check node 18 / 23 (90.00%)
-[FSCK] Check node 20 / 23 (100.00%)
+[FSCK] Check node 100 / 1001 (10.00%)
+[FSCK] Check node 200 / 1001 (20.00%)
+[FSCK] Check node 300 / 1001 (30.00%)
+[FSCK] Check node 400 / 1001 (40.00%)
+[FSCK] Check node 500 / 1001 (50.00%)
+[FSCK] Check node 600 / 1001 (60.00%)
+[FSCK] Check node 700 / 1001 (70.00%)
+[FSCK] Check node 800 / 1001 (80.00%)
+[FSCK] Check node 900 / 1001 (90.00%)
+[FSCK] Check node 1000 / 1001 (100.00%)
 
 [FSCK] Max image size: 32 MB, Free space: 992 MB
 [FSCK] Unreachable nat entries                        [Ok..] [0x0]
 [FSCK] SIT valid block bitmap checking                [Ok..]
 [FSCK] Hard link checking for regular file            [Ok..] [0x0]
-[FSCK] valid_block_count matching with CP             [Ok..] [0x60]
-[FSCK] valid_node_count matching with CP (de lookup)  [Ok..] [0x17]
-[FSCK] valid_node_count matching with CP (nat lookup) [Ok..] [0x17]
-[FSCK] valid_inode_count matched with CP              [Ok..] [0x15]
+[FSCK] valid_block_count matching with CP             [Ok..] [0x600]
+[FSCK] valid_node_count matching with CP (de lookup)  [Ok..] [0x3e9]
+[FSCK] valid_node_count matching with CP (nat lookup) [Ok..] [0x3e9]
+[FSCK] valid_inode_count matched with CP              [Ok..] [0x3e7]
 [FSCK] free segment_count matched with CP             [Ok..] [0x1d0]
 [FSCK] next block offset is free                      [Ok..]
 [FSCK] fixing SIT types

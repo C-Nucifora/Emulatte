@@ -66,7 +66,9 @@ After sync and before deletion, the lab records the punch counter and the bytes 
 3. Check that the block device number matches the mount. Refuse loop devices. Set the guest device read-only with `blockdev --setro`. Run `fsck.f2fs --dry-run` on it, then repeat with `-f`. Before each run and after the second, check the framework, the mount and the device. `blockdev --getro` must return `1`.
 4. Leave the device and `/data` read-only and the framework stopped until power off. Boot again, check Android's quick report for a clean unmount and no error, and compare the files again.
 
-Both dry runs must finish with exit status 0. Each must show the known headings, a clean checkpoint, all ten progress steps and all ten `[Ok..]` results in order. Both must report a read-only mounted device. The device, sector size, metadata and counts must agree. Neither the valid 4 KiB blocks nor the free 2 MiB segments can exceed the volume size.
+Both dry runs must finish with exit status 0. Each must show the known headings, a clean checkpoint and all ten `[Ok..]` results in order. [Android 17's checker](https://android.googlesource.com/platform/external/f2fs-tools/+/d2790e0e582dd55ed2d49579046747f73ea07f64/fsck/fsck.c#552) prints ten progress steps only when there are more than 1,000 nodes. The lab checks the steps against the reported node count.
+
+Both runs must report a read-only mounted device. The device, sector size, metadata and counts must agree. Neither the valid 4 KiB blocks nor the free 2 MiB segments can exceed the volume size. Use `judge_scans(text, historical=True)` only to read earlier loop captures. The live lab rejects those captures.
 
 Only the forced run prints `Info: Force to fix corruption`. Both print `[FSCK] fixing SIT types`. These lines pass only in their observed positions. The earlier quota complaints came from separate runs. Any quota complaint, mismatch, missing result or unfamiliar line fails the scan.
 
@@ -74,7 +76,7 @@ Keep `fsck.log` private. Report which check failed, why and the line number if g
 
 The lab accepts only the two observed checkpoint formats. A fresh guest showed state `43`. A used guest showed `shutdown(1)` and state `47` with a compacted summary.
 
-The lab saves each boot's quick check in `fsck.log`. It requires one checkpoint followed by `Info: No error was reported`. A magic mismatch fails even if the backup superblock passes. Only the first boot after a deliberate kill may report `sudden-power-off` instead of `unmount`.
+The lab saves each boot's quick check in `fsck.log`. It requires one checkpoint followed by `Info: No error was reported`. If the log includes the [boot command](https://android.googlesource.com/platform/system/fs/fs_mgr/+/82b935c429852ae74506089ce83c32ccaa2ad57f/fs_mgr.cpp#328), it must appear once before the report and name `/dev/block/mapper/userdata`. A magic mismatch fails even if the backup superblock passes. Only the first boot after a deliberate kill may report `sudden-power-off` instead of `unmount`.
 
 This checks a read-only mount. A freeze leaves a live mount and cannot substitute for the remount. Neither method proves what an offline check of a detached disk would find. The scan cannot tell what Android repaired at boot after a kill. Only the hashes check file contents.
 
