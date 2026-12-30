@@ -885,6 +885,8 @@ Android shows every key from a keyboard to the input method before the app's vie
 - **Has input settled?** A `finish` with `settle` set to true waits as after a key, even if it names none. So the change of editor that a key, a click or an editor action caused reaches the Mac before that `applied` does. A guest that does not know `settle` answers sooner.
 - **Modifiers.** Control, Shift, Alt, Caps Lock and Meta change nothing about what an operation types. They wait for nothing and are not named.
 
+The guest remembers which field had focus when it read a complete operation. If another field takes over before delivery, the guest drops the edit and still sends `applied`. Restarting the same editor on the same display keeps queued edits. Input that follows a raw key, an explicit `settle` or an accepted editor action or virtual key can follow focus. A command still waiting for its turn cannot move the edits behind it. The guest cannot tell whether an operation that first arrives after a focus change was meant for the previous field.
+
 Sending the keys through `key` instead would not work. `BaseInputConnection.sendKeyEvent` posts the key to the app as a separate message (`ViewRootImpl.dispatchKeyFromIme`), so a commit that was already queued would run before it.
 
 Limits:

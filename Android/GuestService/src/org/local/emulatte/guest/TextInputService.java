@@ -39,9 +39,9 @@ import java.util.concurrent.Executors;
  * over a {@link TextInputSession} and tells the Mac which editor has input and where its caret
  * is. It never reads an editor's text.
  *
- * Android creates one instance at a time, on the display of the editor that has input. Every
- * method here runs on the main thread. Calls that wait for the editor's answer run on one other
- * thread, so that an app with a busy main thread cannot hold this one up.
+ * Android creates one instance at a time, on the display of the editor that has input.
+ * The socket reader can check {@link #focus()}. Calls that wait for the editor's answer run on
+ * a worker so a busy app cannot hold up the main thread. Everything else runs on the main thread.
  */
 public final class TextInputService extends InputMethodService {
     private static final String TAG = "EmulatteGuestService";
@@ -51,13 +51,15 @@ public final class TextInputService extends InputMethodService {
 
     private static final ArrayList<TextInputSession> sSessions = new ArrayList<>();
     private static TextInputService sService;
+    /** A restart can replace the connection without changing the focused editor. */
+    private static volatile Object sFocus = new Object();
     /** Whether the lock screen is showing and wants a password, PIN or pattern. */
     private static boolean sLockScreenAsks;
     private static BroadcastReceiver sLockScreen;
 
-    /** An operation and the session it came from. */
+    /** A null target follows a raw key or a request to wait for focus to settle. */
     private record Pending(TextInputSession session, TextInputSession.Operation operation,
-            long since, A11yWatch.Commit commit) {}
+            long since, TextInputSession.Target target, A11yWatch.Commit commit) {}
 
     /** An inconclusive probe lets typing proceed but cannot confirm an accessibility refresh. */
     private enum Confirmation { OPEN, CLOSED, UNKNOWN }
@@ -285,11 +287,16 @@ public final class TextInputService extends InputMethodService {
                 || edit.kind() == TextInputSession.Kind.COMMIT);
     }
 
+    static Object focus() {
+        return sFocus;
+    }
+
     /**
      * Takes an operation from the Mac. It reaches the editor once the raw keys that the Mac
      * sent before it have passed. The Mac hears "applied" once the app has run it.
      */
-    static void submit(TextInputSession session, TextInputSession.Operation operation) {
+    static void submit(TextInputSession session, TextInputSession.Operation operation,
+            TextInputSession.Target target) {
         TextInputService service = sService;
         int port = session.port();
         if (!session.active() || service == null
@@ -304,7 +311,7 @@ public final class TextInputService extends InputMethodService {
             sMain.removeCallbacks(sBusy);
             sMain.postDelayed(sBusy, TextInputRules.BUSY_REPORT_MILLIS);
         }
-        sPending.addLast(new Pending(session, operation, now, null));
+        sPending.addLast(new Pending(session, operation, now, target, null));
         sOrder.add(operation.keys(), operation.skipped(), operation.settle(), now);
         pump();
     }
@@ -344,10 +351,11 @@ public final class TextInputService extends InputMethodService {
                 case APPLY -> {
                     Pending next = sPending.removeFirst();
                     next.session().taken(next.operation());
-                    A11yWatch.Commit commit = apply(next.session(), next.operation());
+                    A11yWatch.Commit commit = apply(next);
                     finishIfDetached(next.session());
                     sUnconfirmed.addLast(commit == null ? next
-                            : new Pending(next.session(), next.operation(), next.since(), commit));
+                            : new Pending(next.session(), next.operation(), next.since(),
+                                    next.target(), commit));
                 }
                 case CONFIRM -> confirm();
                 case WAIT -> {
@@ -411,7 +419,7 @@ public final class TextInputService extends InputMethodService {
     private boolean stillEditing(EditorLink link) {
         try {
             return getCurrentInputStarted() && editorConnection() == link.connection
-                    && getDisplayId() == mEditorDisplay;
+                    && getDisplayId() == mEditorDisplay && mLink == link;
         } catch (RuntimeException e) {
             return false;
         }
@@ -435,8 +443,9 @@ public final class TextInputService extends InputMethodService {
     }
 
     /** Does nothing unless the session's display has the editor and Android is unlocked. */
-    private static A11yWatch.Commit apply(TextInputSession session,
-            TextInputSession.Operation operation) {
+    private static A11yWatch.Commit apply(Pending next) {
+        TextInputSession session = next.session();
+        TextInputSession.Operation operation = next.operation();
         TextInputService service = sService;
         if (service == null || service.mPort != session.port()
                 || !session.accepts(service.mEditorDisplay)) {
@@ -450,11 +459,14 @@ public final class TextInputService extends InputMethodService {
             return null;
         }
         try {
-            InputConnection connection = service.editorConnection();
-            if (connection != null && GuestApplication.sharingAllowed(service)
-                    && session.accepts(service.getDisplayId())) {
-                A11yWatch.Commit commit = service.perform(connection, operation);
-                service.mComposer = service.mTracker.composing() ? session : null;
+            EditorLink link = service.mLink;
+            if (link != null && GuestApplication.sharingAllowed(service)
+                    && service.stillEditing(link) && session.accepts(service.getDisplayId())
+                    && service.mLink == link && session.targets(next.target(), sFocus)) {
+                A11yWatch.Commit commit = service.perform(link.connection, next);
+                if (service.mLink == link) {
+                    service.mComposer = service.mTracker.composing() ? session : null;
+                }
                 return commit;
             }
         } catch (RuntimeException e) {
@@ -653,6 +665,7 @@ public final class TextInputService extends InputMethodService {
         boolean same = restarting && mPort == port && mEditorDisplay == display;
         boolean moved = same && mTracker.restart(info.initialSelStart, info.initialSelEnd);
         if (!same) {
+            sFocus = new Object();
             mTracker.start(info.initialSelStart, info.initialSelEnd);
         }
         // A new editor has no composing text, and one that started over kept it as ordinary text.
@@ -786,16 +799,12 @@ public final class TextInputService extends InputMethodService {
     }
 
     /** Only a successfully dispatched Mac commit can ask for a refresh on confirmation. */
-    private A11yWatch.Commit perform(InputConnection connection,
-            TextInputSession.Operation operation) {
+    private A11yWatch.Commit perform(InputConnection connection, Pending next) {
+        TextInputSession.Operation operation = next.operation();
         long now = SystemClock.uptimeMillis();
         switch (operation.kind()) {
             case COMMIT -> {
                 A11yWatch.Commit commit = A11yWatch.committing(mAccessibilityEditor, mEditorDisplay);
-                if (commit != null && (mLink == null || mLink.connection != connection
-                        || !stillEditing(mLink))) {
-                    commit = null;
-                }
                 connection.beginBatchEdit();
                 boolean replaced = replace(connection, operation.replace(), now);
                 boolean committed = connection.commitText(operation.text(), 1);
@@ -815,15 +824,19 @@ public final class TextInputService extends InputMethodService {
             }
             case DELETE -> replace(connection, operation.replace(), now);
             case ACTION -> {
-                connection.performEditorAction(operation.code());
+                if (connection.performEditorAction(operation.code())) {
+                    next.session().dispatched(operation);
+                }
                 mTracker.disturbed();
             }
             case KEY -> {
                 for (int action : new int[] {KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP}) {
-                    connection.sendKeyEvent(new KeyEvent(now, now, action, operation.code(), 0,
+                    if (connection.sendKeyEvent(new KeyEvent(now, now, action, operation.code(), 0,
                             operation.meta(), KeyCharacterMap.VIRTUAL_KEYBOARD, 0,
                             KeyEvent.FLAG_SOFT_KEYBOARD | KeyEvent.FLAG_KEEP_TOUCH_MODE,
-                            InputDevice.SOURCE_KEYBOARD));
+                            InputDevice.SOURCE_KEYBOARD))) {
+                        next.session().dispatched(operation);
+                    }
                 }
                 mTracker.disturbed();
             }

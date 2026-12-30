@@ -35,7 +35,14 @@ final class TextInputSession {
      */
     record Operation(Kind kind, long seq, String text, int replace,
             int selectionStart, int selectionEnd, int code, int meta, int[] keys, int skipped,
-            boolean settle) {}
+            boolean settle) {
+        boolean sendsCommand() {
+            return kind == Kind.KEY || kind == Kind.ACTION;
+        }
+    }
+
+    /** Follow a change of editor only if the command that could cause it reached Android. */
+    record Target(Object editor, long afterCommand) {}
 
     static final String BUSY = frame("busy");
 
@@ -54,6 +61,9 @@ final class TextInputSession {
     private final Semaphore mRoom = new Semaphore(MAX_OPERATIONS);
     /** The last operation that went to the editor or was dropped. Main thread only. */
     private long mApplied;
+    /** How far the reader can count on focus having settled. Written by the main thread. */
+    private volatile long mSettled;
+    private long mLastCommand;
 
     private TextInputSession(int port, Displays displays, FileInputStream in, OutputStream out) {
         mPort = port;
@@ -127,17 +137,47 @@ final class TextInputSession {
 
     private void read() throws IOException, RequestException, JSONException {
         long last = 0;
+        long move = 0;
+        Object before = null;
+        Target continuation = null;
         while (true) {
-            Operation operation = parse(Wire.readRequest(mIn), last);
+            String request = Wire.readRequest(mIn);
+            Object focus = TextInputService.focus();
+            long settled = mSettled;
+            Operation operation = parse(request, last);
             last = operation.seq();
+            // Raw keys and clicks have already left the Mac. A virtual key or action
+            // still has to reach this editor before the following edits can move.
+            boolean followsInput = operation.keys().length != 0 || operation.skipped() != 0
+                    || operation.settle();
+            Target target = followsInput ? null
+                    : focus == before && move > settled ? continuation : new Target(focus, 0);
+            if (followsInput || operation.sendsCommand()) {
+                move = last;
+                before = focus;
+                continuation = operation.sendsCommand() ? new Target(focus, last) : null;
+            }
             mRoom.acquireUninterruptibly();
-            sMain.post(() -> TextInputService.submit(this, operation));
+            sMain.post(() -> TextInputService.submit(this, operation, target));
         }
+    }
+
+    boolean targets(Target target, Object focus) {
+        return target == null || target.editor() == focus
+                || (target.afterCommand() != 0 && target.afterCommand() == mLastCommand);
+    }
+
+    void dispatched(Operation operation) {
+        mLastCommand = operation.seq();
     }
 
     /** Main thread. The operation goes to the editor now, or is dropped. */
     void taken(Operation operation) {
         mApplied = operation.seq();
+        // Raw keys have settled by now. A virtual key or action still has to run.
+        if (!operation.sendsCommand()) {
+            mSettled = mApplied;
+        }
         mRoom.release();
     }
 
@@ -146,6 +186,7 @@ final class TextInputSession {
      * keys back until it hears this, so it is sent for every operation.
      */
     void applied(Operation operation) {
+        mSettled = Math.max(mSettled, operation.seq());
         send(frame("applied", "seq", operation.seq()));
     }
 

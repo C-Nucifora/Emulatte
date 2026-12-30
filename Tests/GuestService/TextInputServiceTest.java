@@ -24,6 +24,8 @@ import java.util.concurrent.TimeUnit;
 /** Change the editor or its owner between commitText and the app's answer. */
 final class TextInputServiceTest {
     private enum Change {
+        QUEUED, QUEUED_PASSWORD, BEFORE_SUBMIT, SAME_EDITOR, TAB, SETTLE, ACTION, KEY,
+        AFTER_ACTION, REFUSED_ACTION, AFTER_KEY,
         NONE, DISPLAY, MOVED, CLOSED, NO_CARET, REFUSED, PASSWORD, CONNECTION, RESTART,
         FINISH, UNBIND, DETACH, REMOVE, TWO_FIELDS, EMBEDDED, WINDOW_MOVED,
         RESTART_SAME, RESTART_WINDOW_MOVED, RESTART_TWO_FIELDS,
@@ -52,6 +54,11 @@ final class TextInputServiceTest {
         boolean renew = true;
         boolean refuse;
         boolean batch;
+        int action;
+        int keys;
+
+        public boolean performEditorAction(int code) { action = code; return !refuse; }
+        public boolean sendKeyEvent(KeyEvent key) { keys++; return true; }
 
         public boolean beginBatchEdit() { batch = true; return true; }
         public boolean endBatchEdit() { batch = false; return false; }
@@ -109,10 +116,84 @@ final class TextInputServiceTest {
         check(frame.opt("password").equals(password));
     }
 
+    private Runnable read(int seq, Map<String, ?> fields) throws Exception {
+        JSONObject frame = new JSONObject(fields).put("v", 1).put("seq", seq);
+        Wire.writeReply(requests.output, frame.toString());
+        return Looper.take();
+    }
+
+    // Hold a restart probe while Android moves input without sending idle to the Mac.
+    private void queued(Change change) throws Exception {
+        start(first, true, change == Change.QUEUED_PASSWORD);
+        Runnable probe = Looper.take();
+        boolean tab = change == Change.TAB;
+        boolean settle = change == Change.SETTLE;
+        boolean restart = change == Change.SAME_EDITOR;
+        int seq = 0;
+        if (tab) {
+            ime.onKeyDown(61, new KeyEvent(0, 0, KeyEvent.ACTION_DOWN, 61, 0, 0, 1, 15, 0, 0));
+            read(++seq, Map.of("op", "commit", "text", "tab-",
+                    "keys", new JSONArray().put(15))).run();
+        } else if (settle) {
+            read(++seq, Map.of("op", "finish", "settle", true)).run();
+        } else if (change == Change.ACTION) {
+            read(++seq, Map.of("op", "action", "id", 5)).run();
+        } else if (change == Change.KEY) {
+            read(++seq, Map.of("op", "key", "code", 66)).run();
+        }
+        Runnable submit = read(++seq, Map.of("op", "commit", "text", "old"));
+        if (change != Change.BEFORE_SUBMIT) submit.run();
+        if (!restart) ime.onFinishInput();
+        start(next, restart, false);
+        if (change == Change.BEFORE_SUBMIT) submit.run();
+        read(++seq, Map.of("op", "commit", "text", "new")).run();
+        probe.run();
+        Looper.drain();
+        int probes = tab || settle ? TextInputOrder.SETTLES : 1;
+        for (int i = 0; i < probes; i++) {
+            check(first.text.isEmpty() && next.text.isEmpty());
+            Looper.take().run();
+            Looper.drain();
+        }
+        Looper.take().run(); // One confirmation covers the whole queue, including dropped edits.
+        Looper.drain();
+        for (long i = 1; i <= seq; i++) check(event("applied").opt("seq").equals(i));
+        String kept = switch (change) {
+            case TAB -> "tab-old";
+            case SAME_EDITOR, SETTLE -> "old";
+            default -> "";
+        };
+        check(next.action == 0 && next.keys == 0);
+        check(first.text.isEmpty() && next.text.equals(kept + "new"));
+    }
+
+    // An action or virtual key can move focus only after it reaches the editor.
+    private void afterCommand(Change change) throws Exception {
+        boolean key = change == Change.AFTER_KEY;
+        first.refuse = change == Change.REFUSED_ACTION;
+        read(1, key ? Map.of("op", "key", "code", 66)
+                : Map.of("op", "action", "id", 5)).run();
+        check(key ? first.keys == 2 : first.action == 5);
+        Runnable answer = Looper.take();
+        Runnable submit = read(2, Map.of("op", "commit", "text", "old"));
+        ime.onFinishInput();
+        start(next, false, false);
+        submit.run();
+        read(3, Map.of("op", "commit", "text", "new")).run();
+        answer.run();
+        Looper.drain();
+        check(event("applied").opt("seq").equals(1L));
+        Looper.take().run();
+        Looper.drain();
+        Looper.take().run();
+        Looper.drain();
+        check(event("applied").opt("seq").equals(2L));
+        check(event("applied").opt("seq").equals(3L));
+        check(first.text.isEmpty() && next.text.equals(first.refuse ? "new" : "oldnew"));
+    }
+
     private void commit(int seq, String text) throws Exception {
-        Wire.writeReply(requests.output, new JSONObject(Map.of("v", 1, "op", "commit",
-                "seq", seq, "text", text)).toString());
-        Looper.take().run(); // The session submits the operation.
+        read(seq, Map.of("op", "commit", "text", text)).run();
         answer = Looper.take(); // The editor has replied. The IME has yet to hear it.
     }
 
@@ -250,7 +331,7 @@ final class TextInputServiceTest {
         AccessibilityNodeInfo form = new AccessibilityNodeInfo(42, 80, "Form");
         form.onRead = () -> walks++;
         // Password marks survive bridge restarts. Give the password its own view.
-        boolean password = change == Change.PASSWORD;
+        boolean password = change == Change.PASSWORD || change == Change.QUEUED_PASSWORD;
         AccessibilityNodeInfo name = new AccessibilityNodeInfo(42, password ? 83 : 81, "Name");
         name.focused = name.editable = city.editable = true;
         if (change == Change.EMBEDDED) {
@@ -281,6 +362,18 @@ final class TextInputServiceTest {
                 start(first, false, password);
                 Looper.take().run(); // The initial probe.
                 Looper.drain();
+                switch (change) {
+                    case QUEUED, QUEUED_PASSWORD, BEFORE_SUBMIT, SAME_EDITOR,
+                            TAB, SETTLE, ACTION, KEY -> {
+                        queued(change);
+                        return;
+                    }
+                    case AFTER_ACTION, REFUSED_ACTION, AFTER_KEY -> {
+                        afterCommand(change);
+                        return;
+                    }
+                    default -> {}
+                }
                 A11ySession.stop = () -> {
                     try {
                         return poll(change, form, name);
