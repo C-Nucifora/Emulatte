@@ -201,6 +201,9 @@ public final class ImageSourceModel {
         ? "" : DiagnosticsBundle.redact(failure.domain, includeApps: true, excludePaths: true)
       SetupDiagnostics.record(.installation(
         domain: domain.isEmpty ? "<details removed>" : domain, code: failure.code))
+      if FullDisk.isCause(of: failure) {
+        return "There isn’t enough space on this Mac to finish setting up Android. Free up space and try again."
+      }
       return "Emulatte couldn’t finish setting up Android. \(RuntimeLabels.restartMac)"
     }
     switch failure {
