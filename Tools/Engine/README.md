@@ -1068,7 +1068,7 @@ Game data imports (`GuestObb`) use the free space that Android reports for its o
 
 ### What is on the disk after the engine is killed
 
-This is what the engine is meant to leave if it ends in the middle of its work, by a crash or a forced stop, while macOS keeps running. It is not a guarantee, and one observation below doesn't fit it.
+This is what the engine is meant to leave if it ends in the middle of its work, by a crash or a forced stop, while macOS keeps running. Two hosted Mac tests found exceptions. The cause is still unknown.
 
 - **A write that Android got a success for** should be there whole, until a later write or discard to the same place. That doesn't need a flush, because macOS has the data.
 - **A write that was under way** can have stopped at any byte, also inside a sector. Each byte in its range is the old one or the new one. A later part can be there while an earlier one isn't. Where the disk was empty before, the old bytes are zeros.
@@ -1077,9 +1077,14 @@ This is what the engine is meant to leave if it ends in the middle of its work, 
 
 **A power cut of the Mac is another matter.** Then only what reached the drive counts. Nobody has tested that, not even for what Android had flushed.
 
-**One observation doesn't fit.** On 26 December 2026 the test found 8 KiB in the range of an unfinished write that held neither the old nor the new data. It was data that Android had freed elsewhere on the same disk. That is one case in about 38,000 kills on hosted Macs. Later hunts didn't find it again, and the cause is unknown. The test fails if it comes back.
+**Two failures remain open for release.**
 
-The test can't see everything. It counts a request as done once the process that gets killed has reported it, so one that was answered and not yet reported counts as under way. Wrong bytes that happen to equal the old or the new ones pass. The report names candidates for where wrong data comes from and explains the first 24 sectors.
+- On 26 December 2026 a test found 8 KiB in an unfinished write that matched neither the old nor the new data. The bytes matched data Android had freed elsewhere on the same test disk. This happened once in about 38,000 forced stops on hosted Macs.
+- On 30 December 2026 [a hosted run](https://github.com/C-Nucifora/Emulatte/actions/runs/52770838472/job/163335004989) found a different mismatch. With seed 101, the child reported 98 requests. The next write was far from sector 856, which contained the name of a mock boot image followed by zeros. An earlier discard ended just before that sector after rounding to whole blocks. The mismatch was still present a second later. The same commit passed on a rerun.
+
+Neither case establishes which operation caused the change. The test now reads the file directly before reopening it through the guest device. Both reads must match each other and the model. The next round checks the file again. A separate APFS test checks both partial blocks of the discard with data and with an existing hole at the far end.
+
+The test counts a request as complete when the child reports it. That can leave one answered request classified as unfinished. Incorrect bytes that happen to match the expected ones can go undetected. On failure, the report includes prior seeds and request counts, relevant discard boundaries and an explanation for up to 24 sectors. It omits the unexpected bytes themselves.
 
 A partly written sector has also turned up in a file in which nobody had punched a hole. So that part doesn't depend on `--return-free-space`.
 

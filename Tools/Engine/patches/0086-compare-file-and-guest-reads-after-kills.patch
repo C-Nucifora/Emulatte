@@ -1,0 +1,212 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Thu, 31 Dec 2026 01:29:01 +1000
+Subject: [PATCH] compare file and guest reads after kills
+
+---
+ .../hvf/vmm/src/virtio/block/tests/punch.rs   | 136 ++++++++++++++++--
+ 1 file changed, 122 insertions(+), 14 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/virtio/block/tests/punch.rs b/engine/hvf/vmm/src/virtio/block/tests/punch.rs
+index 6807f4a7e80dc4328770894bd8ffbd0499359695..a58d4c20838033e8ad5d36d8b6e51df76d3c3ccf 100644
+--- a/engine/hvf/vmm/src/virtio/block/tests/punch.rs
++++ b/engine/hvf/vmm/src/virtio/block/tests/punch.rs
+@@ -376,7 +376,11 @@ fn wrong_after_a_kill(first: &[u8], steps: &[Step], found: &[u8]) -> Option<Stri
+     }
+     let mut text = format!("{} of {last} steps were reported. These sectors are wrong: {wrong:?}\n", last - 1);
+     for (n, step) in steps.iter().enumerate().map(|(n, step)| (n + 1, step)) {
+-        if n + 8 > last || explained.iter().any(|sector| touched[n - 1].contains(sector)) {
++        // Include a discard that covered a bad sector before rounding. Its
++        // partial first and last blocks should have stayed intact.
++        let requested = matches!(step, Step::Discard(ranges) if ranges.iter().any(|(at, len)|
++            explained.iter().any(|sector| (*at..at + len).contains(sector))));
++        if requested || n + 8 > last || explained.iter().any(|sector| touched[n - 1].contains(sector)) {
+             text += &format!("  step {n}{}: {}\n", if n == last { ", not reported" } else { "" }, step.text());
+         }
+     }
+@@ -386,17 +390,19 @@ fn wrong_after_a_kill(first: &[u8], steps: &[Step], found: &[u8]) -> Option<Stri
+         // The first byte that is neither the old nor the new one here.
+         let (old, new) = (of(&before, *sector), of(&after, *sector));
+         let bad = (0..is.len()).find(|&at| is[at] != old[at] && is[at] != new[at]);
+-        let shown = bad.unwrap_or(0) / 32 * 32;
+         text += &format!("  sector {sector}, ");
+         text += &match bad {
+             Some(at) => format!("byte {at} is the first that is neither old nor new"),
+             None => "each byte is old or new, and together they fit no kill".into(),
+         };
+-        text += &format!(". From byte {shown}: {:02x?}\n    ", &is[shown..shown + 32]);
++        // Unexpected data need not belong to this test. Never copy it to CI logs.
++        text += ".\n    ";
+         text += &if let Some((n, _)) = versions.iter().find(|(_, bytes)| *bytes == is) {
+             format!("OLD DATA: all of it may be as {} left it", name(*n))
+         } else if is.iter().all(|&byte| byte == is[0]) {
+-            format!("ONE BYTE all over: {:02x}", is[0])
++            if is[0] == 0 { "ALL ZERO".into() } else { "ONE BYTE all over".into() }
++        } else if is.strip_prefix(b"vendor_boot.img").is_some_and(|rest| rest.iter().all(|&byte| byte == 0)) {
++            "MATCHES the first sector of the mock vendor boot image".into()
+         } else {
+             // One version up to some byte and another one from there.
+             let parts = versions.iter().find_map(|(a, head)| {
+@@ -451,10 +457,10 @@ fn a_kill_that_left_something_wrong_is_explained() {
+         (3, first[3 * 512..4 * 512].to_vec(), "OLD DATA: all of it may be as the start left it"),
+         (0, vec![3; 100], "100 bytes may be as step 1 left them, the rest as step 2"),
+         (2, first[9 * 512..10 * 512].to_vec(), "FROM ANOTHER PLACE: maybe as the start had it in sector 9"),
+-        (2, other.to_vec(), "sector 2, byte 300 is the first that is neither old nor new. From byte 288: [07, 07, 07, 07, 07, 07, 07, 07, 07, 07, 07, 07, 09,"),
++        (2, other.to_vec(), "sector 2, byte 300 is the first that is neither old nor new"),
+         (2, other.to_vec(), "UNKNOWN"),
+-        (2, vec![0xdb; 512], "ONE BYTE all over: db"),
+-        (9, vec![0; 512], "ONE BYTE all over: 00"),
++        (2, vec![0xdb; 512], "ONE BYTE all over"),
++        (9, vec![0; 512], "ALL ZERO"),
+     ] {
+         let text = with(sector, &bytes).unwrap();
+         assert!(text.contains(expected), "{expected}: {text}");
+@@ -475,6 +481,71 @@ fn a_kill_that_left_something_wrong_is_explained() {
+     assert!(text.contains("and 8 more sectors, not explained here"), "{text}");
+ }
+ 
++/// The child has exited. Even when the last write could have stopped in
++/// several places, the file and the guest must agree on which bytes survived.
++fn check_reads(first: &[u8], steps: &[Step], file: &[u8], guest: &[u8]) -> Option<String> {
++    if file.len() != first.len() || guest.len() != first.len() {
++        return Some(format!("Expected {} bytes, file has {}, guest read {}", first.len(), file.len(), guest.len()));
++    }
++    let disk = wrong_after_a_kill(first, steps, file);
++    if file == guest {
++        return disk.map(|text| format!("File and guest agree. {text}"));
++    }
++    let at = file.iter().zip(guest).position(|(a, b)| a != b).unwrap();
++    let sector = at as u64 / SECTOR;
++    let byte = at as u64 % SECTOR;
++    let through_guest = wrong_after_a_kill(first, steps, guest);
++    Some(format!(
++        "File and guest first differ at sector {sector}, byte {byte}.\nFile: {}\nGuest: {}",
++        disk.as_deref().unwrap_or("fits the model"),
++        through_guest.as_deref().unwrap_or("fits the model"),
++    ))
++}
++
++#[test]
++fn different_reads_fail_even_when_both_fit_an_interrupted_write() {
++    let first = vec![0; 2 * SECTOR as usize];
++    let steps = [Step::Write(0, vec![7; SECTOR as usize])];
++    assert!(check_reads(&first, &steps, &first[..512], &first).is_some());
++    assert!(check_reads(&first, &steps, &first, &first[..512]).is_some());
++    let mut partial = first.clone();
++    partial[17] = 7;
++    assert_eq!(check_reads(&first, &steps, &partial, &partial), None);
++    let text = check_reads(&first, &steps, &first, &partial).unwrap();
++    assert!(text.contains("sector 0, byte 17") && text.matches("fits the model").count() == 2, "{text}");
++    let mut bad = first.clone();
++    bad[SECTOR as usize] = 1;
++    for (file, guest, good) in [(&first, &bad, "File"), (&bad, &first, "Guest")] {
++        let text = check_reads(&first, &steps, file, guest).unwrap();
++        assert!(text.contains(&format!("{good}: fits the model")) && text.contains("sectors are wrong: [1]"), "{text}");
++    }
++}
++
++#[test]
++fn a_sector_just_beyond_a_rounded_discard_must_survive() {
++    let first = vec![0; 4 << 20];
++    let mut random = Random::new(101);
++    let steps: Vec<_> = std::iter::from_fn(|| Some(next(&mut random, 8192))).flatten().take(99).collect();
++    let mut found = first.clone();
++    for step in &steps[..98] {
++        model(&mut found, step);
++    }
++    assert_eq!(check_reads(&first, &steps, &found, &found), None);
++    let start = 856 * SECTOR as usize;
++    let marker = b"vendor_boot.img";
++    found[start..start + marker.len()].copy_from_slice(marker);
++    let text = check_reads(&first, &steps, &found, &found).unwrap();
++    for detail in [
++        "File and guest agree", "step 59: discard", "791..861", "step 99, not reported: write 2129..2170",
++        "sectors are wrong: [856]", "MATCHES the first sector",
++    ] {
++        assert!(text.contains(detail), "{detail}: {text}");
++    }
++    found[start + marker.len()] = 1;
++    let text = check_reads(&first, &steps, &found, &found).unwrap();
++    assert!(text.contains("UNKNOWN") && !text.contains("MATCHES") && !text.contains("76, 65, 6e"), "{text}");
++}
++
+ #[test]
+ fn a_write_may_stop_anywhere_and_nothing_else_may() {
+     // Two sectors that were written apart, and one write over both.
+@@ -567,11 +638,13 @@ fn a_killed_process_leaves_every_answered_request() {
+     let dir = folder("punch-kill");
+     let path = dir.join("data");
+     fs::write(dir.join("metadata"), [9; 4096]).unwrap();
+-    fs::write(&path, pattern(4 << 20)).unwrap();
++    let mut before = pattern(4 << 20);
++    fs::write(&path, &before).unwrap();
+     let sectors = (4 << 20) / SECTOR;
+     let mut when = Random::new(99);
++    let mut history = Vec::new();
+     for seed in 100..125 {
+-        let before = fs::read(&path).unwrap();
++        assert!(fs::read(&path).unwrap() == before, "disk changed before seed {seed}, prior (seed, reported): {history:?}");
+         let mut child = spawn(&format!("{seed} {}", path.display()));
+         let mut lines = BufReader::new(child.stderr.take().unwrap());
+         // Once some steps are through, at any moment after that.
+@@ -591,20 +664,55 @@ fn a_killed_process_leaves_every_answered_request() {
+         let mut random = Random::new(seed);
+         let steps = std::iter::from_fn(|| Some(next(&mut random, sectors))).flatten();
+         let steps: Vec<Step> = steps.take(answered as usize + 1).collect();
+-        // Through a disk that is opened again, as the next start does.
++        // Read the file directly before reopening it through the device.
++        let file = fs::read(&path).unwrap();
+         let guest = Guest::new(&path, discard::punch);
+         let look = || (0..sectors).step_by(64).flat_map(|at| guest.read(at, 64)).collect::<Vec<u8>>();
+         let found = look();
+-        if let Some(text) = wrong_after_a_kill(&before, &steps, &found) {
++        if let Some(text) = check_reads(&before, &steps, &file, &found) {
+             std::thread::sleep(Duration::from_secs(1));
+-            let stays = if look() == found { "the same" } else { "DIFFERENT" };
+-            panic!("seed {seed}, and a second later the disk is {stays}: {text}");
++            let same_file = fs::read(&path).unwrap() == file;
++            let same_guest = look() == found;
++            panic!(
++                "seed {seed}, {answered} reported, prior (seed, reported): {history:?}\n{text}\n\
++                 After 1 s, file unchanged: {same_file}, guest unchanged: {same_guest}"
++            );
+         }
++        history.push((seed, answered));
++        before = found;
+     }
+-    assert_eq!(fs::read(dir.join("metadata")).unwrap(), [9; 4096]);
++    assert!(fs::read(dir.join("metadata")).unwrap() == [9; 4096], "metadata changed");
+     fs::remove_dir_all(dir).unwrap();
+ }
+ 
++/// Seed 101, step 59. Both edges of the discard fall inside a block.
++/// Sector 856 starts the partial block at the far end.
++#[test]
++fn a_real_discard_preserves_its_partial_blocks_after_reopen() {
++    for hole in [false, true] {
++        let dir = folder(if hole { "punch-edge-hole" } else { "punch-edge-data" });
++        let path = dir.join("data");
++        fs::write(dir.join("metadata"), [9; 4096]).unwrap();
++        let mut expected = pattern(1 << 20);
++        fs::write(&path, &expected).unwrap();
++        let guest = Guest::new(&path, discard::punch);
++        if hole {
++            assert_eq!(guest.discard(&[(856, 8)]), S_OK);
++            expected[856 * 512..864 * 512].fill(0);
++        }
++        assert_eq!(guest.discard(&[(791, 70)]), S_OK);
++        expected[792 * 512..856 * 512].fill(0);
++        assert_eq!(guest.run(T_FLUSH, 0, vec![]), S_OK);
++        drop(guest);
++        assert!(fs::read(&path).unwrap() == expected, "file, hole {hole}");
++        let guest = Guest::new(&path, discard::punch);
++        assert!(guest.read(784, 80) == expected[784 * 512..864 * 512], "guest, hole {hole}");
++        drop(guest);
++        assert!(fs::read(dir.join("metadata")).unwrap() == [9; 4096], "metadata changed, hole {hole}");
++        fs::remove_dir_all(dir).unwrap();
++    }
++}
++
+ /// A disk whose writes fail with an error, or 0 for none.
+ struct Failing {
+     disk: CompositeDisk,
