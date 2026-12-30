@@ -281,6 +281,34 @@ struct SharedFolderTests {
     #expect(delegate.applicationShouldTerminate(.shared) == .terminateNow)
   }
 
+  @Test(arguments: [false, true])
+  func anotherQuitPreservesTheSystemReply(stopped: Bool) async throws {
+    let delegate = LibraryDelegate(lock: nil)
+    let model = delegate.model
+    var replies: [Bool] = []
+    let result = delegate.waitForAndroid(.shared) { replies.append($0) }
+    #expect(result == .terminateLater)
+    let repeated = delegate.requestQuit(.shared) { _ in
+      Issue.record("Quit asked twice while macOS was waiting.")
+      return true
+    }
+    #expect(repeated == .terminateCancel)
+    #expect(replies.isEmpty)
+    model.sharedFolder.onSaveWarning?(
+      .init(file: URL(filePath: "/Shared/save"), location: nil, reason: .swapUnavailable))
+    let response = model.session.onTermination.take()
+    let respond = try #require(response)
+    respond(stopped)
+    try await bounded { @MainActor in
+      while model.session.quitPending { await Task.yield() }
+    }
+    #expect(replies == [false])
+    #expect(model.hasSharedSaveWarning)
+    #expect(model.session.onTermination == nil)
+    model.dismissFailure(try #require(model.failures.first))
+    #expect(delegate.applicationShouldTerminate(.shared) == .terminateNow)
+  }
+
   @Test func aSaveWarningDuringQuitConfirmationKeepsTheLibraryOpen() throws {
     let delegate = LibraryDelegate(lock: nil)
     let model = delegate.model

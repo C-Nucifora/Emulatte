@@ -43,7 +43,7 @@ enum EngineBinary {
     process.standardOutput = output
     process.standardError = FileHandle.nullDevice
     try Task.checkCancellation()
-    do { exited = try QuitTasks.instances.launch(process) } catch { return nil }
+    do { exited = try QuitTasks.engineCommands.launch(process) } catch { return nil }
     let deadline = SuspendingClock.now + timeout
     var bytes = [UInt8](repeating: 0, count: answerBytes + 1)
     var count = 0

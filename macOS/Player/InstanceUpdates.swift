@@ -485,6 +485,12 @@ final class InstanceUpdates: ObservableObject {
 
   private func ask(_ question: UpdateFlow.Question) {
     guard let record = snapshot?.record, record.id == target, let current = flow.waiting?.current else { return }
+    // A revert can finish after Quit has started. Leave the question for
+    // later without opening a modal window that would hold up shutdown.
+    guard !session.quitPending else {
+      perform(flow.handle(.chose(.later)))
+      return
+    }
     let id = record.id
     let text = UpdateText.question(question, instance: record, previousTooOld: previousTooOld)
     let alert = NSAlert()

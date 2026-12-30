@@ -96,8 +96,8 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
   private static let cleanupLimit = Duration.seconds(5)
   /// The clean-up is done and nothing is left to ask.
   private var isReadyToQuit = false
-  /// macOS waits for a reply, so quitting must end with one.
-  private var repliesToSystem = false
+  /// A later Quit must not replace the reply owed to macOS.
+  private var pendingReply: ((Bool) -> Void)?
   private var status: MenuBar?
   private var muteWatch: AnyCancellable?
 
@@ -284,13 +284,16 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
 
   /// Cancelling would also call off the restart, so ask macOS to wait. AppKit
   /// then runs a modal loop that hides the status menu, so there is a limit.
-  private func waitForAndroid(_ sender: NSApplication) -> NSApplication.TerminateReply {
+  func waitForAndroid(
+    _ sender: NSApplication, reply: @escaping (Bool) -> Void
+  ) -> NSApplication.TerminateReply {
     let session = model.session
+    pendingReply = reply
     let deadline = Task {
       do { try await Task.sleep(for: Self.systemQuitLimit) } catch { return }
-      guard session.onTermination != nil else { return }
+      guard !Task.isCancelled, session.onTermination != nil else { return }
       session.onTermination = nil
-      sender.reply(toApplicationShouldTerminate: false)
+      pendingReply.take()?(false)
       model.error = LibraryFailure(
         "Emulatte cancelled the restart or logout", "Android is still stopping.",
         recovery: .page(.runtime))
@@ -298,35 +301,40 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
     }
     session.onTermination = { [self] allowed in
       deadline.cancel()
-      if allowed { finishQuit(sender, replies: true) } else { sender.reply(toApplicationShouldTerminate: false) }
+      if allowed { finishQuit(sender) } else { pendingReply.take()?(false) }
     }
     // A stop that is already under way only needs time.
     if session.phase != .stopping { Task { session.stopToQuit() } }
     return .terminateLater
   }
 
+  private var hasInstanceWork: Bool {
+    model.session.instanceTasks.busy || QuitTasks.engineCommands.busy
+  }
+
   /// Every quit that goes ahead ends here, once Android has stopped. Until it is
   /// over, nothing may start Android again.
-  private func finishQuit(_ sender: NSApplication, replies: Bool) {
+  private func finishQuit(_ sender: NSApplication) {
     let session = model.session
-    if replies { repliesToSystem = true }
     guard !session.quitPending else { return }
     session.quitPending = true
     Task {
       await model.retryLauncherCleanup(within: Self.cleanupLimit)
+      let deadline = ContinuousClock.now + Self.systemQuitLimit
       async let instances: Void = session.instanceTasks.waitForQuit(within: Self.systemQuitLimit)
       await model.fileTasks.waitForQuit(within: Self.systemQuitLimit)
       await instances
+      // Even the last task can launch a command. Wait for its exit using
+      // only the time left from the same quit deadline.
+      let remaining = ContinuousClock.now.duration(to: deadline)
+      if remaining > .zero { await QuitTasks.engineCommands.waitForQuit(within: remaining) }
       confirmedDownload = nil
       // A cancelled share may have just recovered a file. Let the person see
       // its location and dismiss the warning before accepting another quit.
-      let instance = session.instanceTasks.busy
+      let instance = hasInstanceWork
       guard !instance, !model.fileTasks.busy, !model.hasSharedSaveWarning else {
         session.quitPending = false
-        if repliesToSystem {
-          repliesToSystem = false
-          sender.reply(toApplicationShouldTerminate: false)
-        }
+        pendingReply.take()?(false)
         if !model.hasSharedSaveWarning, model.error == nil {
           model.error = LibraryFailure(
             instance
@@ -338,7 +346,7 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
         model.bringForward?()
         return
       }
-      if repliesToSystem { return sender.reply(toApplicationShouldTerminate: true) }
+      if let reply = pendingReply.take() { return reply(true) }
       isReadyToQuit = true
       sender.terminate(nil)
       // Only reached if something called the quit off.
@@ -364,45 +372,52 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
     let isSystemQuit = isSystemQuit
     if session.removingAllData { return .terminateCancel }
     if isReadyToQuit, session.phase == .stopped { return .terminateNow }
-    if session.quitPending {
-      // Already confirmed, and only the clean-up is left.
+    let reply = { (allowed: Bool) in sender.reply(toApplicationShouldTerminate: allowed) }
+    func pendingQuit() -> NSApplication.TerminateReply? {
+      guard pendingReply != nil || session.quitPending else { return nil }
+      // A logout can join a normal quit. A second request cannot take
+      // the first one's place or start a second deadline.
       guard isSystemQuit else { return .terminateCancel }
-      finishQuit(sender, replies: true)
+      if pendingReply == nil { pendingReply = reply }
       return .terminateLater
     }
+    if let pending = pendingQuit() { return pending }
     let download = GetApps.shared.downloadID
     // Skip the dialog for an existing warning. The modal loop can also deliver
     // a new one and finish stopping Android before the person answers.
     if !model.hasSharedSaveWarning, !confirm(download) { return .terminateCancel }
+    if let pending = pendingQuit() { return pending }
     if model.hasSharedSaveWarning {
       model.bringForward?()
       return .terminateCancel
     }
     if session.removingInstance {
+      pendingReply = reply
       model.ownershipScan.abandon()
       session.onTermination = { [self] allowed in
-        if allowed { finishQuit(sender, replies: true) } else { sender.reply(toApplicationShouldTerminate: false) }
+        if allowed { finishQuit(sender) } else { pendingReply.take()?(false) }
       }
       return .terminateLater
     }
     if session.phase == .stopped {
       session.dropSwitch()
-      guard session.instanceTasks.busy || model.fileTasks.busy || model.mayHaveLauncherCleanup
+      guard hasInstanceWork || model.fileTasks.busy || model.mayHaveLauncherCleanup
       else { return .terminateNow }
       // A normal quit is asked for again afterwards. It can come from inside a
       // task, and waiting in here would then hold up the main queue.
-      finishQuit(sender, replies: isSystemQuit)
+      if isSystemQuit { pendingReply = reply }
+      finishQuit(sender)
       return isSystemQuit ? .terminateLater : .terminateCancel
     }
     if isSystemQuit {
       confirmedDownload = nil
-      return waitForAndroid(sender)
+      return waitForAndroid(sender, reply: reply)
     }
     // Keep the regular event loop running. If a shutdown stalls the user
     // can still reach the status menu and the explicit force-stop warning.
     confirmedDownload = download
     session.onTermination = { [weak self] allowed in
-      if allowed { self?.finishQuit(sender, replies: false) } else { self?.confirmedDownload = nil }
+      if allowed { self?.finishQuit(sender) } else { self?.confirmedDownload = nil }
     }
     Task {
       if session.phase == .stopping { session.forceStop() } else { session.stopToQuit() }

@@ -192,7 +192,7 @@ public struct InstanceEngine: Sendable {
     process.standardOutput = try FileHandle(forWritingTo: output)
     process.standardError = try FileHandle(forWritingTo: errors)
     do {
-      exited = try QuitTasks.instances.launch(process)
+      exited = try QuitTasks.engineCommands.launch(process)
     } catch {
       throw PlayerError("Emulatte couldn’t run the software that starts Android. Quit Emulatte and open it again.")
     }

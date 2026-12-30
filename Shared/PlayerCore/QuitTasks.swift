@@ -4,9 +4,9 @@ import Foundation
 /// Work the app must finish before it can quit. A cancelled task stays
 /// in the count until its operation has returned and released its resources.
 package final class QuitTasks: Sendable {
-  /// The manager and its detached engine commands share one count. A probe
-  /// can return an error before the operating system reports its exit.
-  package static let instances = QuitTasks()
+  /// Engine commands can outlive the task that launched them. Count only
+  /// those processes here. Each manager owns its own tasks.
+  package static let engineCommands = QuitTasks()
 
   package init() {}
 
