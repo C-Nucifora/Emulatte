@@ -37,6 +37,12 @@ Emulatte runs Android apps in separate windows on your Mac. They share one runni
 - [Check space used on your Mac](Storage.md)
 - [Update Android or go back](Updates.md)
 
+## Notices and source links
+
+- With Android running and unlocked, choose **Android > Android Settings > About** in the library. In **Android System**, open **Legal information**. Choose **Third-party licenses** for Android or **System WebView licenses** for the installed web component.
+- In Finder, Control-click `Emulatte.app` and choose **Show Package Contents**. Open `Contents/Resources` for `LICENSE`, `NOTICE` and `AvoPackages`. In a packaged app, open `Licenses` for the engine, renderer and, if included, Sparkle.
+- [Emulatte's source code](../../) includes the [project notices](../../NOTICE). The [licence inventory](../Licences.md) links to upstream sources and lists [gaps in the Android test image's notices](../Licences.md#android-image).
+
 ## Get help or remove Emulatte
 
 - [Fix an installation problem](InstallProblems.md)
