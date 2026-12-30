@@ -324,6 +324,27 @@ class TestPredictCorpus(unittest.TestCase):
         self.assertEqual(by_id["krita"]["status"], predict.STATUS_MAY)
         self.assertIn("normal_screens is false", by_id["krita"]["reason"])
 
+    def test_a_display_removed_during_the_probe_can_leave_screen_support_unknown(self):
+        report = make_full_report(2)
+        tablet = report["displays"][0]
+        phone = dict(tablet, id=1, width=720)
+        removed = {"id": 2}
+        report["errors"].append({"path": "displays.2", "class": "IllegalArgumentException", "message": "gone"})
+        krita = next(app for app in self.apps if app["id"] == "krita")
+        for displays, status in (
+            ([removed], predict.STATUS_UNKNOWN),
+            ([phone, removed], predict.STATUS_UNKNOWN),
+            ([dict(tablet, width=True)], predict.STATUS_UNKNOWN),
+            ([dict(tablet, densityDpi=0)], predict.STATUS_UNKNOWN),
+            ([dict(tablet, height=-1)], predict.STATUS_UNKNOWN),
+            ([None, phone], predict.STATUS_UNKNOWN),
+            ([removed, tablet], predict.STATUS_RUN),
+            ([tablet, removed], predict.STATUS_RUN),
+        ):
+            with self.subTest(displays=displays):
+                report["displays"] = displays
+                self.assertEqual(predict.predict_app(krita, report)["status"], status)
+
     def test_rejects_unsupported_report_schema(self):
         for schema in (None, True, 0, 3, "2"):
             with self.subTest(schema=schema), self.assertRaises(ValueError):

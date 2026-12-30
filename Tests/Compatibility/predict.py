@@ -824,11 +824,7 @@ def _screen_is_restrictive(screen_reqs: Dict[str, Any]) -> bool:
 
 def _display_matches_screen(display: Dict[str, Any], screen_reqs: Dict[str, Any]) -> Optional[str]:
     """Return None if display satisfies screen_reqs, otherwise the reason it fails."""
-    width = display.get("width")
-    height = display.get("height")
-    density = display.get("densityDpi")
-    if not (isinstance(width, int) and isinstance(height, int) and isinstance(density, int) and density > 0):
-        return "display is missing width, height or densityDpi"
+    width, height, density = display["width"], display["height"], display["densityDpi"]
 
     bucket, small_dp, _large_dp = _display_size_bucket(width, height, density)
     flag_key = f"{bucket}_screens"
@@ -886,8 +882,12 @@ def _check_screens(
         ]
 
     reasons = []
+    incomplete = False
     for disp in displays:
-        if not isinstance(disp, dict):
+        if not isinstance(disp, dict) or not all(
+            type(disp.get(key)) is int and disp[key] > 0 for key in ("width", "height", "densityDpi")
+        ):
+            incomplete = True
             continue
         reason = _display_matches_screen(disp, screen_reqs)
         if reason is None:
@@ -896,10 +896,10 @@ def _check_screens(
 
     return [
         _finding(
-            STATUS_MAY,
+            STATUS_UNKNOWN if incomplete else STATUS_MAY,
             "screen_requirements",
             "displays",
-            reasons[0] if reasons else "no display satisfies screen_requirements",
+            "display width, height or densityDpi is missing or invalid" if incomplete else reasons[0],
         )
     ]
 
