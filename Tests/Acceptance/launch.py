@@ -1,6 +1,8 @@
 """Shared launch observations for the acceptance and compatibility runners."""
 
+from collections import namedtuple
 import json
+import math
 from pathlib import Path
 import re
 import subprocess
@@ -13,6 +15,7 @@ from protocol import require
 VISIBLE_SECONDS = 0.15
 PAUSE_SECONDS = 0.1
 CONTRAST = 24
+Baseline = namedtuple("Baseline", "ring sequence rgb")
 
 
 def oriented_size(size, package, app=None):
@@ -104,7 +107,12 @@ def drain_events(engine):
 def baseline(engine):
     # A display may publish nothing until the first launch.
     drain_events(engine)
-    return engine.ring.snapshot() if engine.ring else None
+    ring = engine.ring
+    if not ring:
+        return None
+    sequence = ring.sequence
+    if sequence:
+        return Baseline(ring, sequence, ring.snapshot(sequence, exact=True))
 
 
 def _has_pair(channel, width, low, high):
@@ -155,6 +163,11 @@ def has_content(layout, rgb):
     return False
 
 
+def _sustained(visible, until):
+    # The event timestamp and the sum can round to adjacent floats at 150 ms.
+    return visible is not None and math.nextafter(until, math.inf) >= visible + VISIBLE_SECONDS
+
+
 def observe(engine, start, before, row, seconds, *, size=None, final_window=None):
     """Time the start of sustained content, even if the engine deduplicates frames.
 
@@ -162,6 +175,8 @@ def observe(engine, start, before, row, seconds, *, size=None, final_window=None
     return once content persists. Return the last readable layout even if
     its replacement has no readable pixels yet.
     """
+    # A bare RGB reference has no known publication sequence.
+    initial_ring, published, before = before if isinstance(before, Baseline) else (None, 0, before)
     end = start + seconds
     last = last_readable_layout = visible = None
     changing = False
@@ -177,7 +192,7 @@ def observe(engine, start, before, row, seconds, *, size=None, final_window=None
             when, event = engine.event(deadline)
         except TimeoutError:
             when, event = deadline, None
-        if visible is not None and min(when, end) >= visible + VISIBLE_SECONDS:
+        if _sustained(visible, min(when, end)):
             if row["frame_draw_ms"] is None:
                 row["first_change_ms"] = row["frame_draw_ms"] = round((visible - start) * 1000, 3)
             if final_window is None:
@@ -187,7 +202,7 @@ def observe(engine, start, before, row, seconds, *, size=None, final_window=None
         if event[0] in ("frames", "frames-off"):
             # A silent producer may still be showing its last frame. A retired
             # layout is gone, so its pixels cannot complete a visibility interval.
-            if when < start:
+            if when < start and (event[0] == "frames-off" or engine.ring is not initial_ring):
                 before = None
             visible = None
             if event[0] == "frames":
@@ -199,7 +214,13 @@ def observe(engine, start, before, row, seconds, *, size=None, final_window=None
         current = engine.layout
         if size and (current.width, current.height) != size:
             continue
-        rgb = engine.ring.snapshot(int(event[2]), exact=True)
+        sequence = int(event[2])
+        # The event stream can lag behind the ring. A notification for an
+        # already published frame cannot roll back the baseline or start a draw.
+        # The generation and name alone can both repeat after a reboot.
+        if sequence <= published and engine.ring is initial_ring:
+            continue
+        rgb = engine.ring.snapshot(sequence, exact=True)
         if when < start:
             # The display can change between baseline() and the launch request.
             if rgb is not None:
@@ -226,7 +247,7 @@ def observe(engine, start, before, row, seconds, *, size=None, final_window=None
         elif visible is None:
             visible = when
     if last is not None:
-        if visible is None or visible + VISIBLE_SECONDS > end:
+        if not _sustained(visible, end):
             row["frames"] = "blank" if solid else "transition"
         else:
             row["frames"] = "changing" if changing else "stable"

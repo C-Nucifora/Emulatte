@@ -9,6 +9,7 @@ import queue
 import re
 import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -228,14 +229,78 @@ class ObservationTests(unittest.TestCase):
         for row in (short, long):
             self.assertEqual(row["frame_draw_ms"], 250)
 
-    def test_delayed_event_cannot_backdate_a_new_picture(self):
+    def open_ring(self, generation):
         try:
-            screen = Screen(1, 1, 64, 64, 60)
+            screen = Screen(1, generation, 64, 64, 60)
         except run.Unavailable as error:
             self.skipTest(str(error))
         self.addCleanup(screen.close)
         ring = Ring(Layout.parse(screen.layout.split()))
         self.addCleanup(ring.close)
+        return screen, ring
+
+    def test_launch_ignores_late_notifications_for_already_published_frames(self):
+        screen, ring = self.open_ring(1)
+        screen.paint()
+        screen.pattern = True
+        screen.paint()
+        before = run.baseline(SimpleNamespace(events=queue.Queue(), ring=ring))
+
+        # The ring already shows frame 2. Its notification crosses the request.
+        for prefix in ([], [(0.90, "frames")], [(0.85, "frames-off"), (0.90, "frames")]):
+            with self.subTest(prefix=prefix):
+                late = self.observe(prefix + [(0.99, 1), (1.02, 2)], ring, before=before)
+                self.assertIsNone(late["first_rgb_change_ms"])
+                self.assertIsNone(late["frame_draw_ms"])
+                self.assertIsNone(late["visible_since_ms"])
+
+        screen.paint()
+        same = self.observe([(0.90, "frames"), (1.02, 3)], ring, before=before)
+        self.assertIsNone(same["first_rgb_change_ms"])
+        self.assertIsNone(same["frame_draw_ms"])
+
+        screen.touched = True
+        screen.paint()
+        fresh = self.observe([(1.02, 3), (1.09, 4)], ring, before=before)
+        self.assertEqual(fresh["first_rgb_change_ms"], 90)
+        self.assertEqual(fresh["frame_draw_ms"], 90)
+
+        replacement, new_ring = self.open_ring(2)
+        replacement.pattern = replacement.touched = True
+        replacement.paint()
+        restarted = self.observe([(1.01, "frames-off"), (1.02, "frames"), (1.08, 1)],
+                                 new_ring, before=before)
+        self.assertEqual(restarted["frame_draw_ms"], 80)
+        self.assertEqual(restarted["visible_since_ms"], 80)
+
+        # A reboot can reuse both the shared memory name and its generation.
+        # The newly opened ring has an independent sequence.
+        new_ring.layout = ring.layout
+        reused = self.observe([(1.01, "frames-off"), (1.02, "frames"), (1.08, 1)],
+                              new_ring, before=before)
+        self.assertEqual(reused["frame_draw_ms"], 80)
+
+    def test_exactly_150_ms_counts_at_a_blank_frame_or_the_sample_end(self):
+        class Picture:
+            layout = Layout(1, 4, 1, 16, 0, "/test")
+
+            def snapshot(self, sequence, *, exact):
+                return bytes(12) if sequence == 2 else bytes(6) + b"\xff" * 6
+
+        # Adding 0.15 to 1.852 rounds above 2.002. Adding 1.007 to the
+        # launch time of 1 rounds below 2.007.
+        short = self.observe([(1.852, 1), (2.001999, 2)], Picture())
+        self.assertIsNone(short["frame_draw_ms"])
+        blank = self.observe([(1.852, 1), (2.002, 2)], Picture())
+        self.assertEqual(blank["frame_draw_ms"], 852)
+        self.assertIsNone(blank["visible_since_ms"])
+        held = self.observe([(1.857, 1)], Picture(), 1.007)
+        self.assertEqual(held["frame_draw_ms"], 857)
+        self.assertEqual(held["visible_since_ms"], 857)
+        self.assertEqual(held["frames"], "stable")
+
+    def test_delayed_event_cannot_backdate_a_new_picture(self):
+        screen, ring = self.open_ring(1)
         screen.paint()
         screen.paint()
         screen.pattern = True
