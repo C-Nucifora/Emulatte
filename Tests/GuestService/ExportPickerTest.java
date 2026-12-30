@@ -376,6 +376,33 @@ final class ExportPickerTest {
         context.expect();
     }
 
+    private void failedSelectionWithSavePanelOpen(boolean refreshDelivered) throws Exception {
+        chooseFile();
+        ExportPickerTest next = new ExportPickerTest();
+        next.select(next.activity, OTHER);
+        context.install();
+        Looper.advance(5_000);
+        context.install();
+        Looper.advance(5_000);
+        next.expectRejection();
+        mainCallback(next.request::close).run();
+        check(next.task.removed && context.pending.size() == 1);
+        if (refreshDelivered) {
+            context.deliver();
+            Looper.advance(60_000);
+            context.expect(FILE);
+        } else {
+            // If even the confirmed set can't be delivered, the service must stop.
+            context.install();
+            Looper.advance(5_000);
+            context.install();
+            Looper.advance(5_000);
+            context.expect();
+        }
+        mainCallback(request::close).run();
+        context.expect();
+    }
+
     private void retryRefresh() throws Exception {
         chooseFile();
         ExportPickerTest next = new ExportPickerTest();
@@ -466,6 +493,8 @@ final class ExportPickerTest {
         new ExportPickerTest().missedAgain(false);
         new ExportPickerTest().missedAgain(true);
         new ExportPickerTest().supersededDelivery();
+        new ExportPickerTest().failedSelectionWithSavePanelOpen(true);
+        new ExportPickerTest().failedSelectionWithSavePanelOpen(false);
         new ExportPickerTest().retryRefresh();
         new ExportPickerTest().retryStop(false);
         new ExportPickerTest().retryStop(true);

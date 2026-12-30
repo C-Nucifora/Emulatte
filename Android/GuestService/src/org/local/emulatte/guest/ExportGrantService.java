@@ -41,7 +41,7 @@ public final class ExportGrantService extends Service {
                 retried = true;
                 MAIN.postDelayed(this, DELIVERY_MILLIS);
             } else {
-                dropGrants(context);
+                deliveryFailed(context);
             }
         }
     }
@@ -67,15 +67,18 @@ public final class ExportGrantService extends Service {
             Selection previousSelection = sSelection;
             MAIN.post(() -> {
                 if (sSelection == previousSelection && !ACTIVE.isEmpty() && !start(context)) {
-                    dropGrants(context);
+                    deliveryFailed(context);
                 }
             });
         }
     }
 
-    private static void dropGrants(Context context) {
-        // Never hold a closed file's permission indefinitely.
-        ACTIVE.keySet().forEach(ExportPickerActivity.Request::reject);
+    private static void deliveryFailed(Context context) {
+        // Another export can already have a Mac save panel open. Restore its
+        // grants without the failed selections. Only retry a smaller set.
+        boolean removed = ACTIVE.keySet().removeIf(ExportPickerActivity.Request::reject);
+        if (removed && !ACTIVE.isEmpty() && start(context)) return;
+        // Even the confirmed set couldn't be delivered. Drop stale grants.
         ACTIVE.clear();
         stop(context);
     }

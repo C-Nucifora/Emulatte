@@ -91,8 +91,9 @@ public final class ExportPickerActivity extends Activity {
             }
         }
 
-        void reject() {
-            mResult.completeExceptionally(new RequestException("File selection failed."));
+        /** True if this selection was still waiting for its first result. */
+        boolean reject() {
+            return mResult.completeExceptionally(new RequestException("File selection failed."));
         }
 
         @Override
