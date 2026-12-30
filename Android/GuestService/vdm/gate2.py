@@ -4,6 +4,7 @@
 import argparse
 import itertools
 import json
+import operator
 from pathlib import Path
 import re
 import shlex
@@ -270,8 +271,17 @@ BACK_PRESSES = 8
 SETTLE_LIMIT, REACTION = 6.0, 4.0
 
 
+def rgb_words(rgba):
+    # Match the Mac renderer's opaque alpha without copying an already opaque frame.
+    opaque = bytearray(b"\xff") * (len(rgba) // 4)
+    if rgba[3::4] != opaque:
+        rgba = bytearray(rgba)
+        rgba[3::4] = opaque
+    return memoryview(rgba).cast("i")
+
+
 def colours(rgba):
-    return len(set(memoryview(rgba).cast("I")))
+    return len(set(rgb_words(rgba)))
 
 
 def describe(frame):
@@ -285,11 +295,16 @@ def describe(frame):
 
 
 def changed(before, after):
-    """Count the pixels that differ between two frames, or None when they cannot be compared."""
-    before, after = (frame and frame.pixels for frame in (before, after))
+    """Count pixels whose RGB differs, or return None when the frames cannot be compared."""
+    if before is None or after is None or (before.width, before.height) != (after.width, after.height):
+        return None
+    before, after = before.pixels, after.pixels
     if before is None or after is None or len(before) != len(after):
         return None
-    return sum(a != b for a, b in zip(memoryview(before).cast("I"), memoryview(after).cast("I")))
+    if before == after:
+        return 0
+    left, right = rgb_words(before), rgb_words(after)
+    return 0 if left == right else sum(map(operator.ne, left, right))
 
 
 class Frame:

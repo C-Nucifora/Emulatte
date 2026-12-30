@@ -7,10 +7,14 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from vdm_guest import Guest, SETTINGS
 
 DRIVER = Path(__file__).resolve().parents[2] / "Android/GuestService/vdm/gate2.py"
+with mock.patch.object(sys, "path", [str(DRIVER.parent), *sys.path]):
+    import gate2
+
 NEEDS_ADB = {"routing.displays", "routing.devices", "blocked.event", "replay.open.43",
              "replay.open.43.stream", "replay.43", "top.43", "frame.43", "pixels.43",
              "replay.source", "disconnect.displays", "disconnect.devices", "lock.session",
@@ -22,6 +26,38 @@ ADB_REPORTS = {"getprop.txt", "dumpsys-display.txt", "dumpsys-input.txt",
                "associations.txt", "am-start.txt", "dumpsys-display-after.txt",
                "dumpsys-input-after.txt", "dumpsys-power.txt", "dumpsys-display-locked.txt",
                "logcat.txt", "logcat-vdm.txt"}
+
+
+class PixelTest(unittest.TestCase):
+    def frame(self, rgba):
+        pixels = bytes.fromhex(rgba)
+        return gate2.Frame(dict(width=len(pixels) // 4, height=1, sequence=1, resource=0), pixels)
+
+    def test_alpha_variants_count_as_one_colour(self):
+        frame = self.frame("12345600 12345680 123456ff")
+        self.assertEqual(gate2.colours(frame.pixels), 1)
+        self.assertEqual(gate2.describe(frame), "3x1 sequence 1, 1 colours")
+
+    def test_identical_and_alpha_only_redraws_are_unchanged(self):
+        before = self.frame("123456ff abcdef00")
+        self.assertEqual(gate2.changed(before, before), 0)
+        self.assertEqual(gate2.changed(before, self.frame("12345600 abcdef80")), 0)
+
+    def test_each_rgb_channel_counts_even_with_zero_alpha(self):
+        before = self.frame("00000000 " * 5)
+        after = self.frame("01000000 00010000 00000100 010101ff 000000ff")
+        self.assertEqual(gate2.colours(after.pixels), 5)
+        self.assertEqual(gate2.changed(before, after), 4)
+
+    def test_cannot_compare_missing_gpu_or_mismatched_frames(self):
+        cpu = self.frame("123456ff")
+        gpu = gate2.Frame(dict(width=1, height=1, sequence=1, resource=7), None)
+        for other in (None, gpu, self.frame("123456ff " * 2)):
+            self.assertIsNone(gate2.changed(cpu, other))
+            self.assertIsNone(gate2.changed(other, cpu))
+        row = self.frame("123456ff " * 2)
+        column = gate2.Frame(dict(width=1, height=2, sequence=2, resource=0), row.pixels)
+        self.assertIsNone(gate2.changed(row, column))
 
 
 class ScriptTest(unittest.TestCase):
@@ -123,6 +159,21 @@ class ScriptTest(unittest.TestCase):
         self.assertEqual(self.named(rows, "FAIL"), {"touch.17", "touch.42"})
         self.assertIn("0 of 486000 pixels changed", rows["touch.17"][1])
         self.assertEqual(rows["gpu.frame.17"][0], "PASS")
+
+    def test_alpha_only_redraws_do_not_prove_typing_or_scrolling(self):
+        def picture(guest, version, width, height):
+            # Draw two colours on launch. Input changes only the alpha bytes.
+            if version == 0:
+                return bytes(width * height * 4)
+            return bytes((1, 2, 3, version, 4, 5, 6, version)) * (width * height // 2)
+
+        with mock.patch.object(Guest, "picture", picture):
+            done, rows = self.gate(adb=False)
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertEqual(self.named(rows, "FAIL"), {"keys.42", "touch.17", "touch.42"})
+        self.assertEqual(rows["keys.isolated"][0], "PASS")
+        for name in ("keys.42", "touch.17", "touch.42"):
+            self.assertIn("0 of 486000 pixels changed", rows[name][1])
 
     def test_missing_settings_skips_only_drags(self):
         done, rows = self.gate(no_settings=True)
