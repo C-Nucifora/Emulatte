@@ -274,7 +274,9 @@ struct UpdateHarness {
       let refusal = engine.revert(ifUnstarted: automatic ? flow.waiting?.current : nil)
       record.follow(engine.state)
       send(.reverted(refusal, state: engine.state))
-    case .confirm(let attempt), .confirmAgain(let attempt):
+    case .confirmAgain(let attempt):
+      send(.retry(attempt))
+    case .confirm(let attempt):
       guard attempt == flow.attempt else { return }
       confirms += 1
       send(.confirm(engine.confirm(attempt.current), attempt: attempt))

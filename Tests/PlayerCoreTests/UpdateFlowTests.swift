@@ -73,6 +73,7 @@ struct UpdateFlowTests {
     let attempt = try beginConfirmation(in: &app)
     for answer in [ConfirmAnswer.notStarted, .noDataMilestone] {
       #expect(app.flow.handle(.confirm(answer, attempt: attempt)) == [.confirmAgain(attempt)])
+      #expect(app.flow.handle(.retry(attempt)) == [.confirm(attempt)])
       #expect(app.engine.deleted.isEmpty)
     }
     app.send(.confirm(app.engine.confirm(attempt.current), attempt: attempt))
@@ -89,6 +90,7 @@ struct UpdateFlowTests {
       #expect(app.flow.handle(early, now: now) == [.confirmAgain(attempt)])
       let stage = app.flow.stage(sinceStart: .seconds(300), now: now)
       #expect(stage == (seconds < 60 ? .confirming : .stillConfirming))
+      #expect(app.flow.handle(.retry(attempt)) == [.confirm(attempt)])
     }
     #expect(UpdateText.stage(.stillConfirming).contains("restart Android"))
     app.send(.confirm(app.engine.confirm(attempt.current), attempt: attempt))
@@ -100,6 +102,7 @@ struct UpdateFlowTests {
     let attempt = try beginConfirmation(in: &app)
     let missing = UpdateFlow.Event.confirm(.noDataMilestone, attempt: attempt)
     #expect(app.flow.handle(missing) == [.confirmAgain(attempt)])
+    #expect(app.flow.handle(.retry(attempt)) == [.confirm(attempt)])
     #expect(app.flow.handle(missing).isEmpty)
     #expect(app.flow.stage(sinceStart: nil) == .cannotConfirm)
     #expect(app.flow.handle(.confirm(.confirmed, attempt: attempt)).isEmpty)
@@ -472,6 +475,127 @@ struct UpdateFlowTests {
     #expect(app.engine.running && app.engine.deleted == [1] && app.confirms == 0)
   }
 
+  @Test(arguments: [nil, .noReply, .notSaved(reason: "full")] as [ConfirmAnswer?])
+  func anInterruptedConfirmationWaitsForTheSameDisks(answer: ConfirmAnswer?) throws {
+    var app = Harness()
+    let attempt = try beginConfirmation(in: &app)
+    if let answer { _ = app.flow.handle(.confirm(answer, attempt: attempt)) }
+    if case .notSaved = answer {
+      #expect(app.flow.handle(.retry(attempt)) == [.confirm(attempt)])
+    }
+    #expect(app.flow.handle(.retry(attempt)).isEmpty)
+
+    // The engine can exit before its reply or the follow-up read arrives.
+    var exiting = app
+    #expect(exiting.engine.confirm(attempt.current) == .confirmed)
+    var reread = exiting
+    reread.read()
+    reread.send(.confirm(.confirmed, attempt: attempt))
+    reread.read()
+    #expect(reread.told == [.confirmed] && !reread.flow.needsExitState)
+    let exit = exiting.engine.stop()
+    exiting.send(.exited(exit, stop: .requested, androidRan: true, state: exiting.engine.state))
+    exiting.read()
+    #expect(exiting.told == [.confirmed] && exiting.flow.waiting == nil)
+    #expect(exiting.starts == 1 && exiting.reverts == 0)
+
+    // A disk folder can disappear and return while the same engine is running.
+    let damaged = InstanceSnapshot(
+      folder: app.snapshot.folder, record: app.record,
+      state: try InstanceState(line: "state=damaged reason=disks held=yes"),
+      engine: app.snapshot.engine, developerEngine: false)
+    app.send(.read(damaged))
+    #expect(app.flow.attempt == nil && app.flow.needsExitState)
+    var saved = app
+    #expect(saved.engine.confirm(attempt.current) == .confirmed)
+    let stopped = saved.engine.stop()
+    saved.send(.exited(stopped, stop: .requested, androidRan: true, state: saved.engine.state))
+    #expect(saved.told == [.confirmed] && !saved.flow.needsExitState)
+    if answer != .noReply {
+      #expect(app.flow.handle(.confirm(.noReply, attempt: attempt)) == [.readState])
+      app.send(.read(damaged))
+    }
+    app.read()
+    app.answer(second.android.fingerprint)
+    #expect(app.flow.stage(sinceStart: nil) == .unanswered)
+    #expect(app.confirms == 0 && app.engine.deleted.isEmpty)
+  }
+
+  @Test(arguments: [false, true])
+  func aReplyCanBeLostWhileTheReleaseNoteIsMissing(retry: Bool) throws {
+    var app = Harness()
+    let attempt = try beginConfirmation(in: &app)
+    if retry {
+      _ = app.flow.handle(.confirm(.notSaved(reason: "full"), attempt: attempt))
+      #expect(app.flow.handle(.retry(attempt)) == [.confirm(attempt)])
+    }
+    app.record.waiting = nil
+    app.read()
+    var restored = app
+    restored.read(known: [second])
+    restored.answer(second.android.fingerprint)
+    #expect(restored.confirms == 0 && restored.engine.deleted.isEmpty)
+    restored.send(.confirm(.noReply, attempt: attempt))
+    #expect(restored.flow.stage(sinceStart: nil) == .unanswered)
+    app.send(.confirm(.noReply, attempt: attempt))
+    app.read(known: [second])
+    app.answer(second.android.fingerprint)
+    #expect(app.flow.stage(sinceStart: nil) == .unanswered)
+    #expect(app.confirms == 0 && app.engine.deleted.isEmpty)
+  }
+
+  @Test func aConfirmationCannotFollowAnotherDiskOrLabel() throws {
+    var app = Harness()
+    let old = try beginConfirmation(in: &app)
+    let current = try #require(app.engine.state.current)
+    for disks in [
+      InstanceState.Disks(number: current.number, label: "later", vbmeta: nil),
+      InstanceState.Disks(number: current.number + 1, label: current.label, vbmeta: nil),
+      InstanceState.Disks(number: current.number, label: current.label, vbmeta: "other"),
+    ] {
+      var changed = app
+      let saved = InstanceState(kind: .confirmed, current: disks)
+      let exit = changed.engine.stop()
+      changed.send(.exited(exit, stop: .requested, androidRan: true, state: saved))
+      #expect(changed.told.isEmpty && !changed.flow.needsExitState)
+
+      changed = app
+      let pending = InstanceState(kind: .pending, current: disks, previous: app.engine.state.previous)
+      changed.send(.read(InstanceSnapshot(
+        folder: app.snapshot.folder, record: app.record, state: pending,
+        engine: app.snapshot.engine, developerEngine: false)))
+      #expect(changed.flow.handle(.confirm(.noReply, attempt: old)).isEmpty)
+      #expect(changed.flow.handle(.confirm(.confirmed, attempt: old)).isEmpty)
+      #expect(changed.flow.waiting?.confirm == .notSent && changed.told.isEmpty)
+    }
+  }
+
+  @Test func theManifestResolvesASuccessWithoutAReleaseRecord() throws {
+    var app = Harness()
+    let attempt = try beginConfirmation(in: &app)
+    app.record.waiting = nil
+    app.read()
+    #expect(app.flow.handle(.confirm(.confirmed, attempt: attempt)) == [.readState])
+    app.read(known: [second])
+    app.answer(second.android.fingerprint)
+    #expect(app.told.isEmpty && app.confirms == 0 && app.engine.deleted.isEmpty)
+    #expect(app.engine.confirm(attempt.current) == .confirmed)
+    app.read()
+    app.read()
+    #expect(app.told == [.confirmed] && !app.flow.needsExitState)
+  }
+
+  @Test func aRetryThatNeverLeftCanResumeAfterTheRecordReturns() throws {
+    var app = Harness()
+    let attempt = try beginConfirmation(in: &app)
+    app.record.waiting = nil
+    app.read()
+    app.send(.confirm(.cannotConnect, attempt: attempt))
+    app.read(known: [second])
+    app.answer(second.android.fingerprint)
+    #expect(app.told == [.confirmed] && app.confirms == 1)
+  }
+
   @Test func aLostReplyAloneCannotConfirmOrRevertAnUpdate() throws {
     var app = Harness()
     let attempt = try beginConfirmation(in: &app)
@@ -517,6 +641,7 @@ struct UpdateFlowTests {
     let refused = UpdateFlow.Event.confirm(.notSaved(reason: "full"), attempt: attempt)
     #expect(
       app.flow.handle(refused) == [.tell(.confirmNotSaved(reason: "full")), .confirmAgain(attempt)])
+    #expect(app.flow.handle(.retry(attempt)) == [.confirm(attempt)])
     #expect(app.engine.confirm(attempt.current) == .confirmed)
     app.send(.confirm(.noReply, attempt: attempt))
     #expect(app.flow.waiting == nil && app.told == [.confirmed])
@@ -531,6 +656,7 @@ struct UpdateFlowTests {
     for _ in 0..<2 {
       #expect(app.flow.handle(.confirm(failed, attempt: attempt)) == [.confirmAgain(attempt)])
       #expect(app.flow.stage(sinceStart: nil) == .unanswered)
+      #expect(app.flow.handle(.retry(attempt)) == [.confirm(attempt)])
     }
     app.send(.confirm(app.engine.confirm(attempt.current), attempt: attempt))
     #expect(app.told == [.confirmed] && app.flow.waiting == nil)
@@ -679,6 +805,7 @@ struct UpdateFlowTests {
     app.record.waiting = nil
     app.read()
     #expect(app.flow.attempt == nil && app.flow.waiting?.confirm == .notSent)
+    #expect(app.flow.handle(.retry(attempt)).isEmpty)
     app.send(.answered(fingerprint: second.android.fingerprint, attempt: attempt))
     app.send(.confirm(.confirmed, attempt: attempt))
     #expect(app.engine.deleted.isEmpty && app.told.isEmpty && app.flow.waiting?.expected == nil)

@@ -115,6 +115,8 @@ public struct UpdateFlow: Equatable, Sendable {
     case milestone(BootMilestones)
     /// The guest service answered `image.info`.
     case answered(fingerprint: String, attempt: Attempt)
+    /// The delay ended. A retry may no longer belong to the running release.
+    case retry(Attempt)
     case confirm(ConfirmAnswer, attempt: Attempt)
     /// A nil stop means the engine ended on its own.
     /// `state` is what the engine says afterwards.
@@ -133,6 +135,13 @@ public struct UpdateFlow: Equatable, Sendable {
 
   public private(set) var waiting: Waiting?
   private var boot: UUID?
+  // The disk record can disappear between sending a command and learning its result.
+  private struct Confirmation: Equatable, Sendable {
+    let request: Attempt
+    var unanswered: Bool = false
+  }
+  private var confirmation: Confirmation?
+  package var needsExitState: Bool { waiting != nil || confirmation != nil || replaced }
   private var retriedData = false
   private var replaced = false
   public var running: Bool { boot != nil }
@@ -157,9 +166,12 @@ public struct UpdateFlow: Equatable, Sendable {
       // A read started before Go Back can finish during the stop. Keep the
       // pending disks until the exit checks which release to restart.
       if running && (isGoingBack || replaced) { return [] }
-      let recovered =
-        running && waiting?.confirm == .unanswered
-        && snapshot.state.kind == .confirmed && snapshot.state.current == waiting?.disks
+      let recovered = savedConfirmation(snapshot.state)
+      if snapshot.state.kind == .confirmed || (snapshot.state.kind == .pending
+        && snapshot.state.current != confirmation?.request.disks)
+      {
+        confirmation = nil
+      }
       follow(snapshot.state, expected: snapshot.pendingFingerprint)
       waiting?.previousTooOld = snapshot.confirmedBelowMinimum
       waiting?.supportsGuardedRevert = snapshot.engine.contains(EngineWord.guardedRevert)
@@ -167,6 +179,7 @@ public struct UpdateFlow: Equatable, Sendable {
 
     case .started(let token):
       boot = token
+      confirmation = nil
       retriedData = false
       replaced = false
       question = nil
@@ -190,28 +203,48 @@ public struct UpdateFlow: Equatable, Sendable {
         return []
       }
       waiting?.otherAnswer = nil
+      confirmation = Confirmation(request: request)
       waiting?.confirm = .sent
       return [.confirm(request)]
 
-    case .confirm(let answer, let request):
-      guard request == attempt, let update = waiting else { return [] }
+    case .retry(let request):
+      guard request == attempt, confirmation == nil, let update = waiting else { return [] }
       switch update.confirm {
-      case .sent, .waitingForStart, .notSaved, .cannotConnect: break
-      case .notSent, .cannotConfirm, .refused, .unanswered: return []
+      case .waitingForStart, .notSaved, .cannotConnect:
+        confirmation = Confirmation(request: request)
+        return [.confirm(request)]
+      default: return []
       }
+
+    case .confirm(let answer, let request):
+      guard let sent = confirmation, request == sent.request, request.boot == boot,
+        !sent.unanswered, !isGoingBack, !replaced else { return [] }
+      confirmation = nil
       switch answer {
-      case .confirmed:
+      case .confirmed where request == attempt:
         waiting = nil
         restarted = false
         return [.tell(.confirmed), .readState]
+      case .confirmed, .noReply:
+        // The reply or the release record went missing. Only the manifest
+        // can resolve this command until the next boot.
+        confirmation = Confirmation(request: request, unanswered: true)
+        if waiting?.disks == request.disks { waiting?.confirm = .unanswered }
+        return [.readState]
+      case .replaced:
+        replaced = true
+        return [.stopForReplacement]
+      case _ where request != attempt:
+        if waiting?.disks == request.disks { waiting?.confirm = .notSent }
+        return []
       case .notSaved(let reason):
         var tries = 1
-        if case .notSaved(_, let before) = update.confirm { tries = before + 1 }
+        if case .notSaved(_, let before) = waiting?.confirm { tries = before + 1 }
         waiting?.confirm = .notSaved(reason: reason, tries: tries)
         let again = Action.confirmAgain(request)
         return tries == 1 ? [.tell(.confirmNotSaved(reason: reason)), again] : [again]
       case .notStarted:
-        if case .waitingForStart = update.confirm { return [.confirmAgain(request)] }
+        if case .waitingForStart = waiting?.confirm { return [.confirmAgain(request)] }
         waiting?.confirm = .waitingForStart(since: now)
         return [.confirmAgain(request)]
       case .noDataMilestone:
@@ -224,15 +257,9 @@ public struct UpdateFlow: Equatable, Sendable {
         retriedData = true
         waiting?.confirm = .waitingForStart(since: now)
         return [.confirmAgain(request)]
-      case .replaced:
-        replaced = true
-        return [.stopForReplacement]
       case .cannotConnect:
         waiting?.confirm = .cannotConnect
         return [.confirmAgain(request)]
-      case .noReply:
-        waiting?.confirm = .unanswered
-        return [.readState]
       case .otherDisks:
         waiting?.confirm = .notSent
         return [.readState]
@@ -242,6 +269,8 @@ public struct UpdateFlow: Equatable, Sendable {
       }
 
     case .exited(let refusal, let stop, let androidRan, let state):
+      let recovered = savedConfirmation(state)
+      confirmation = nil
       boot = nil
       if replaced || stop == .replaced {
         self = UpdateFlow()
@@ -253,6 +282,10 @@ public struct UpdateFlow: Equatable, Sendable {
         // The engine saved a confirmation while we were stopping it.
         self = UpdateFlow()
         return [.tell(.tooLate), .start]
+      }
+      if recovered {
+        self = UpdateFlow()
+        return [.tell(.confirmed)]
       }
       if let state, state.kind == .pending, state.current != waiting?.disks {
         // This exit belongs to the previous disks. Never retry or undo a later update.
@@ -366,6 +399,11 @@ public struct UpdateFlow: Equatable, Sendable {
     }
   }
 
+  private func savedConfirmation(_ state: InstanceState?) -> Bool {
+    guard let request = confirmation?.request, request.boot == boot else { return false }
+    return state?.kind == .confirmed && state?.current == request.disks
+  }
+
   private mutating func failedStart(_ update: Waiting, message: String? = nil) -> [Action] {
     let failure = message.map { Action.tell(.connectionFailed($0)) }
     if update.attempts <= 1, !restarted {
@@ -389,12 +427,17 @@ public struct UpdateFlow: Equatable, Sendable {
       if waiting?.expected != expected {
         waiting?.expected = expected
         waiting?.otherAnswer = nil
-        if waiting?.confirm != .unanswered { waiting?.confirm = .notSent }
+        waiting?.confirm = .notSent
       }
     } else {
       waiting = Waiting(disks: current, previous: state.previous, attempts: state.attempts, expected: expected)
       question = nil
       restarted = false
+    }
+    if let confirmation, confirmation.request.boot == boot, confirmation.request.disks == current,
+      waiting?.confirm == .notSent
+    {
+      waiting?.confirm = confirmation.unanswered ? .unanswered : .sent
     }
   }
 }

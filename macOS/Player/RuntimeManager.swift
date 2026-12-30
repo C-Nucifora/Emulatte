@@ -1936,7 +1936,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     let refusal = EngineRefusal(status: status, lastError: lastError)
     // An update that waits decides what follows a failed start. See UpdateFlow.
     let ownedEngine = ownsEngine
-    let updating = updates.isWaiting && ownedEngine
+    let updating = updates.flow.needsExitState && ownedEngine
     let stop = onTermination == nil ? stopReason : .quit
     let androidRan = record != nil || updates.milestones.contains(.start)
     // The connection can close before the renderer reports why startup failed.

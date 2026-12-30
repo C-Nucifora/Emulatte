@@ -257,7 +257,7 @@ final class InstanceUpdates: ObservableObject {
     bootStarted = nil
     milestones = []
     cancelRead()
-    if !isWaiting { flow = UpdateFlow() }
+    if !flow.needsExitState { flow = UpdateFlow() }
   }
 
   /// The engine ended. `usual` is what the app would say about that exit code
@@ -348,11 +348,8 @@ final class InstanceUpdates: ObservableObject {
       case .confirmAgain(let attempt):
         Task { [weak self] in
           try? await Task.sleep(for: UpdateFlow.confirmRetry)
-          guard let self, let status = self.flow.waiting?.confirm else { return }
-          switch status {
-          case .notSaved, .cannotConnect, .waitingForStart: self.confirm(attempt)
-          default: break
-          }
+          guard let self, !Task.isCancelled, self.boot != nil else { return }
+          self.perform(self.flow.handle(.retry(attempt)))
         }
       case .readState: refresh()
       case .ask(let question): ask(question)
@@ -378,8 +375,15 @@ final class InstanceUpdates: ObservableObject {
     else { return }
     confirming?.cancel()
     confirming = Task { [weak self, route = plan.route, log = plan.log] in
-      guard !Task.isCancelled, self?.flow.attempt == attempt, self?.session.hasControl == true
-      else { return }
+      guard !Task.isCancelled else { return }
+      guard self?.flow.attempt == attempt, self?.session.hasControl == true else {
+        // The release record or connection changed before the command was sent.
+        if let self {
+          self.confirming = nil
+          self.perform(self.flow.handle(.confirm(.cannotConnect, attempt: attempt)))
+        }
+        return
+      }
       let answer: ConfirmAnswer
       do {
         // A dropped reply must leave pause, resume and shutdown on a working connection.
