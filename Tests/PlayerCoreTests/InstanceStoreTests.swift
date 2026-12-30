@@ -1095,6 +1095,7 @@ struct InstanceStoreTests {
       try Data(repeating: 7, count: 1 << 20).write(to: disk)
       let handle = try FileHandle(forWritingTo: disk)
       try handle.truncate(atOffset: 64 << 20)
+      try handle.synchronize()
       try handle.close()
       // Compression and delayed allocation can use less than the bytes written.
       var info = stat()
@@ -1104,7 +1105,12 @@ struct InstanceStoreTests {
       let size = InstanceStore.allocatedBytes(folder)
       #expect(size >= allocated && size < 8 << 20)
       let contents = InstanceStore.contents(of: folder)
-      #expect(contents.map(\.name) == ["disks-1", "Instance.json"])
+      // A compressed disk can occupy as few blocks as the settings file.
+      #expect(contents.map(\.name).sorted() == ["Instance.json", "disks-1"])
+      let largest = try #require(contents.first)
+      let smallest = try #require(contents.last)
+      #expect(largest.bytes >= smallest.bytes)
+      if largest.bytes == smallest.bytes { #expect(largest.name < smallest.name) }
       let summary = InstanceStore.summary(of: folder)
       #expect(summary.contains("disks-1 (") && summary.contains("Instance.json ("))
       #expect(InstanceStore.summary(of: folder, limit: 1).contains("1 more"))
