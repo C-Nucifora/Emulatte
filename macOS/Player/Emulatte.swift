@@ -125,13 +125,15 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
     model.notifications.removeLeftoversAtLaunch(
       holdsLauncherLock: model.launcherLock != nil, managedElsewhere: SessionLock.isTaken)
     let session = model.session
+    // Finder can deliver files before the library has a bringForward callback.
+    let openedFiles = !model.packages.isEmpty
     // A Dock launch waits for the helper's scoped request. Starting here too
     // could repeat a failed boot before the helper has registered.
     if CommandLine.arguments.contains("--wake") {
-      if !session.settings.isConfigured { showLibrary() }
+      if openedFiles || !session.settings.isConfigured { showLibrary() }
       return
     }
-    if !BackgroundLogin.launchedAtLogin { showLibrary() }
+    if openedFiles || !BackgroundLogin.launchedAtLogin { showLibrary() }
     session.background.handle(.prepare, session: session)
   }
 
