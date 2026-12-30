@@ -401,6 +401,42 @@ struct InstallTests {
     }
   }
 
+  enum CurrentEntry: CaseIterable { case absent, directory, file }
+
+  @Test(arguments: CurrentEntry.allCases)
+  func cancellingBeforeTheRenamePreservesTheCurrentEntry(_ entry: CurrentEntry) async throws {
+    let fixture = try Fixture()
+    let storage = Storage(root: fixture.storeRoot)
+    let fd = try storage.lock()
+    defer { storage.unlock(fd) }
+    try storage.prepare()
+    switch entry {
+    case .absent: break
+    case .directory:
+      try FileManager.default.createDirectory(at: storage.current, withIntermediateDirectories: false)
+      try Data([1]).write(to: storage.current.appending(path: "old"))
+    case .file:
+      try Data([1]).write(to: storage.current)
+    }
+    try Data([2]).write(to: storage.stage.appending(path: "new"))
+
+    // Cancel after assembly, at the point where an install publishes the staged images.
+    let publication = Task {
+      withUnsafeCurrentTask { $0?.cancel() }
+      try storage.publish(rootFD: fd)
+    }
+    await #expect(throws: CancellationError.self) { try await publication.value }
+    #expect(try Data(contentsOf: storage.stage.appending(path: "new")) == Data([2]))
+    switch entry {
+    case .absent:
+      #expect(!FileManager.default.fileExists(atPath: storage.current.path))
+    case .directory:
+      #expect(try Data(contentsOf: storage.current.appending(path: "old")) == Data([1]))
+    case .file:
+      #expect(try Data(contentsOf: storage.current) == Data([1]))
+    }
+  }
+
   @Test func failedDirectorySyncReportsTheCompletedSwap() throws {
     let fixture = try Fixture()
     let storage = Storage(root: fixture.storeRoot)

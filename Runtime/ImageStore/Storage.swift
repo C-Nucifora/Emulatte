@@ -400,9 +400,12 @@ struct Storage {
       if info.st_mode & S_IFMT == S_IFDIR {
         flags = RENAME_SWAP
       } else {
-        try remove(current)
+        try Task.checkCancellation()
+        // A directory that appeared since lstat must never be removed recursively.
+        guard unlink(current.path) == 0 || errno == ENOENT else { throw writeFailure() }
       }
     }
+    try Task.checkCancellation()
     guard renamex_np(stage.path, current.path, UInt32(flags)) == 0 else {
       throw writeFailure()
     }
