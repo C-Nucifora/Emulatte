@@ -7,8 +7,11 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
+import java.util.function.Predicate;
 
 /** Decides what one watch may mirror. Has no Android types, so the host tests can run it. */
 final class NotificationMirror {
@@ -82,8 +85,10 @@ final class NotificationMirror {
         }
     }
 
+    private static final AtomicLong sStartOrder = new AtomicLong();
     private final LongSupplier mClock;
     private final Map<String, Allowance> mAllowances = new HashMap<>();
+    private long mStartOrder;
     private long mSince = Long.MAX_VALUE;
     private final Map<String, Post> mPending = new LinkedHashMap<>();
     private final Map<String, Sent> mSent = new HashMap<>();
@@ -157,7 +162,25 @@ final class NotificationMirror {
         return visibility == VISIBILITY_PUBLIC || visibility == VISIBILITY_NO_OVERRIDE;
     }
 
-    synchronized void reset(boolean accepting) {
+    static long beforeLockCheck() {
+        return sStartOrder.get();
+    }
+
+    /** A slow lock query must not clear a watch started or unlocked while it ran. */
+    synchronized void pause(long check) {
+        if (mSince != Long.MAX_VALUE && mStartOrder <= check) {
+            reset(false);
+        }
+    }
+
+    /** A watch disconnected during its first lock check must never announce ready. */
+    synchronized boolean reset(boolean accepting) {
+        if (mDisconnected) {
+            return false;
+        }
+        if (accepting) {
+            mStartOrder = sStartOrder.incrementAndGet();
+        }
         mSince = accepting ? System.currentTimeMillis() : Long.MAX_VALUE;
         mRankingChanged = false;
         mPending.clear();
@@ -166,6 +189,7 @@ final class NotificationMirror {
         }
         mSent.clear();
         notifyAll();
+        return true;
     }
 
     synchronized void disconnect() {
@@ -239,25 +263,36 @@ final class NotificationMirror {
         retract(review.key());
     }
 
-    synchronized void rankingChanged() {
-        if (!mSent.isEmpty() || !mPending.isEmpty()) {
-            mRankingChanged = true;
-            notifyAll();
+    private Set<String> keys() {
+        var keys = new HashSet<>(mSent.keySet());
+        keys.addAll(mPending.keySet());
+        return keys;
+    }
+
+    synchronized void rankingChanged(Predicate<String> visible) {
+        if (mSent.isEmpty() && mPending.isEmpty()) {
+            return;
         }
+        // Android can restore visibility before the watch reads the latest ranking.
+        for (String key : keys()) {
+            if (!visible.test(key)) {
+                update(key, null);
+            }
+        }
+        mRankingChanged = !mSent.isEmpty() || !mPending.isEmpty();
+        notifyAll();
     }
 
     /** Recheck queued posts too, so restoring visibility cannot replay a hidden update. */
     synchronized Review[] refresh() {
         if (mSince == Long.MAX_VALUE) {
-            mSince = System.currentTimeMillis();
+            reset(true);
         }
         if (!mRankingChanged) {
             return new Review[0];
         }
         mRankingChanged = false;
-        var keys = new HashSet<>(mSent.keySet());
-        keys.addAll(mPending.keySet());
-        return keys.stream().map(key -> new Review(key, mPending.get(key))).toArray(Review[]::new);
+        return keys().stream().map(key -> new Review(key, mPending.get(key))).toArray(Review[]::new);
     }
 
     /** Waits once if idle, then returns null so the caller can recheck access. */

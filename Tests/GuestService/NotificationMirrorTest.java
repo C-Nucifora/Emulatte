@@ -131,7 +131,7 @@ final class NotificationMirrorTest {
             mirror.update("a", second);
             check(!mirror.commit("a", first, "id-a", true));
 
-            mirror.rankingChanged();
+            mirror.rankingChanged(key -> true);
             check(!mirror.commit("a", second, "id-a", true));
             mirror.refresh();
             check(mirror.commit("a", second, "id-a", true));
@@ -149,7 +149,7 @@ final class NotificationMirrorTest {
             NotificationMirror mirror = unlocked();
             send(mirror, "a", "id-a");
             check(mirror.refresh().length == 0);
-            mirror.rankingChanged();
+            mirror.rankingChanged(key -> true);
             var reviews = mirror.refresh();
             check(reviews.length == 1 && reviews[0].key().equals("a"));
             check(mirror.refresh().length == 0);
@@ -161,19 +161,36 @@ final class NotificationMirrorTest {
             send(mirror, "a", "id-a");
             mirror.update("a", post(FRESH));
             mirror.update("b", post(FRESH));
-            mirror.rankingChanged();
+            mirror.rankingChanged(key -> true);
             for (var review : mirror.refresh()) {
                 mirror.retract(review);
             }
             removed(mirror, "id-a");
-            mirror.rankingChanged();
+            mirror.rankingChanged(key -> true);
             mirror.refresh();
             idle(mirror);
+        });
+        test("ranking: a slow watch cannot skip a hidden interval", () -> {
+            NotificationMirror mirror = unlocked();
+            send(mirror, "a", "id-a");
+            NotificationMirror.Post pending = post(FRESH);
+            mirror.update("a", pending);
+            mirror.update("b", post(FRESH));
+            mirror.update("c", post(FRESH));
+            mirror.rankingChanged(key -> key.equals("c"));
+            mirror.rankingChanged(key -> true);
+            mirror.refresh();
+            check(!mirror.commit("a", pending, "id-a", true));
+            removed(mirror, "id-a");
+            check(mirror.next(1).key().equals("c"));
+            mirror.update("c", null);
+            idle(mirror);
+            send(mirror, "a", "new-id");
         });
         test("ranking: a new public post survives an older visibility check", () -> {
             NotificationMirror mirror = unlocked();
             mirror.update("a", post(FRESH));
-            mirror.rankingChanged();
+            mirror.rankingChanged(key -> true);
             var review = mirror.refresh()[0];
             NotificationMirror.Post fresh = post(FRESH);
             mirror.update("a", fresh);
@@ -197,6 +214,23 @@ final class NotificationMirrorTest {
             idle(mirror);
             send(mirror, "new", "id-new");
         });
+        test("lock: a late check clears only watches active when it began", () -> {
+            NotificationMirror first = unlocked();
+            NotificationMirror second = unlocked();
+            send(first, "a", "first");
+            send(second, "a", "second");
+            long check = NotificationMirror.beforeLockCheck();
+            first.reset(true);
+            removed(first, "first");
+            send(first, "a", "fresh");
+            first.pause(check);
+            second.pause(check);
+            removed(second, "second");
+            check(!second.accepts(FRESH));
+            idle(first);
+            first.update("a", null);
+            removed(first, "fresh");
+        });
         test("disconnect: everything is dropped and later alerts are refused", () -> {
             NotificationMirror mirror = unlocked();
             send(mirror, "a", "id-a");
@@ -207,7 +241,7 @@ final class NotificationMirrorTest {
             mirror.disconnect();
             check(mirror.disconnected());
             check(!mirror.commit("c", pending, "id-c", true));
-            mirror.reset(true);
+            check(!mirror.reset(true));
             check(!mirror.accepts(FRESH));
             mirror.update("d", post(FRESH));
             idle(mirror);

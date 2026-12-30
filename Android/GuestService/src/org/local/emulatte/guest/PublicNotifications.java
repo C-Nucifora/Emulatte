@@ -256,9 +256,10 @@ public final class PublicNotifications extends NotificationListenerService {
         NotificationMirror.Post post = null;
         for (Watch watch : mWatches) {
             if (watch.mMirror.accepts(sbn.getPostTime())) {
-                if (unlocked(this)) {
-                    post = publicPost(sbn, rankings);
+                if (!checkUnlocked(this)) {
+                    return;
                 }
+                post = publicPost(sbn, rankings);
                 break;
             }
         }
@@ -277,7 +278,7 @@ public final class PublicNotifications extends NotificationListenerService {
     @Override
     public void onNotificationRankingUpdate(RankingMap rankings) {
         for (Watch watch : mWatches) {
-            watch.mMirror.rankingChanged();
+            watch.mMirror.rankingChanged(key -> visible(key, rankings));
         }
     }
 
@@ -329,8 +330,16 @@ public final class PublicNotifications extends NotificationListenerService {
         }
     }
 
-    private static boolean unlocked(Context context) {
-        return GuestApplication.sharingAllowed(context);
+    private boolean checkUnlocked(Context context) {
+        long check = NotificationMirror.beforeLockCheck();
+        if (GuestApplication.sharingAllowed(context)) {
+            return true;
+        }
+        // Another watch can miss a brief lock while looking up a package or waiting to send.
+        for (Watch watch : mWatches) {
+            watch.mMirror.pause(check);
+        }
+        return false;
     }
 
     private static String label(Context context, String packageName) {
@@ -413,16 +422,17 @@ public final class PublicNotifications extends NotificationListenerService {
                         }
                         throw e;
                     }
-                    boolean active = unlocked(context);
+                    boolean active = listener.checkUnlocked(context);
                     if (!ready) {
-                        mMirror.reset(active);
+                        // Android may have rebound the same listener during the lock check.
+                        if (listener != sListener || !mMirror.reset(active)) {
+                            continue;
+                        }
                         Wire.writeReply(out, event("ready").toString());
                         ready = true;
                     }
                     if (active) {
                         refresh(listener);
-                    } else {
-                        mMirror.reset(false);
                     }
                     sendNext(context, listener, out);
                 }
@@ -455,7 +465,10 @@ public final class PublicNotifications extends NotificationListenerService {
                     .put("label", label(context, post.packageName()))
                     .put("title", post.title()).put("text", post.text()).toString();
             requireAccess(context);
-            boolean allowed = unlocked(context) && visible(next.key(), listener.getCurrentRanking());
+            if (!listener.checkUnlocked(context)) {
+                return;
+            }
+            boolean allowed = visible(next.key(), listener.getCurrentRanking());
             synchronized (mMirror) {
                 if (sListener != listener || !mMirror.commit(next.key(), post, id, allowed)) {
                     return;
