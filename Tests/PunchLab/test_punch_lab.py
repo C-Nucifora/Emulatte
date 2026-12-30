@@ -803,7 +803,7 @@ class ScanSetupTests(unittest.TestCase):
             else:
                 here.scan()
                 here.note.assert_called_once_with("scanned /data", mount="read-only", result="clean")
-                self.assertIn("$ fsck.f2fs --dry-run /dev/block/dm-1", (path / "fsck.log").read_text())
+                self.assertIn(ScanTests.BOTH, (path / "fsck.log").read_text())
             steps = [line.rstrip() for line in (path / "scan-steps").read_text().splitlines()]
             self.assertFalse(any("losetup" in s for s in steps))
             return steps
@@ -967,9 +967,11 @@ class PunchCheckTests(unittest.TestCase):
 
     def test_discard_and_punch_errors_fail_at_once(self):
         for name in ("discard_rejected", "discard_errors", "punch_errors", "punch_unsupported"):
-            why, looks, _ = self.wait(lambda at: 4096, **{name: 1})
-            self.assertIn("failed", why)
-            self.assertEqual(looks, [0])
+            for punched in (0, 4096):
+                with self.subTest(counter=name, punched=punched):
+                    why, looks, _ = self.wait(lambda at: punched, **{name: 1})
+                    self.assertIn("discards failed" if name.startswith("discard") else "punches failed", why)
+                    self.assertEqual(looks, [0])
 
 
 class MeterTests(unittest.TestCase):
