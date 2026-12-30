@@ -9,8 +9,12 @@ import Foundation
 struct TouchMapping {
   let video: CGRect
   private let center: CGPoint
+  private let source: CGSize
+  private let span: CGFloat
 
   init(source: CGSize, bounds: CGRect) {
+    self.source = source
+    span = min(bounds.width * source.height, bounds.height * source.width)
     center = CGPoint(x: bounds.midX, y: bounds.midY)
     guard source.width > 0, source.height > 0 else {
       video = .zero
@@ -30,10 +34,11 @@ struct TouchMapping {
   /// outside the display to its nearest edge.
   func contact(id: UInt32, at point: CGPoint) -> TouchContact? {
     guard !video.isEmpty else { return nil }
-    // Subtract the view center first so a fractional inset cannot shift a centered
-    // click. Divide last to keep other half steps on the engine's rounding boundary.
-    let x = (point.x - center.x) + video.width / 2
-    let y = (center.y - point.y) + video.height / 2
-    return TouchContact(id: id, x: x / video.width, y: y / video.height)
+    // The fitted width times the source height equals the fitted height times
+    // the source width. Use that common span so rounding a fractional fit
+    // cannot move a click just below the engine's half step.
+    let x = (point.x - center.x) * source.height + span / 2
+    let y = (center.y - point.y) * source.width + span / 2
+    return TouchContact(id: id, x: x / span, y: y / span)
   }
 }

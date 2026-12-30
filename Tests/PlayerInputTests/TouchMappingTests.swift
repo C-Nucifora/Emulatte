@@ -102,6 +102,19 @@
       }
     }
 
+    @Test func fractionalLetterboxingPreservesHalfStepsOnBothAxes() throws {
+      // The long side fits into 2576/3 points. A click 368 points before its
+      // center lands at 1/14 of the picture, or exactly 2340.5 engine units.
+      let wide = TouchMapping(
+        source: CGSize(width: 1120, height: 840),
+        bounds: CGRect(x: 0, y: 0, width: 1200, height: 644))
+      let tall = TouchMapping(
+        source: CGSize(width: 840, height: 1120),
+        bounds: CGRect(x: 0, y: 0, width: 644, height: 1200))
+      #expect(try touch(CGPoint(x: 232, y: 322), in: wide) == "touch 3 1:2341:16384")
+      #expect(try touch(CGPoint(x: 322, y: 968), in: tall) == "touch 3 1:16384:2341")
+    }
+
     @Test func draggingIntoTheBarsStaysOnTheNearestEdge() throws {
       let sides = layouts[2]
       #expect(try touch(CGPoint(x: 100, y: 200), in: sides) == "touch 3 1:0:16384")
