@@ -1,6 +1,8 @@
 """Synthetic speaker submissions. No VM, Android SDK, sound card or external packages."""
 
 from array import array
+from contextlib import contextmanager, nullcontext
+from itertools import count
 from math import pi, sin
 from pathlib import Path
 import signal
@@ -209,6 +211,82 @@ signal.pause()
                 finally:
                     release.set()
                     child.kill()
+
+
+class SpeakerLogTests(unittest.TestCase):
+    startup = "[vmm] sound: playback startup period-ms 21 drops no-queue 0 full 0 enqueue-error "
+
+    def measure(self, shutdown="", *, boot="", late="", abnormal=False, damaged=False):
+        @contextmanager
+        def engine(root, returning, info, *, extra_env, on_start):
+            self.env = extra_env
+            info["image"] = {}
+            Path(extra_env["AVO_VMM_OUTPUT_WAV"]).touch()
+            self.log = (root / "engine.log").open("w")
+            self.addCleanup(self.log.close)
+            self.log.write("[vmm] recording speaker audio (AVO_VMM_MUTE=1) to speaker.wav\n" + boot)
+            self.log.flush()
+            child = Mock()
+            on_start(child)
+            yield child, None, None
+            self.log.write(shutdown)
+            self.log.flush()
+            if abnormal:
+                raise ValueError("Engine did not shut down normally (exit 7)")
+
+        def analyse(path, events):
+            if late:
+                print(late, file=self.log, flush=True)
+            if damaged:
+                raise ValueError("Missing opening marker")
+            return {"continuous_frames": 2880000}
+
+        device = Mock(return_value="Success\nStatus: ok\nvolume is 15 in range [0..15]")
+        with tempfile.TemporaryDirectory() as tmp, patch("audio.mac_output_muted", return_value=True), \
+                patch("audio.private_adb", return_value=nullcontext((device, 5555))), \
+                patch("audio.connect"), patch("audio.command", return_value="output-gain"), \
+                patch("audio.time.monotonic_ns", side_effect=count(0, 80 * SECOND)), \
+                patch("audio.analyse", side_effect=analyse) as self.analyse:
+            self.lab = AudioLab(Mock(output=Path(tmp), bundle=Path(tmp)))
+            self.lab.report["features"] = ["output-gain"]
+            self.lab.engine = engine
+            self.lab.alone = Mock()
+            self.lab.measure_all()
+
+    def test_timing_is_requested_but_optional(self):
+        self.measure()
+        self.assertEqual(self.env.get("AVO_VMM_SOUND_TIMING"), "1")
+        self.assertEqual(self.lab.report["audio"]["continuous_frames"], 2880000)
+
+    def test_only_explicit_rejections_since_the_tone_request_fail(self):
+        for log in (self.startup + "0 other 1 drained -", "guest: " + self.startup + "1",
+                    "[vmm] sound: playback caught up enqueue-error 2", self.startup + "3ms"):
+            with self.subTest(log=log):
+                self.measure(log, boot="Booting…\n" + self.startup + "2\n")
+                self.assertIn("audio", self.lab.report)
+        for message in ("output WAV failed", "no audio output on the Mac"):
+            with self.assertRaisesRegex(ValueError, message):
+                self.measure(boot=message + "\n")
+
+    def test_duplicate_startups_cannot_hide_a_rejection_or_a_bad_recording(self):
+        bad, good = self.startup + "12 other 0", self.startup + "0"
+        with self.assertRaisesRegex(ValueError, "enqueue-error 12") as failure:
+            self.measure("\n".join((good, bad, bad, good)), damaged=True)
+        self.assertEqual(str(failure.exception).count(bad), 1)
+        self.assertIn("Missing opening marker", str(failure.exception))
+        self.assertNotIn("audio", self.lab.report)
+
+    def test_late_rejection_prevents_a_success_report(self):
+        for before, after in ((self.startup + "1", ""), ("", self.startup + "1"), (self.startup, "1 other 0")):
+            with self.subTest(before=before):
+                with self.assertRaisesRegex(ValueError, "enqueue-error 1"):
+                    self.measure(before, late=after)
+                self.assertNotIn("audio", self.lab.report)
+
+    def test_abnormal_shutdown_takes_precedence(self):
+        with self.assertRaisesRegex(ValueError, "did not shut down normally"):
+            self.measure(self.startup + "1", abnormal=True)
+        self.analyse.assert_not_called()
 
 
 class SpeakerTests(unittest.TestCase):

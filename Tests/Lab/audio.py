@@ -212,6 +212,20 @@ def media_volume(device):
     return int(maximum)
 
 
+def engine_errors(path, request_offset):
+    """Capture errors affect the whole WAV. Ignore startup reports from guest boot."""
+    errors = []
+    with path.open("rb") as log:
+        for raw in log:
+            line = raw.decode(errors="replace").rstrip()
+            if ("output WAV" in line or "no audio output on the Mac" in line
+                    or (line.startswith("[vmm] sound: playback startup ")
+                        and log.tell() - len(raw) >= request_offset
+                        and re.search(r"\senqueue-error\s+0*[1-9][0-9]*(?=\s|$)", line))):
+                errors.append(line)
+    return "\n".join(dict.fromkeys(errors))
+
+
 class AudioLab(Lab):
     report_name = "audio.json"
 
@@ -221,12 +235,29 @@ class AudioLab(Lab):
     def measure_all(self):
         require("output-gain" in self.report["features"], "Build the current developer engine")
         wav = self.args.output.resolve() / "speaker.wav"
+        with tempfile.TemporaryDirectory(prefix="audio.") as tmp:
+            root = Path(tmp)
+            events, offset = self.record(root, wav)
+            self.alone()
+            log = root / "engine.log"
+            try:
+                result = analyse(wav, events)
+            except (ValueError, OSError) as error:
+                errors = engine_errors(log, offset)
+                if errors:
+                    raise ValueError(f"{error}\n{errors}") from error
+                raise
+            errors = engine_errors(log, offset)
+            require(not errors, errors)
+        require(not root.exists(), "Guest cleanup failed")
+        self.report["audio"] = result
+
+    def record(self, root, wav):
         info = dict(start_s=time.monotonic() - self.started)
         self.report["boots"].append(info)
         events = {}
-        with tempfile.TemporaryDirectory(prefix="audio.") as tmp, MuteGuard(self) as guard:
-            root = Path(tmp)
-            env = dict(AVO_VMM_OUTPUT_WAV=str(wav), AVO_VMM_MUTE="1")
+        with MuteGuard(self) as guard:
+            env = dict(AVO_VMM_OUTPUT_WAV=str(wav), AVO_VMM_MUTE="1", AVO_VMM_SOUND_TIMING="1")
             guard.confirm("Before guest boot")
             with self.engine(root, False, info, extra_env=env, on_start=guard.attach) as (child, _, _):
                 log = (root / "engine.log").read_text(errors="replace")
@@ -253,6 +284,7 @@ class AudioLab(Lab):
                             guard.wait(max(0, min(self.timeout(), remaining, 0.5)))
 
                     with guard.tone(device):
+                        offset = (root / "engine.log").stat().st_size
                         events["request"] = time.monotonic_ns()
                         reply = device(*START)
                         require("Status: ok" in reply, f"AudioActivity failed to start: {reply}")
@@ -263,12 +295,7 @@ class AudioLab(Lab):
                         wait(78)
                     # Leave the request clock alongside the WAV even on a failed assertion.
                     (self.args.output / "events.json").write_text(json.dumps(events, indent=2) + "\n")
-            errors = [line for line in (root / "engine.log").read_text(errors="replace").splitlines()
-                      if "output WAV" in line or "no audio output on the Mac" in line]
-        self.alone()
-        require(not root.exists(), "Guest cleanup failed")
-        require(not errors, "\n".join(errors))
-        self.report["audio"] = analyse(wav, events)
+        return events, offset
 
 
 def main():
@@ -285,7 +312,7 @@ def main():
         print(" ".join(START))
         for seconds, _, line in STEPS:
             print(f"+{seconds}s {line}")
-        print("+78s stop fixture, shut down, remove guest, check WAV and write audio.json")
+        print("+78s stop fixture, shut down, check WAV and log, remove guest and write audio.json")
         return 0
     if sys.platform != "darwin" or os.geteuid() == 0:
         parser.error("Use an unprivileged Mac account")

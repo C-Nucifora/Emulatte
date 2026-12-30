@@ -272,6 +272,12 @@ nanoseconds) and, on success, `audio.json`. A failed check exits nonzero
 and prints the reason. Keep the WAV and event times together for diagnosis.
 The files may contain any guest audio played during this run.
 
+The lab enables sound timing for this run. A playback startup report with
+a positive `enqueue-error` count from the tone request through shutdown
+fails the check, even when the recording sounds continuous. The lab reports
+both errors if the recording also fails. An absent report or a dash in
+`drained` alone cannot establish that Core Audio rejected a buffer.
+
 | Check | Expected result |
 | --- | --- |
 | Start | First non-silent buffer accepted by Core Audio within 2 seconds of the host launch request. This lab budget includes adb, activity startup and device opening |
