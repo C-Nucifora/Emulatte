@@ -9,7 +9,7 @@ package final class ProfileDocument {
   package let files: ProfileFiles
   package var history: ProfileHistory
   package var message: String?
-  private var isStored: Bool
+  private var savedFile: ProfileStore.FileState
   private var restored: ProfileStore.OpenedProfile?
   package private(set) var pending: Task<Bool, Never>?
 
@@ -19,7 +19,7 @@ package final class ProfileDocument {
     if let draft = contents.draft { history.change(to: draft.profile) }
     self.history = history
     restored = contents.draft
-    isStored = contents.saved?.origin == .user
+    savedFile = contents.savedFile
     message = contents.problem
     if contents.draft != nil {
       let recovery = "Your unsaved changes from last time are back. Save or revert them."
@@ -28,14 +28,18 @@ package final class ProfileDocument {
   }
 
   package var hasUnsavedChanges: Bool { history.hasUnsavedChanges || restored != nil }
-  package var canSave: Bool { hasUnsavedChanges || !isStored }
+  package var canSave: Bool {
+    if case .saved = savedFile { return hasUnsavedChanges }
+    return true
+  }
 
   package func save(onSaved: @escaping @MainActor (ControlProfile) -> Void) {
     let profile = history.current
+    let saved = savedFile
     perform { [self] in
-      try await files.save(profile)
+      try await files.save(profile, ifUnchangedFrom: saved)
       history.markSaved(profile)
-      isStored = true
+      savedFile = .saved(profile)
       onSaved(profile)
       try await removeDraft()
     }

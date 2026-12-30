@@ -39,6 +39,7 @@ package struct ProfileFiles: Sendable {
 
   package struct Contents: Sendable {
     package let saved: ResolvedProfile?
+    package let savedFile: ProfileStore.FileState
     package let draft: ProfileStore.OpenedProfile?
     package let problem: String?
   }
@@ -47,11 +48,14 @@ package struct ProfileFiles: Sendable {
   /// draft, and a damaged draft must not prevent editing the saved controls.
   package func openEditor() async -> Contents {
     var saved: ResolvedProfile?
+    var savedFile = ProfileStore.FileState.missing
     var draft: ProfileStore.OpenedProfile?
     var problems: [String] = []
     do {
       saved = try await Self.perform { try profiles.profile(for: package) }
+      if let saved, saved.origin == .user { savedFile = .saved(saved.profile) }
     } catch {
+      savedFile = .damaged
       problems.append("\(error.localizedDescription) Saving replaces a damaged profile.")
     }
     do {
@@ -61,11 +65,16 @@ package struct ProfileFiles: Sendable {
         "Could not read the draft. \(error.localizedDescription) The file is still there.")
     }
     return Contents(
-      saved: saved, draft: draft, problem: problems.isEmpty ? nil : problems.joined(separator: " "))
+      saved: saved, savedFile: savedFile, draft: draft,
+      problem: problems.isEmpty ? nil : problems.joined(separator: " "))
   }
 
-  package func save(_ profile: ControlProfile) async throws {
-    try await Self.perform { try profiles.save(profile, for: package) }
+  package func save(
+    _ profile: ControlProfile, ifUnchangedFrom saved: ProfileStore.FileState? = nil
+  ) async throws {
+    try await Self.perform {
+      try profiles.save(profile, for: package, replacing: true, ifUnchangedFrom: saved)
+    }
   }
 
   package func discard(_ opened: ProfileStore.OpenedProfile) async throws {

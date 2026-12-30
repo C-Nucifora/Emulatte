@@ -147,6 +147,8 @@ The editor opens in its own window with a blank canvas the same shape as the dis
 
 Use Edit > Undo (Cmd-Z) and Edit > Redo (Shift-Cmd-Z) to step through changes. Edit > Delete (Cmd-Delete) removes the selected control. In a text field, these shortcuts edit the text. With no text selected, Cmd-Delete deletes back to the start of the line. File > Save (Cmd-S) writes the profile.
 
+If another window saves different controls or removes the profile while you edit, Save leaves your changes open. Export them before closing the editor. Reopen it to see the latest controls. If the file became unreadable while you were editing, reopen it to see the repair warning before saving.
+
 When Android stops, the window keeps unsaved changes in `Controls/Drafts/<package>.json` without asking. Reopening the editor restores the changes and leaves the draft on disk. Save removes it after writing the profile. Revert and Discard remove it without changing the saved profile.
 
 Activities of one package share one draft. The editor checks the open file and its contents under the folder lock before removing or replacing it. If another launcher has written a newer draft, that file stays. An unreadable draft stays too, and the editor reports the problem. File operations run off the main thread. A close or quit during a save waits for the result.

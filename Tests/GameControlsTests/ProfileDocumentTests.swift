@@ -72,6 +72,92 @@ struct ProfileDocumentTests {
     }
   }
 
+  @Test(arguments: [true, false])
+  func anOlderWindowCannotOverwriteANewerSave(stored: Bool) async throws {
+    defer { remove() }
+    try await bounded { @MainActor in
+      if stored { try await files.save(saved) }
+      let first = await open()
+      let second = await open()
+      first.history.change(to: edited)
+      let macro = Control.make(.macro, id: "dash", at: point(0.4, 0.6))
+      let newer = ControlProfile(name: "Game", controls: [macro])
+      second.history.change(to: newer)
+      second.save { _ in }
+      try await second.keepUnsavedChanges()
+
+      first.save { _ in Issue.record("A conflicting save reached the game") }
+      try await first.keepUnsavedChanges()
+      #expect(first.message != nil && first.hasUnsavedChanges)
+      let reopened = await open()
+      #expect(reopened.history.current == edited && reopened.history.saved == newer)
+      reopened.history.undo()
+      #expect(reopened.history.current == newer)
+    }
+  }
+
+  @Test func aPresetCanBeSavedAndUpdatedWithoutAConflict() async throws {
+    defer { remove() }
+    try await bounded { @MainActor in
+      let preset = ProfileFiles(
+        package: package, title: "Game",
+        profiles: ProfileStore(folder: root, bundled: [package: saved]),
+        drafts: ProfileStore(folder: root.appending(path: "Drafts"), bundled: [:]))
+      let document = ProfileDocument(files: preset, contents: await preset.openEditor())
+      #expect(document.canSave && document.history.saved == saved)
+      document.save { _ in }
+      let stored = await document.pending?.value
+      #expect(stored == true && !document.canSave)
+      document.history.change(to: edited)
+      // A second editor saved the same result before this one.
+      try await files.save(edited)
+      document.save { _ in }
+      let accepted = await document.pending?.value
+      #expect(accepted == true && !document.hasUnsavedChanges)
+      #expect(try await files.load(legacyData: nil) == edited)
+    }
+  }
+
+  @Test func anOlderWindowDoesNotRecreateDeletedControls() async throws {
+    defer { remove() }
+    try await bounded { @MainActor in
+      try await files.save(saved)
+      let document = await open()
+      document.history.change(to: edited)
+      let store = ProfileStore(folder: root)
+      #expect(try store.delete(for: package))
+      document.save { _ in Issue.record("The deleted controls came back") }
+      try await document.keepUnsavedChanges()
+      #expect(document.message != nil && document.hasUnsavedChanges)
+      #expect(try store.userProfile(for: package) == nil)
+      #expect(await files.openEditor().draft?.profile == edited)
+    }
+  }
+
+  @Test func anEditorCanRepairOnlyAfterOpeningTheDamagedProfile() async throws {
+    defer { remove() }
+    try await bounded { @MainActor in
+      try await files.save(saved)
+      let earlier = await open()
+      let url = root.appending(path: "\(package).json")
+      let damaged = Data("damaged".utf8)
+      try damaged.write(to: url)
+      earlier.history.change(to: edited)
+      earlier.save { _ in Issue.record("Unexpectedly replaced a damaged profile") }
+      let replaced = await earlier.pending?.value
+      #expect(replaced == false && earlier.hasUnsavedChanges)
+      #expect(try Data(contentsOf: url) == damaged)
+
+      let repair = await open()
+      #expect(repair.message != nil)
+      repair.history.change(to: edited)
+      repair.save { _ in }
+      let repaired = await repair.pending?.value
+      #expect(repaired == true)
+      #expect(try await files.load(legacyData: nil) == edited)
+    }
+  }
+
   @Test func aLaterEditDoesNotGetMarkedSavedOrLostAtShutdown() async throws {
     defer { remove() }
     try await bounded { @MainActor in

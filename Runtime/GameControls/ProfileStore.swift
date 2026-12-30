@@ -13,12 +13,15 @@ public enum ProfileStoreError: Error, Equatable, LocalizedError {
   /// There is no profile for the package.
   case missing(String)
   case alreadyExists(String)
+  case changed
 
   public var errorDescription: String? {
     switch self {
     case .badPackage(let package): "\"\(package)\" is not an Android package name."
     case .missing(let package): "There is no game controls profile for \(package)."
     case .alreadyExists(let package): "\(package) already has a game controls profile."
+    case .changed:
+      "The saved controls changed. Export your edits to keep them, then close and reopen the editor."
     }
   }
 }
@@ -136,20 +139,37 @@ public struct ProfileStore: Sendable {
     try save(profile, for: package, replacing: true)
   }
 
-  package func save(_ profile: ControlProfile, for package: String, replacing: Bool) throws {
+  /// A bundled preset can be visible even when the user's file is missing.
+  package enum FileState: Equatable, Sendable {
+    case missing
+    case saved(ControlProfile)
+    case damaged
+  }
+
+  package func save(
+    _ profile: ControlProfile, for package: String, replacing: Bool,
+    ifUnchangedFrom expected: FileState? = nil
+  ) throws {
     let data = try profile.fileData()
     try withFile(for: package, writing: true, create: true) { url, exists in
       if exists {
         guard replacing else { throw ProfileStoreError.alreadyExists(package) }
         do {
-          _ = try Self.read(from: url)
+          // Check the editor's copy under the same lock as the write.
+          let current = try Self.read(from: url)
+          if let expected, expected != .saved(current), current != profile {
+            throw ProfileStoreError.changed
+          }
         } catch ProfileError.unsupportedVersion(let version)
           where version > ControlProfile.currentVersion
         {
           throw ProfileError.unsupportedVersion(version)
         } catch is ProfileError {
+          if let expected, expected != .damaged { throw ProfileStoreError.changed }
           try beforeRepair?(url, package)
         }
+      } else if let expected, expected != .missing {
+        throw ProfileStoreError.changed
       }
       try data.write(to: url, options: .atomic)
     }
