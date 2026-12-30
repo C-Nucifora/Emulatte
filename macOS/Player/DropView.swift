@@ -8,20 +8,20 @@ import PlayerCore
 final class DropView: NSView {
   private static let unavailableKey = "contentOfferUnavailableSession"
   private let sharedDefaults = UserDefaults(suiteName: PlayerPaths.identifier)
-  private var target: (session: UUID, package: String, display: Int)?
+  private var target: (session: UUID, package: String, port: Int)?
   private var offers: GuestOfferSession?
   private var canDrop: (() -> Bool)?
   private var task: Task<Void, Never>?
   private var progress: NSAlert?
 
   func attach(
-    guest: GuestClient, link: ManagerLink?, package: String, display: Int, canDrop: @escaping () -> Bool
+    guest: GuestClient, link: ManagerLink?, package: String, port: Int, canDrop: @escaping () -> Bool
   ) {
     guard let record = SessionRecord.current(), record.guest.route == guest.route else {
       return
     }
     if offers == nil { offers = GuestOfferSession(guest: guest, link: link) }
-    target = (record.id, package, display)
+    target = (record.id, package, port)
     self.canDrop = canDrop
     let promises = NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) }
     registerForDraggedTypes([.fileURL, .string] + promises)
@@ -50,7 +50,7 @@ final class DropView: NSView {
         case .files(let urls): total = urls.count
         }
         do {
-          try await offers.send(content, package: target.package, display: target.display) {
+          try await offers.send(content, package: target.package, port: target.port) {
             [weak self] index, name in
             await self?.showProgress(index, of: total, name: name)
           }

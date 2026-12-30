@@ -478,7 +478,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
             } else if self?.displayTask == nil {
               self?.watchAccessibility(guest, display: display.id)
             }
-            self?.drops.attach(guest: guest, link: self?.link, package: app.package, display: display.id) {
+            self?.drops.attach(guest: guest, link: self?.link, package: app.package, port: index) {
               [weak self] in self?.canReopen == true && self?.controls.mode == .play
             }
             self?.updateMessage()

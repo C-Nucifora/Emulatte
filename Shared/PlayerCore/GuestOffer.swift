@@ -58,12 +58,12 @@ public actor GuestOfferSession {
   }
 
   public func send(
-    _ content: GuestOffer, package: String, display: Int,
+    _ content: GuestOffer, package: String, port: Int,
     progress: @escaping @Sendable (Int, String) async -> Void = { _, _ in }
   ) async throws {
     if let link { return try await send(content, over: link, progress: progress) }
     let files = GuestFiles(route: guest.route)
-    try await send(content, package: package, display: display, progress: progress) {
+    try await send(content, package: package, port: port, progress: progress) {
       try await files.send($0)
     }
   }
@@ -104,7 +104,7 @@ public actor GuestOfferSession {
   }
 
   func send(
-    _ content: GuestOffer, package: String, display: Int,
+    _ content: GuestOffer, package: String, port: Int,
     progress: @Sendable (Int, String) async -> Void,
     importFile: @Sendable (URL) async throws -> String
   ) async throws {
@@ -129,9 +129,16 @@ public actor GuestOfferSession {
     }
 
     try Task.checkCancellation()
+    // With named sockets there is no manager to look up the display. Android can
+    // give this port a new ID while the files are being copied.
+    let states = try await guest.displayStates()
+    try Task.checkCancellation()
+    guard let display = GuestDisplayState.confirmed(on: port, in: states) else {
+      throw PlayerError("Emulatte couldn’t identify this window’s Android display.")
+    }
     do {
       try await guest.offer(
-        files: offeredFiles, text: offeredText, package: package, display: display)
+        files: offeredFiles, text: offeredText, package: package, display: display.id)
     } catch SharingError.unknownOperation {
       isSupported = false
     }

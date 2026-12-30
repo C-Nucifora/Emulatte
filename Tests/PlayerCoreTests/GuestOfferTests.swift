@@ -8,7 +8,33 @@
 
   @Suite("Android app drops", .timeLimit(.minutes(1)))
   struct GuestOfferTests {
-    @Test func offersTheNamesAssignedByDownloadsToTheLaunchedDisplay() async throws {
+    private func withDisplay(
+      _ id: @escaping @Sendable () -> Int,
+      script: @escaping @Sendable (GuestConnection) throws -> Void,
+      test: (GuestClient) async throws -> Void
+    ) async throws {
+      try await withTemporaryFolder { folder in
+        let requests = Mutex(0)
+        try await withGuest(
+          in: folder, connections: 2,
+          script: { guest in
+            let number = requests.withLock {
+              $0 += 1
+              return $0
+            }
+            guard number == 1 else { return try script(guest) }
+            try guest.expectRequest(["v": 1, "op": "displays"])
+            try guest.reply("""
+              {"v":1,"ok":true,"displays":[
+                {"port":4,"id":19,"width":100,"height":200},
+                {"port":3,"id":\(id()),"width":100,"height":200}
+              ]}
+              """)
+          }, test: test)
+      }
+    }
+
+    @Test func offersTheAssignedNamesAfterADisplayReconnect() async throws {
       try await withTemporaryFolder { folder in
         let source = folder.appending(path: "note.txt")
         try Data("abc".utf8).write(to: source)
@@ -21,7 +47,9 @@
             try guest.reply(#"{"v":1,"ok":true,"name":"note (1).txt"}"#)
           },
           test: { importer in
-            try await withGuest(
+            let display = Mutex(17)
+            try await withDisplay(
+              { display.withLock { $0 } },
               script: { guest in
                 try guest.expectRequest([
                   "v": 1, "op": "content.offer", "package": "com.example.notes",
@@ -35,10 +63,14 @@
                 let other = folder.appending(path: "second.txt")
                 try Data().write(to: other)
                 try await session.send(
-                  .files([source, other]), package: "com.example.notes", display: 35,
+                  .files([source, other]), package: "com.example.notes", port: 3,
                   progress: { index, _ in updates.withLock { $0.append(index) } },
                   importFile: { url in
-                    if url == other { return "second.txt" }
+                    if url == other {
+                      // Port 3 reconnected while Android was saving the second file.
+                      display.withLock { $0 = 35 }
+                      return "second.txt"
+                    }
                     return try await GuestFiles(route: importer.route).send(url)
                   })
                 #expect(updates.withLock { $0 } == [1, 2])
@@ -49,8 +81,8 @@
 
     @Test(arguments: ["success", "unsupported", "locked", "error"])
     func offersTextAndDistinguishesRejections(code: String) async throws {
-      try await withGuest(
-        script: { guest in
+      try await withDisplay(
+        { 9 }, script: { guest in
           try guest.expectRequest([
             "v": 1, "op": "content.offer", "package": "com.example.notes",
             "display": 9, "text": "café",
@@ -66,7 +98,7 @@
         test: { client in
           let session = GuestOfferSession(guest: client)
           func offer() async throws {
-            try await session.send(.text("café"), package: "com.example.notes", display: 9)
+            try await session.send(.text("café"), package: "com.example.notes", port: 3)
           }
           switch code {
           case "success": try await offer()
@@ -80,8 +112,8 @@
 
     @Test func unknownOperationStopsFurtherImports() async throws {
       var saved: GuestOfferSession?
-      try await withGuest(
-        script: { guest in
+      try await withDisplay(
+        { 3 }, script: { guest in
           try guest.expectRequest([
             "v": 1, "op": "content.offer", "package": "com.example.notes",
             "display": 3, "text": "test",
@@ -91,10 +123,10 @@
         test: { client in
           let session = GuestOfferSession(guest: client)
           saved = session
-          try await session.send(.text("test"), package: "com.example.notes", display: 3)
+          try await session.send(.text("test"), package: "com.example.notes", port: 3)
           #expect(await session.isSupported == false)
         })
-      try await saved?.send(.files([]), package: "com.example.notes", display: 3)
+      try await saved?.send(.files([]), package: "com.example.notes", port: 3)
     }
 
     @Test func rejectsTheWholeBatchBeforeImportingAFolder() async throws {
@@ -131,7 +163,7 @@
             let task = sending.withLock { pending in
               let task = Task {
                 try await GuestOfferSession(guest: client).send(
-                  .files([file]), package: "com.example.video", display: 12)
+                  .files([file]), package: "com.example.video", port: 3)
               }
               pending = task
               return task
