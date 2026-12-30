@@ -36,24 +36,30 @@ public enum InputBinding: Hashable, Sendable {
 /// Written as an object with one member, such as `{"key": 13}`.
 extension InputBinding: Codable {
   private enum CodingKeys: String, CodingKey {
-    case key, mouse, controller, trigger, scroll
+    case key, mouse, controller, trigger, scroll, invalid
+
+    // Keep unknown fields in allKeys so a second assignment cannot disappear on import.
+    init(stringValue: String) {
+      self = Self(rawValue: stringValue) ?? .invalid
+    }
   }
 
   public init(from decoder: any Decoder) throws {
     let values = try decoder.container(keyedBy: CodingKeys.self)
-    guard values.allKeys.count == 1, let kind = values.allKeys.first else {
-      throw DecodingError.dataCorrupted(
-        .init(
-          codingPath: decoder.codingPath,
-          debugDescription: "a binding needs exactly one of key, mouse, controller, trigger, scroll"
-        ))
-    }
+    let keys = values.allKeys
+    let kind = keys.count == 1 ? keys[0] : .invalid
     switch kind {
     case .key: self = .key(try values.decode(UInt16.self, forKey: kind))
     case .mouse: self = .mouse(try values.decode(MouseButton.self, forKey: kind))
     case .controller: self = .controller(try values.decode(ControllerButton.self, forKey: kind))
     case .trigger: self = .trigger(try values.decode(ControllerSide.self, forKey: kind))
     case .scroll: self = .scroll(try values.decode(ScrollDirection.self, forKey: kind))
+    case .invalid:
+      throw DecodingError.dataCorrupted(
+        .init(
+          codingPath: decoder.codingPath,
+          debugDescription: "a binding needs exactly one of key, mouse, controller, trigger, scroll"
+        ))
     }
   }
 

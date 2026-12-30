@@ -258,6 +258,22 @@ struct ProfileStoreTests {
     #expect(try store.userProfile(for: package) == profile("Mine"))
   }
 
+  @Test(arguments: [#"{"key":49,"gamepad":"b"}"#, #"{"keyCode":13,"controller":"a"}"#])
+  func refusesABindingWithAnExtraField(_ binding: String) throws {
+    defer { remove() }
+    let store = makeStore()
+    try store.save(profile("Mine"), for: package)
+    let file = root.appending(path: "bad.json")
+    let json = """
+      {"version":2,"name":"Imported","controls":[
+        {"id":"jump","label":"Jump","type":"tap","at":{"x":0,"y":1},"bindings":[\(binding)]}
+      ]}
+      """
+    try Data(json.utf8).write(to: file)
+    #expect(throws: ProfileError.self) { try store.importProfile(from: file, for: package) }
+    #expect(try store.userProfile(for: package) == profile("Mine"))
+  }
+
   @Test func refusesToSaveAnInvalidProfile() throws {
     defer { remove() }
     let store = makeStore()
