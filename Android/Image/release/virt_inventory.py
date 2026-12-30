@@ -44,6 +44,7 @@ MODULE_NAMES = {
     "system/bin/mke2fs": "mke2fs.microdroid", "system/bin/resize2fs": "resize2fs.microdroid",
     "init": "init_first_stage.microdroid", "system/bin/init": "init_second_stage.microdroid",
     "system/bin/init_debug_policy": "microdroid_init_debug_policy", "system/bin/kexec_load": "microdroid_kexec",
+    "system/bin/prng_seeder": "prng_seeder_microdroid",
     "bin/crashdump": "microdroid_crashdump", "bin/crash_dump64": "crash_dump",
     "system/bin/bootstrap/linker64": "linker", "bin/linker64": "linker",
     "lib64/bionic/hwasan/libc.so": "libc_hwasan",
@@ -95,7 +96,11 @@ def microdroid_origins(files, inputs):
     for path in sorted(files):
         inner = path.rsplit("!/", 1)[-1]
         module = MODULE_NAMES.get(inner, Path(inner).name.removesuffix(".so"))
-        directory, = modules[module]["path"]
+        path_module = module
+        if module == "prng_seeder_microdroid" and module not in modules:
+            # module-info.json omits the guest rule. Both seeders share system/security/prng_seeder/Android.bp.
+            path_module = "prng_seeder"
+        directory, = modules[path_module]["path"]
         root = max((p for p in projects if directory == p or directory.startswith(p + "/")), key=len)
         project = projects[root]
         origins[path] = dict(module=module, directory=directory, project=project["name"], revision=project["revision"])

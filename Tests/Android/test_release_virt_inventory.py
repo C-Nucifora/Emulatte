@@ -217,6 +217,23 @@ class InventoryTest(unittest.TestCase):
                     inv.microdroid_origins(files, self.root)
                 path.write_bytes(original)
 
+    def test_microdroid_seeder_uses_the_guest_rule(self):
+        # Build 17174557 stages only prng_seeder.rc. Use a synthetic path for the binary.
+        seeder = virt.SYSTEM + "!/system/bin/prng_seeder"
+        files = {seeder: inv.sha256(PROGRAM)}
+        modules = self.root / "module-info.json"
+        manifest = self.root / "manifest_17174557.xml"
+        manifest.write_text('<manifest><project path="system/security" name="platform/system/security" '
+                            'revision="1"/></manifest>')
+        expected = dict(module="prng_seeder_microdroid", directory="system/security/prng_seeder",
+                        project="platform/system/security", revision="1")
+        for name in ("prng_seeder", "prng_seeder_microdroid"):
+            modules.write_text(json.dumps({name: {"path": ["system/security/prng_seeder"]}}))
+            with self.subTest(name=name), patch.multiple(inv, ELF_INVENTORY=inv.inventory_hash(files),
+                                                         MODULE_INFO=inv.sha256(modules.read_bytes()),
+                                                         MANIFEST=inv.sha256(manifest.read_bytes())):
+                self.assertEqual(inv.microdroid_origins(files, self.root)[seeder], expected)
+
     def test_reduced_images_cannot_claim_microdroid_sources(self):
         with patch.object(inv, "inspect") as scan, patch("sys.stderr", new=StringIO()) as err:
             with self.assertRaises(SystemExit) as exit_code:
