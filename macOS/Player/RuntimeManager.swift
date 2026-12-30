@@ -147,9 +147,15 @@ final class RuntimeManager: NSObject, ObservableObject {
   var installing: (() -> AndroidLifecycle.Install?)?
   var transferring: (() -> Bool)?
   var onTermination: ((Bool) -> Void)?
+  let instanceTasks = QuitTasks()
   /// The person has confirmed a quit and Android has stopped. Only a clean-up is
   /// left, and nothing may start or change an instance during that.
-  var quitPending = false
+  var quitPending = false {
+    didSet {
+      if quitPending, imageSetup?.installing == true { imageSetup?.cancel() }
+      updates.quitChanged()
+    }
+  }
   var onPause: ((Bool) -> Void)?
   var onRejectedLauncher: ((NSRunningApplication, URL, LauncherRetry) -> Void)?
   var onAcceptedLauncher: ((URL) -> Void)?
@@ -645,7 +651,8 @@ final class RuntimeManager: NSObject, ObservableObject {
     let requested = settings
     let source = imageSetup?.source
     let cameraAuthorized = camera.authorized
-    Task {
+    instanceTasks.start { [self] in
+      guard switcher.active?.id == id, !quitPending else { return }
       do {
         // The Android that runs has this lock. Otherwise hold it from here on.
         if sessionLock == nil { sessionLock = try SessionLock() }
@@ -843,7 +850,11 @@ final class RuntimeManager: NSObject, ObservableObject {
     let requested = settings
     let source = imageSetup?.source
     selectingInstance = true
-    Task {
+    instanceTasks.start { [self] in
+      guard !quitPending else {
+        selectingInstance = false
+        return
+      }
       let result: Result<(settings: RuntimeConfiguration, folder: InstanceFolder)?, any Error>
       do {
         result = .success(
@@ -853,7 +864,7 @@ final class RuntimeManager: NSObject, ObservableObject {
               return try requested.checkedSelection(entry, source: source)
             }.value
           } ask: { refused in
-            await self.askOrigin(refused) { self.settings == requested }
+            await self.askOrigin(refused) { !self.quitPending && self.settings == requested }
           })
       } catch {
         result = .failure(error)
@@ -862,7 +873,7 @@ final class RuntimeManager: NSObject, ObservableObject {
       case .failure(let failure):
         let usage = await InstanceStorageReader.usageForRemoval(entry, state: nil)
         selectingInstance = false
-        guard settings == requested else { return }
+        guard !quitPending, settings == requested else { return }
         error = InstanceText.selectionFailure(failure, usage: usage)
       case .success(nil): selectingInstance = false
       case .success(let checked?):
@@ -1109,7 +1120,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     }
     // Hold the original directory across the question and the engine check.
     selectingInstance = true
-    Task {
+    instanceTasks.start { [self] in
       let result = await Task.detached(executorPreference: OwnThreadExecutor.shared, priority: .userInitiated) {
         guard let tools = try requested.instanceTools() else { throw PlayerError(InstanceText.changedInstance) }
         try tools.setAside(folder, checking: original)
@@ -1149,7 +1160,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     let requested = settings
     guard canManage(row), let path = row?.id ?? settings.selection?.folder.path else { return }
     selectingInstance = true
-    Task {
+    instanceTasks.start { [self] in
       defer { selectingInstance = false }
       let entries = await Task.detached(priority: .userInitiated) {
         InstanceStore().entries()

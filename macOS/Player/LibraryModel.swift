@@ -50,7 +50,7 @@ final class LibraryModel: ObservableObject {
   let session = RuntimeManager()
   let notifications = NotificationRelay()
   @Published private(set) var transfers = FileTransfers()
-  let fileTasks: FileTasks
+  let fileTasks: QuitTasks
   let sharedFolder: SharedFolder
   @Published var appManagement = AppManagement()
   @Published var focusSearch = false
@@ -109,7 +109,7 @@ final class LibraryModel: ObservableObject {
   private(set) var iconCache = LauncherIconCache(previewPixels: 2 * LibraryModel.iconPoints)
 
   init(lock: LauncherLock?) {
-    let files = FileTasks()
+    let files = QuitTasks()
     fileTasks = files
     sharedFolder = SharedFolder(tasks: files)
     launcherLock = lock

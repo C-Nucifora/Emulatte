@@ -314,11 +314,14 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
     session.quitPending = true
     Task {
       await model.retryLauncherCleanup(within: Self.cleanupLimit)
+      async let instances: Void = session.instanceTasks.waitForQuit(within: Self.systemQuitLimit)
       await model.fileTasks.waitForQuit(within: Self.systemQuitLimit)
+      await instances
       confirmedDownload = nil
       // A cancelled share may have just recovered a file. Let the person see
       // its location and dismiss the warning before accepting another quit.
-      guard !model.fileTasks.busy, !model.hasSharedSaveWarning else {
+      let instance = session.instanceTasks.busy
+      guard !instance, !model.fileTasks.busy, !model.hasSharedSaveWarning else {
         session.quitPending = false
         if repliesToSystem {
           repliesToSystem = false
@@ -326,8 +329,11 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
         }
         if !model.hasSharedSaveWarning, model.error == nil {
           model.error = LibraryFailure(
-            "Emulatte is still finishing a file operation",
-            "Wait for it to finish, then quit again.", recovery: .page(.sharing))
+            instance
+              ? "Emulatte is still working on an Android instance"
+              : "Emulatte is still finishing a file operation",
+            "Wait for it to finish, then quit again.",
+            recovery: .page(instance ? .runtime : .sharing))
         }
         model.bringForward?()
         return
@@ -381,7 +387,8 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
     }
     if session.phase == .stopped {
       session.dropSwitch()
-      guard model.fileTasks.busy || model.mayHaveLauncherCleanup else { return .terminateNow }
+      guard session.instanceTasks.busy || model.fileTasks.busy || model.mayHaveLauncherCleanup
+      else { return .terminateNow }
       // A normal quit is asked for again afterwards. It can come from inside a
       // task, and waiting in here would then hold up the main queue.
       finishQuit(sender, replies: isSystemQuit)

@@ -25,12 +25,12 @@ final class SharedFolder: ObservableObject {
   @Published private(set) var unavailable: Set<UUID> = []
   var onSaveWarning: ((GuestClient.SaveWarning) -> Void)?
 
-  private let tasks: FileTasks
+  private let tasks: QuitTasks
   private var task: Task<Void, Never>?
   private var panel: NSOpenPanel?
   private var run = UUID()
 
-  init(tasks: FileTasks) {
+  init(tasks: QuitTasks) {
     self.tasks = tasks
   }
 

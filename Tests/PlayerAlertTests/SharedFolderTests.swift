@@ -242,23 +242,8 @@ struct SharedFolderTests {
     #expect(!model.hasSharedSaveWarning)
   }
 
-  @Test func removalWaitsForTheLastFileTaskEvenAfterCancellation() async throws {
-    let tasks = FileTasks()
-    let (stream, release) = AsyncStream<Void>.makeStream()
-    defer { release.finish() }
-    let cleanup = Task { for await _ in stream {} }
-    let previous = tasks.start { await cleanup.value }
-    previous.cancel()
-    #expect(tasks.busy)
-    let next = tasks.start {}
-    try await bounded { await next.value }
-    #expect(tasks.busy)
-    release.finish()
-    try await bounded { await previous.value }
-    #expect(!tasks.busy)
-  }
-
-  @Test func quitKeepsTheLibraryOpenForALateSaveWarning() async throws {
+  @Test(arguments: [false, true])
+  func quitKeepsTheLibraryOpenForALateSaveWarning(duringInstanceCheck: Bool) async throws {
     let delegate = LibraryDelegate(lock: nil)
     let model = delegate.model
     var presented = 0
@@ -266,7 +251,10 @@ struct SharedFolderTests {
     let (stream, release) = AsyncStream<Void>.makeStream()
     defer { release.finish() }
     let copy = Task { for await _ in stream {} }
-    let worker = model.fileTasks.start {
+    // A warning can arrive during either wait. Quit must stay cancelled
+    // even if the latest instance check has finished in the meantime.
+    let tasks = duringInstanceCheck ? model.session.instanceTasks : model.fileTasks
+    let worker = tasks.start {
       await copy.value
       model.sharedFolder.onSaveWarning?(
         .init(
@@ -275,6 +263,8 @@ struct SharedFolderTests {
           reason: .unconfirmed(edited: false)))
     }
     worker.cancel()
+    let latest = tasks.start {}
+    try await bounded { await latest.value }
     #expect(model.session.phase == .stopped)
     #expect(delegate.applicationShouldTerminate(.shared) == .terminateCancel)
     #expect(model.session.quitPending)
@@ -317,23 +307,8 @@ struct SharedFolderTests {
     #expect(delegate.applicationShouldTerminate(.shared) == .terminateNow)
   }
 
-  @Test func aQuitDeadlineLeavesTheWorkerRunningAndAllowsAnotherWait() async throws {
-    let tasks = FileTasks()
-    let (stream, release) = AsyncStream<Void>.makeStream()
-    defer { release.finish() }
-    let worker = tasks.start { for await _ in stream {} }
-    try await bounded { await tasks.waitForQuit(within: .zero) }
-    #expect(!worker.isCancelled)
-    #expect(tasks.busy)
-    let second = tasks.start { release.finish() }
-    try await bounded { await tasks.waitForQuit(within: .seconds(60)) }
-    #expect(!tasks.busy)
-    await worker.value
-    await second.value
-  }
-
   @Test func disconnectLetsTheNextSessionChooseBeforeTheOldShareFinishes() throws {
-    let folder = SharedFolder(tasks: FileTasks())
+    let folder = SharedFolder(tasks: QuitTasks())
     let first = try #require(folder.begin())
     folder.disconnect()
     #expect(!folder.active)

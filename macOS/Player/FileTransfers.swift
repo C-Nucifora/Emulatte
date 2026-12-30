@@ -2,38 +2,6 @@ import AppKit
 import PlayerCore
 import SwiftUI
 
-/// Quitting and data removal must wait for cancelled file work, even after a new session
-/// has taken over the Sharing page.
-@MainActor
-final class FileTasks {
-  private var count = 0
-  private var quitWait: CheckedContinuation<Void, Never>?
-  var busy: Bool { count > 0 }
-
-  func start(_ operation: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
-    count += 1
-    return Task {
-      defer {
-        count -= 1
-        if !busy { quitWait.take()?.resume() }
-      }
-      await operation()
-    }
-  }
-
-  /// One quit can be pending at a time. A stalled disk can cancel that quit,
-  /// but the worker keeps its open file until it finishes recovery.
-  func waitForQuit(within limit: Duration) async {
-    guard busy, quitWait == nil else { return }
-    let deadline = Task {
-      do { try await Task.sleep(for: limit) } catch { return }
-      if !Task.isCancelled { quitWait.take()?.resume() }
-    }
-    await withCheckedContinuation { quitWait = $0 }
-    deadline.cancel()
-  }
-}
-
 /// Moves only the files a person picks or drops. One transfer per session at a time.
 @MainActor
 final class FileTransfers: NSObject, ObservableObject, NSOpenSavePanelDelegate {

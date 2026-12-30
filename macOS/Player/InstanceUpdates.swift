@@ -31,6 +31,10 @@ final class InstanceUpdates: ObservableObject {
   private var boot: (plan: RuntimePlan, settings: RuntimeConfiguration)?
   private var connection: (guest: GuestClient, control: EngineControl)?
   @Published private var reading: Task<Void, Never>?
+  // An update needs its exit event even if Quit interrupts the read.
+  private var exitRead: (@MainActor () async -> Void)?
+  private var refreshAfterQuit = false
+  private var probeAfterQuit = false
   private var heldCheck: Task<Void, Never>?
   private var answering: Task<Void, Never>?
   private var confirming: Task<Void, Never>?
@@ -92,16 +96,36 @@ final class InstanceUpdates: ObservableObject {
   // A different engine can add or remove sound controls. Leave the instance
   // and its update notices alone when only the executable changes.
   func checkSoundSupport() {
-    soundProbe?.cancel()
+    cancelProbe()
+    probeAfterQuit = session.quitPending
+    guard !probeAfterQuit else { return }
     supportsSound = false
     let settings = session.settings
     guard settings.mode == .managed, settings.selection != nil else { return }
-    soundProbe = Task {
-      let supported = await Task.detached(executorPreference: OwnThreadExecutor.shared) {
-        (try? settings.instanceTools()?.features.contains(OutputLevel.feature)) == true
-      }.value
-      guard !Task.isCancelled else { return }
-      supportsSound = supported
+    soundProbe = session.instanceTasks.start { [weak self] in
+      let supported = try? await onOwnThread {
+        try settings.instanceTools()?.features.contains(OutputLevel.feature)
+      }
+      guard let self, !Task.isCancelled else { return }
+      self.soundProbe = nil
+      self.supportsSound = supported == true
+    }
+  }
+
+  private func cancelProbe() {
+    soundProbe?.cancel()
+    soundProbe = nil
+  }
+
+  func quitChanged() {
+    if session.quitPending {
+      refreshAfterQuit = reading != nil || heldCheck != nil
+      probeAfterQuit = soundProbe != nil
+      cancelRead()
+      cancelProbe()
+    } else {
+      if probeAfterQuit { checkSoundSupport() }
+      if refreshAfterQuit { refresh() }
     }
   }
 
@@ -110,7 +134,7 @@ final class InstanceUpdates: ObservableObject {
   private func recheckIfHeld() {
     heldCheck?.cancel()
     heldCheck = nil
-    guard inUse else { return }
+    guard inUse, !session.quitPending else { return }
     heldCheck = Task { [weak self] in
       try? await Task.sleep(for: .seconds(5))
       guard !Task.isCancelled, let self, self.inUse else { return }
@@ -133,7 +157,14 @@ final class InstanceUpdates: ObservableObject {
   func refresh() {
     // An exit or a revert reads its own result before following a new selection.
     guard !busy else { return }
+    refreshAfterQuit = session.quitPending
+    guard !refreshAfterQuit else { return }
     cancelRead()
+    if let exitRead {
+      busy = true
+      reading = session.instanceTasks.start(exitRead)
+      return
+    }
     let settings = boot?.settings ?? session.settings
     identity.follow(target)
     if snapshot?.id != target || !settings.isConfigured {
@@ -143,12 +174,14 @@ final class InstanceUpdates: ObservableObject {
       flow = UpdateFlow()
     }
     guard let id = target, settings.isConfigured else { return }
-    reading = Task { [weak self, source = session.imageSetup?.source, plan = boot?.plan] in
+    reading = session.instanceTasks.start {
+      [weak self, source = session.imageSetup?.source, plan = boot?.plan] in
       let result = await Self.read(id, settings, source, running: plan)
-      guard let self, !Task.isCancelled, self.target == id else { return }
+      guard let self, !Task.isCancelled else { return }
       self.reading = nil
+      guard self.target == id else { return }
       if self.session.settings.executable == settings.executable, case .success(let found) = result {
-        self.soundProbe?.cancel()
+        self.cancelProbe()
         self.supportsSound = found?.engine.contains(OutputLevel.feature) == true
       }
       self.take(result)
@@ -187,13 +220,14 @@ final class InstanceUpdates: ObservableObject {
 
   func engineStarted(_ plan: RuntimePlan, token: UUID) {
     cancelRead()
+    exitRead = nil
     boot = (plan, session.settings)
     milestones = []
     bootStarted = nil
     identity.engineStarted()
     lastNotice = lastNotice?.afterStart
     if let found = plan.snapshot {
-      soundProbe?.cancel()
+      cancelProbe()
       supportsSound = found.engine.contains(OutputLevel.feature)
       take(found)
     }
@@ -257,6 +291,7 @@ final class InstanceUpdates: ObservableObject {
     bootStarted = nil
     milestones = []
     cancelRead()
+    exitRead = nil
     if !flow.needsExitState { flow = UpdateFlow() }
   }
 
@@ -269,11 +304,11 @@ final class InstanceUpdates: ObservableObject {
       if let usual { session.report(usual) }
       return
     }
-    busy = true
     let settings = ended.settings
-    reading = Task { [weak self, source = session.imageSetup?.source] in
+    exitRead = { [weak self, source = session.imageSetup?.source] in
       let result = await Self.read(id, settings, source)
       guard let self, !Task.isCancelled else { return }
+      self.exitRead = nil
       self.reading = nil
       self.busy = false
       guard self.target == id else {
@@ -303,6 +338,7 @@ final class InstanceUpdates: ObservableObject {
       if !takesOver, let usual { self.session.report(usual) }
       self.perform(actions)
     }
+    refresh()
   }
 
   /// The person has read how the last update ended.
@@ -321,7 +357,9 @@ final class InstanceUpdates: ObservableObject {
   /// The command that is on offer for as long as an update waits.
   func goBack() {
     guard let record = snapshot?.record, record.id == target, let current = flow.waiting?.current,
-      !inUse, !session.selectingInstance, !previousTooOld, !flow.isGoingBack, !busy else { return }
+      !inUse, !session.selectingInstance, !session.quitPending, !previousTooOld, !flow.isGoingBack,
+      !busy
+    else { return }
     let id = record.id
     let alert = NSAlert()
     alert.alertStyle = .warning
@@ -329,7 +367,8 @@ final class InstanceUpdates: ObservableObject {
     alert.informativeText = UpdateText.goBackWarning
     alert.addActions(destructive: "Go Back")
     NSApp.activate()
-    guard alert.runModal() == .alertFirstButtonReturn, !busy, !inUse, target == id,
+    guard alert.runModal() == .alertFirstButtonReturn, !busy, !inUse, !session.quitPending,
+      !session.selectingInstance, !previousTooOld, !flow.isGoingBack, target == id,
       snapshot?.id == id, flow.waiting?.current == current else { return }
     perform(flow.handle(.goBack))
   }
@@ -416,7 +455,7 @@ final class InstanceUpdates: ObservableObject {
     cancelRead()
     busy = true
     let settings = session.settings
-    Task { [weak self] in
+    session.instanceTasks.start { [weak self] in
       let result = await Task.detached(executorPreference: OwnThreadExecutor.shared, priority: .userInitiated) {
         Result { try settings.goBack(id, automatic: automatic, current: current) }
       }.value
@@ -458,7 +497,7 @@ final class InstanceUpdates: ObservableObject {
     let index = alert.runUpdateModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
     guard !busy, !inUse, target == id, snapshot?.id == id, flow.waiting?.current == current,
       flow.question == question else { return }
-    let choice = choices.indices.contains(index) ? choices[index] : .later
+    let choice = !session.quitPending && choices.indices.contains(index) ? choices[index] : .later
     perform(flow.handle(.chose(choice)))
   }
 }
