@@ -445,11 +445,63 @@
         let path = try publishNote(in: root, swaps: false, sync: sync) { save, temporary in
           #expect(!FileManager.default.fileExists(atPath: temporary.path))
           try Data("later edit".utf8).write(to: save.file)
-          #expect(save.keepOriginal() == temporary)
+          let previous = save.keepOriginal()
+          #expect(previous?.url == temporary)
+          #expect(previous?.edited == false)
           #expect(try Data(contentsOf: save.file) == Data("later edit".utf8))
         }
         defer { removeTemporaryNote(path) }
         #expect(try Data(contentsOf: path) == original)
+      }
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func recoveryKeepsAnEditThroughAnOpenMacFile(swaps: Bool, sync: Bool) throws {
+      try withFolder { root, _ in
+        var editor: FileHandle?
+        let edit = Data(" from the Mac".utf8)
+        let path = try publishNote(
+          in: root, swaps: swaps, sync: sync,
+          beforeSave: { url in editor = try FileHandle(forWritingTo: url) }
+        ) { save, temporary in
+          let handle = try #require(editor)
+          try handle.seekToEnd()
+          try handle.write(contentsOf: edit)
+          try handle.close()
+          let previous = save.keepOriginal()
+          #expect(previous?.url == temporary)
+          #expect(previous?.edited == true)
+          #expect(try Data(contentsOf: save.file) == Data("new".utf8))
+        }
+        guard FileManager.default.fileExists(atPath: path.path) else {
+          Issue.record("The Mac edit disappeared.")
+          return
+        }
+        defer { removeTemporaryNote(path) }
+        #expect(try Data(contentsOf: path) == original + edit)
+      }
+    }
+
+    @Test(arguments: [false, true])
+    func aMacSaveDuringAnUnsupportedSwapWins(atomic: Bool) throws {
+      try withFolder { root, _ in
+        let url = root.appending(path: "note.txt")
+        let edited = Data("new Mac text".utf8)
+        try original.write(to: url)
+        let access = try FolderAccess(folder: root) { _, _, _ in
+          do {
+            try edited.write(to: url, options: atomic ? .atomic : [])
+          } catch {
+            Issue.record(error)
+          }
+          errno = ENOTSUP
+          return false
+        }
+        let id = try #require(try access.list(access.root.id).first).id
+        #expect(throws: POSIXError(.ESTALE)) {
+          try replace(id, in: access, with: Data("from Android".utf8))
+        }
+        #expect(try Data(contentsOf: url) == edited)
       }
     }
 
@@ -469,7 +521,8 @@
 
     /// Record the temporary path and exercise both swap and rename on the same volume.
     private func publishNote(
-      in root: URL, swaps: Bool, sync: Bool, check: (FolderAccess.Replacement, URL) throws -> Void
+      in root: URL, swaps: Bool, sync: Bool, beforeSave: (URL) throws -> Void = { _ in },
+      check: (FolderAccess.Replacement, URL) throws -> Void
     ) throws -> URL {
       try original.write(to: root.appending(path: "note.txt"))
       var draftPath: String?
@@ -485,6 +538,7 @@
       let handle = try access.open(id, mode: "wt", prepareTruncate: true)
       try access.truncate(handle) { false }
       _ = try access.write(handle, offset: 0, data: Data("new".utf8))
+      try beforeSave(root.appending(path: "note.txt"))
       let save = try #require(try sync ? access.sync(handle) : access.close(handle))
       let path = URL(filePath: try #require(draftPath))
       try check(save, path)

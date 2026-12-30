@@ -127,7 +127,8 @@
     }
 
     enum Interruption: CaseIterable {
-      case unread, disconnected, wrongReceipt, wrongVersion, anotherRequest, malformed, stopped
+      case unread, disconnected, edited, stopped
+      case wrongReceipt, wrongVersion, anotherRequest, malformed
     }
 
     @Test(arguments: ["sync", "close"], Interruption.allCases)
@@ -143,6 +144,7 @@
             guard let root = try guest.folderFrame().root else {
               throw GuestPeerError("Expected a folder attachment.")
             }
+            let editor = loss == .edited ? try FileHandle(forWritingTo: file) : nil
             _ = try guest.replaceNote(root.id, op: op)
             if loss == .unread {
               _ = try guest.read(4)  // Close with the body still in the socket.
@@ -151,6 +153,11 @@
             let receipt = try guest.saveReceipt()
             switch loss {
             case .disconnected, .unread: return
+            case .edited:
+              try editor?.seekToEnd()
+              try editor?.write(contentsOf: Data(" edited".utf8))
+              try editor?.close()
+              return
             case .wrongReceipt: try guest.reply(#"{"v":1,"receipt":"another save"}"#)
             case .wrongVersion: try guest.reply(#"{"v":2,"receipt":"\#(receipt)"}"#)
             case .anotherRequest: try guest.reply(#"{"v":1,"op":"list","receipt":"\#(receipt)"}"#)
@@ -180,12 +187,14 @@
             #expect(warning.localizedDescription.contains(previous.path))
             #expect(warning.localizedDescription.contains(file.path))
             #expect(previous.lastPathComponent == file.lastPathComponent)
+            #expect(warning.localizedDescription.contains("later edits") == (loss == .edited))
             #expect(try Data(contentsOf: file) == Data("new".utf8))
-            #expect(try Data(contentsOf: previous) == Data("old".utf8))
+            let expected = Data((loss == .edited ? "old edited" : "old").utf8)
+            #expect(try Data(contentsOf: previous) == expected)
             let next = try FolderAccess(folder: selected)
             #expect(try next.list(next.root.id).map(\.name) == ["notes.txt"])
             try Data("later Mac edit".utf8).write(to: file)
-            #expect(try Data(contentsOf: previous) == Data("old".utf8))
+            #expect(try Data(contentsOf: previous) == expected)
           })
       }
     }

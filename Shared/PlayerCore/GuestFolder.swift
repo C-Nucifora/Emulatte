@@ -6,6 +6,13 @@ extension GuestClient {
   public struct UnconfirmedSave: LocalizedError {
     public let file: URL
     public let original: URL?
+    private let edited: Bool
+
+    init(file: URL, original: URL?, edited: Bool = false) {
+      self.file = file
+      self.original = original
+      self.edited = edited
+    }
 
     public var errorDescription: String? {
       let message =
@@ -13,10 +20,11 @@ extension GuestClient {
       guard let original else {
         return "\(message)\n\nEmulatte couldn’t keep the previous version."
       }
+      let details = edited ? "The previous version includes later edits from your Mac.\n" : ""
       return """
         \(message)
 
-        To keep the previous version, move it out of temporary storage now.
+        \(details)To keep the previous version, move it out of temporary storage now.
         \(original.path)
         """
     }
@@ -169,8 +177,9 @@ private struct FolderChannel {
           }
         }
       } catch {
+        let previous = replacement.keepOriginal()
         throw GuestClient.UnconfirmedSave(
-          file: replacement.file, original: replacement.keepOriginal())
+          file: replacement.file, original: previous?.url, edited: previous?.edited == true)
       }
     case .listing(let children):
       for entry in children {
