@@ -148,11 +148,11 @@ def observe(engine, start, before, row, seconds, *, size=None, final_window=None
                 break
         if event is None or when >= end:
             break
-        if when < start:
-            continue
         if event[0] in ("frames", "frames-off"):
             # A silent producer may still be showing its last frame. A retired
             # layout is gone, so its pixels cannot complete a visibility interval.
+            if when < start:
+                before = None
             visible = None
             if event[0] == "frames":
                 last = None
@@ -164,6 +164,11 @@ def observe(engine, start, before, row, seconds, *, size=None, final_window=None
         if size and (current.width, current.height) != size:
             continue
         rgb = engine.ring.snapshot(int(event[2]), exact=True)
+        if when < start:
+            # The display can change between baseline() and the launch request.
+            if rgb is not None:
+                before = rgb
+            continue
         if rgb is None:
             # An overwritten slot might have held a blank frame. Even if the
             # same picture returns it must now earn a fresh interval.

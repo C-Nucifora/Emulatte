@@ -97,7 +97,7 @@ class ObservationTests(unittest.TestCase):
         self.assertEqual(activity_state(history, 4, "org.example"), "other")
         self.assertEqual(activity_state(history, 4, "org.other"), "permission_prompt")
 
-    def observe(self, events, ring, seconds=run.OBSERVE):
+    def observe(self, events, ring, seconds=run.OBSERVE, *, before=None):
         class Display:
             layout = getattr(ring, "layout", None)
 
@@ -113,8 +113,44 @@ class ObservationTests(unittest.TestCase):
         display.ring = ring
         row = {"first_change_ms": None, "observe_s": seconds}
         with patch.object(run.time, "monotonic", return_value=1):
-            run.observe(display, 1, None, row)
+            run.observe(display, 1, before, row)
         return row
+
+    def test_only_the_last_readable_picture_before_launch_is_the_baseline(self):
+        initial = b"\0\0\0\xff\xff\xff"
+        latest = b"\xff\xff\xff\0\0\0"
+
+        class Picture:
+            layout = Layout(1, 2, 1, 8, 0, "/test")
+
+            def snapshot(self, sequence, *, exact):
+                return {1: bytes(6), 2: latest, 3: None, 4: latest, 5: initial}[sequence]
+
+        queued = [(0.6, 1), (0.8, 2), (0.9, 3)]
+        none = self.observe(queued.copy(), Picture(), before=initial)
+        self.assertIsNone(none["frames"])
+        self.assertIsNone(none["first_rgb_change_ms"])
+        same = self.observe(queued + [(1.04, 4)], Picture(), before=initial)
+        self.assertEqual(same["frames"], "transition")
+        self.assertIsNone(same["first_rgb_change_ms"])
+        self.assertIsNone(same["frame_draw_ms"])
+        back = self.observe(queued + [(1, 5)], Picture(), before=initial)
+        self.assertEqual(back["frames"], "stable")
+        self.assertEqual(back["first_rgb_change_ms"], 0)
+        self.assertEqual(back["frame_draw_ms"], 0)
+
+    def test_retired_layout_cannot_supply_the_prelaunch_picture(self):
+        class Picture:
+            layout = Layout(1, 2, 1, 8, 0, "/test")
+
+            def snapshot(self, sequence, *, exact):
+                return b"\0\0\0\xff\xff\xff"
+
+        for retirement in ([(0.9, "frames")], [(0.8, "frames-off"), (0.9, "frames")]):
+            with self.subTest(retirement=retirement):
+                row = self.observe([(0.7, 1)] + retirement + [(1.04, 1)], Picture(),
+                                   before=Picture().snapshot(1, exact=True))
+                self.assertEqual(row["frame_draw_ms"], 40)
 
     def test_slow_start_can_go_blank_between_splash_and_content(self):
         class Picture:
@@ -584,6 +620,25 @@ class RunnerTests(unittest.TestCase):
         self.assertIsNone(row["png"])
         self.assertIsNone(row["frames"])
         self.assertTrue(row["closed"])
+
+    def test_picture_queued_before_launch_is_not_a_new_draw(self):
+        self.need_ring()
+        self.add("stale")
+        launch = run.RunGuest.launch
+
+        def paint_before_request(guest, **fields):
+            with self.sim.lock:
+                screen = self.sim.screens[1]
+                screen.pattern = True
+                self.sim.paint(screen)
+            return launch(guest, **fields)
+
+        with patch.object(run.RunGuest, "launch", paint_before_request):
+            row = self.invoke("--all")["stale"]
+        self.assertEqual(row["outcome"], "transition")
+        self.assertIsNotNone(row["first_rgb_change_ms"])
+        self.assertIsNone(row["frame_draw_ms"])
+        self.assertIsNone(row["visible_since_ms"])
 
     def test_unplug_during_observation_cannot_pass_on_a_stale_frame(self):
         self.need_ring()

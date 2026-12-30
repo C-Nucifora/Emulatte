@@ -585,7 +585,9 @@ shape. A later resize deliberately tests a different mode.
 
 Android knows when the activity drew. A warm launch may have no log entry.
 Frame times start just before the launch request. The runner checks the
-ring slot for each exact event. A changed picture must have at least 24
+ring slot for each exact event. It compares new pictures with the last
+readable picture on the active display layout before the request, including
+any frames still in the event queue. A changed picture must have at least 24
 levels of contrast in one RGB channel inside the central 80% of each axis.
 This ignores system bars and slight shading on a grey launch surface.
 Content must persist for 150 ms. Animated content qualifies, and a still
