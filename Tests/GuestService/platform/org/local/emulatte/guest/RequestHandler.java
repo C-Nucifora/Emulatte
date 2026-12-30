@@ -3,6 +3,7 @@ package org.local.emulatte.guest;
 import org.json.JSONObject;
 
 final class RequestHandler {
+    long connectionOrder;
     static final int VERSION = 1;
     final android.content.Context context = new android.content.Context();
     boolean remove;
@@ -18,8 +19,9 @@ final class RequestHandler {
     }
 
     boolean handle(GuestAccess access, Displays displays, String frame, java.io.FileInputStream in,
-            java.io.OutputStream out, JSONObject reply) {
+            java.io.OutputStream out, JSONObject reply, long order) {
         timeout = android.system.Os.timeout;
+        connectionOrder = order;
         handled = displays.active() && frame.equals("{}");
         if (remove) context.displays.listener.onDisplayRemoved(7);
         return false;

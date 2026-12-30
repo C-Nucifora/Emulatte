@@ -15,7 +15,8 @@ import java.util.List;
 final class VsockServerTest {
     public static void main(String[] args) throws Exception {
         Path path = Path.of(args[0], "window-socket");
-        var serve = VsockServer.class.getDeclaredMethod("serve", ParcelFileDescriptor.class, long.class);
+        var serve = VsockServer.class.getDeclaredMethod(
+                "serve", ParcelFileDescriptor.class, long.class, long.class);
         serve.setAccessible(true);
         for (boolean removed : new boolean[] {false, true}) {
             try (RandomAccessFile file = new RandomAccessFile(path.toFile(), "rw")) {
@@ -28,8 +29,10 @@ final class VsockServerTest {
                 handler.remove = removed;
                 Os.shutdown = null;
                 Os.timeout = -1;
-                serve.invoke(new VsockServer(handler, 5702), new ParcelFileDescriptor(file.getFD()), 0L);
+                serve.invoke(new VsockServer(handler, 5702),
+                        new ParcelFileDescriptor(file.getFD()), 0L, 1L);
                 closed(0, 1, "window request");
+                if (handler.connectionOrder != 1) throw new AssertionError("missing connection order");
                 if (!handler.handled || handler.timeout != 0) {
                     throw new AssertionError("first frame timeout reached the stream");
                 }

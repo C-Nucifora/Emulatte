@@ -42,10 +42,14 @@ public class Os {
     }
 
     public static Runnable onWait;
+    public interface Probe {
+        int poll(StructPollfd[] sockets) throws ErrnoException;
+    }
+    public static Probe probe = sockets -> 0;
 
     public static int poll(StructPollfd[] sockets, int wait) throws ErrnoException {
         if (wait == 0) {
-            return 0;
+            return probe.poll(sockets);
         }
         onWait.run();
         return 1;

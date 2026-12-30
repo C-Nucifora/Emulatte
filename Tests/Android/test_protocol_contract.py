@@ -253,7 +253,7 @@ class GuestServiceTests(unittest.TestCase):
         self.assertIn("GuestAccess.read(mPort, first == null ? in : first)", server)
         self.assertLess(server.index("mHandler.displays(access)"), server.index("Wire.readRequest("))
         self.assertIn("mHandler.monitor(displays,", server)
-        self.assertIn("mHandler.handle(access, displays, frame, in, out, reply)", server)
+        self.assertIn("mHandler.handle(access, displays, frame, in, out, reply, order)", server)
         handler = self.java.files["RequestHandler"]
         self.assertLess(handler.index("access.authorize(op,"), handler.index("switch (op)"))
         self.assertIn("DisplayWatch.stream(mContext, displays,", handler)

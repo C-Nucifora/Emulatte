@@ -54,7 +54,8 @@ final class RequestHandler {
 
     /** Returns true when a streaming operation has already sent its own replies. */
     boolean handle(GuestAccess access, Displays displays, String frame, FileInputStream in,
-            OutputStream out, JSONObject reply) throws RequestException, IOException, JSONException {
+            OutputStream out, JSONObject reply, long order)
+            throws RequestException, IOException, JSONException {
         JSONObject request = parse(frame);
         if (requireInteger(request, "v") != VERSION) {
             throw new RequestException("unsupported protocol version");
@@ -100,7 +101,8 @@ final class RequestHandler {
             case "obb.import" -> Obb.receive(mContext, request, in);
             case "obb.remove" -> Obb.remove(mContext, request);
             case "clipboard.get" -> reply.put("text", mClipboard.read());
-            case "clipboard.set" -> mClipboard.write(requireString(request, "text"));
+            case "clipboard.set" -> mClipboard.write(
+                    requireString(request, "text"), in.getFD(), order);
             case "clipboard.watch" -> {
                 ClipboardWatch.watch(mContext, in);
                 return true;

@@ -42,6 +42,7 @@ javac --release 17 -encoding UTF-8 -Xlint:all -cp "$work" -d "$work" \
 # Only the Android-facing tests use the small framework doubles in platform.
 javac --release 17 -encoding UTF-8 -Xlint:all -cp "$work" -d "$work" \
     -sourcepath "$tests/platform" "$source/VsockServer.java" "$tests/VsockServerTest.java" \
+    "$source/TextClipboard.java" "$tests/TextClipboardTest.java" \
     "$source/GuestLink.java" "$tests/GuestLinkTest.java" \
     "$source/LinkWire.java" "$tests/LinkWireTest.java" \
     "$source/TextInputService.java" "$source/TextInputSession.java" "$tests/TextInputServiceTest.java" \
@@ -55,6 +56,7 @@ javac --release 17 -encoding UTF-8 -Xlint:all -cp "$work" -d "$work" \
     "$tests/FakeMac.java" "$tests/MacFolderSaveTest.java" "$tests/MacFolderLoopTest.java"
 java -cp "$work" org.local.emulatte.guest.LinkWireTest
 java -cp "$work" org.local.emulatte.guest.VsockServerTest "$work"
+java -cp "$work" org.local.emulatte.guest.TextClipboardTest "$work"
 java -cp "$work" org.local.emulatte.guest.A11yPlatformTest
 java -ea -cp "$work" org.local.emulatte.guest.ManyViewsTest
 java -cp "$work" org.local.emulatte.guest.TextInputServiceTest

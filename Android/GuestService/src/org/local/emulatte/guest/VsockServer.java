@@ -5,6 +5,7 @@ import android.os.SystemClock;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
+import android.system.StructPollfd;
 import android.system.StructTimeval;
 import android.system.VmSocketAddress;
 import android.util.Log;
@@ -19,6 +20,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.IntUnaryOperator;
 
 /** Accepts vsock connections from the host and answers one request on each. */
@@ -27,6 +29,9 @@ final class VsockServer implements Runnable {
     /** Accepting only starts a thread, so this has to hold no more than a burst. */
     private static final int BACKLOG = 128;
     private static final long DRAIN_IDLE_MS = 5_000;
+
+    // Both listeners share the clipboard. Number connections before their workers can race.
+    private static final AtomicLong sNextConnection = new AtomicLong();
 
     private final RequestHandler mHandler;
     private final int mPort;
@@ -78,8 +83,10 @@ final class VsockServer implements Runnable {
         ParcelFileDescriptor pending = null;
         try {
             long started;
+            long order;
             try {
                 started = SystemClock.elapsedRealtime();
+                order = sNextConnection.incrementAndGet();
                 pending = ParcelFileDescriptor.dup(connection);
             } finally {
                 Os.close(connection);
@@ -91,7 +98,7 @@ final class VsockServer implements Runnable {
                 return;
             }
             ParcelFileDescriptor socket = pending;
-            mConnections.newThread(() -> serve(socket, started)).start();
+            mConnections.newThread(() -> serve(socket, started, order)).start();
             pending = null; // Only serve owns the duplicate now.
         } finally {
             if (pending != null) {
@@ -102,7 +109,7 @@ final class VsockServer implements Runnable {
         accepted.run();
     }
 
-    private void serve(ParcelFileDescriptor socket, long started) {
+    private void serve(ParcelFileDescriptor socket, long started, long order) {
         try (socket) {
             FileInputStream in = new FileInputStream(socket.getFileDescriptor());
             OutputStream out = new FileOutputStream(socket.getFileDescriptor());
@@ -119,7 +126,7 @@ final class VsockServer implements Runnable {
                     if (first != null) {
                         first.finish();
                     }
-                    if (mHandler.handle(access, displays, frame, in, out, reply)) {
+                    if (mHandler.handle(access, displays, frame, in, out, reply, order)) {
                         return;
                     }
                     if (displays.active()) {
@@ -161,6 +168,19 @@ final class VsockServer implements Runnable {
                     OsConstants.SO_RCVTIMEO, StructTimeval.fromMillis(millis));
         } catch (ErrnoException e) {
             throw e.rethrowAsIOException();
+        }
+    }
+
+    /** Only for requests with no more input. A half-close also ends the request. */
+    static boolean pollDisconnected(StructPollfd[] socket) throws ErrnoException {
+        while (true) {
+            try {
+                return Os.poll(socket, 0) != 0;
+            } catch (ErrnoException e) {
+                if (e.errno != OsConstants.EINTR) {
+                    throw e;
+                }
+            }
         }
     }
 

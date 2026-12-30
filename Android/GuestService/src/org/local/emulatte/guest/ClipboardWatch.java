@@ -137,7 +137,7 @@ final class ClipboardWatch {
             throws IOException, ErrnoException, InterruptedException, JSONException {
         while (!filter.closed()) {
             // The protocol allows no more host input, including a half-close.
-            if (pollDisconnected(socket)) {
+            if (VsockServer.pollDisconnected(socket)) {
                 return;
             }
             boolean active = GuestApplication.sharingAllowed(context);
@@ -155,18 +155,6 @@ final class ClipboardWatch {
                 }
             }
             filter.awaitWork(IDLE_POLL_MS);
-        }
-    }
-
-    private static boolean pollDisconnected(StructPollfd[] socket) throws ErrnoException {
-        while (true) {
-            try {
-                return Os.poll(socket, 0) != 0;
-            } catch (ErrnoException e) {
-                if (e.errno != OsConstants.EINTR) {
-                    throw e;
-                }
-            }
         }
     }
 

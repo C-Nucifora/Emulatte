@@ -5,8 +5,12 @@ import android.content.ClipDescription;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.os.PersistableBundle;
+import android.system.ErrnoException;
+import android.system.OsConstants;
+import android.system.StructPollfd;
 import android.text.TextUtils;
 
+import java.io.FileDescriptor;
 import java.util.UUID;
 
 /** A single transfer initiated by the user. Never listens for clipboard changes. */
@@ -14,6 +18,7 @@ final class TextClipboard {
     private static final String TOKEN = "org.local.emulatte.guest.transfer";
     private final ClipboardManager mClipboard;
     private final Context mContext;
+    private long mLastSubmittedOrder;
 
     TextClipboard(Context context) {
         mClipboard = context.getSystemService(ClipboardManager.class);
@@ -53,15 +58,30 @@ final class TextClipboard {
 
     // The manager and launchers share this clipboard. A second Mac write
     // must not replace the first token before Android confirms it.
-    synchronized void write(String text) throws RequestException {
+    synchronized void write(String text, FileDescriptor connection, long order)
+            throws RequestException {
         try {
             requireUnlocked();
+            if (order <= mLastSubmittedOrder) {
+                throw new RequestException("The clipboard transfer is out of date.");
+            }
             String token = UUID.randomUUID().toString();
             ClipData clip = ClipData.newPlainText("Mac", text);
             PersistableBundle extras = new PersistableBundle();
             extras.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true);
             extras.putString(TOKEN, token);
             clip.getDescription().setExtras(extras);
+            // The caller may have timed out while waiting for this lock. No bytes follow the text.
+            StructPollfd socket = new StructPollfd();
+            socket.fd = connection;
+            socket.events = (short) OsConstants.POLLIN;
+            if (!connection.valid()
+                    || VsockServer.pollDisconnected(new StructPollfd[] {socket})) {
+                throw new RequestException("The clipboard connection ended unexpectedly.");
+            }
+            // Android can apply the clip even if the call or the confirmation fails.
+            // In either case an earlier worker must not put the old clip back.
+            mLastSubmittedOrder = order;
             mClipboard.setPrimaryClip(clip);
             // AppOps may silently reject a write. Do not read the text back to check it.
             ClipDescription current = mClipboard.getPrimaryClipDescription();
@@ -69,7 +89,7 @@ final class TextClipboard {
                     && token.equals(current.getExtras().getString(TOKEN))) {
                 return;
             }
-        } catch (RuntimeException ignored) {
+        } catch (ErrnoException | RuntimeException ignored) {
             // Keep potentially sensitive content out of the error path.
         }
         throw new RequestException("Android could not confirm the clipboard transfer.");

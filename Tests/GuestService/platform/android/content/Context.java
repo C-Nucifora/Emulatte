@@ -6,6 +6,7 @@ public class Context {
     public final android.os.storage.StorageManager storage = new android.os.storage.StorageManager();
     public final ContentResolver resolver = new ContentResolver();
     public final SharedPreferences prefs = new SharedPreferences();
+    public final ClipboardManager clipboard = new ClipboardManager();
 
     public Context createDeviceProtectedStorageContext() { return this; }
     public Context getApplicationContext() { return this; }
@@ -15,6 +16,7 @@ public class Context {
     public String getPackageName() { return "org.local.emulatte.guest"; }
 
     public <T> T getSystemService(Class<T> type) {
+        if (type == ClipboardManager.class) return type.cast(clipboard);
         return type.cast(type == android.os.storage.StorageManager.class ? storage
                 : type == android.os.UserManager.class ? new android.os.UserManager() : displays);
     }

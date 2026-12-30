@@ -572,7 +572,9 @@ Quitting Emulatte during an install asks first and says what is lost. If the use
 
 `clipboard.get` requires a single, non-empty `text/plain` item with no URI, intent, intent sender or HTML, not marked sensitive. `clipboard.set` marks the new clip sensitive (`ClipDescription.EXTRA_IS_SENSITIVE`) and confirms the write through its description without reading the text back. As a result, neither `clipboard.get` nor `clipboard.watch` exports text that the Mac set.
 
-The guest checks each Mac write before it lets another replace the clip. Independent connections can still arrive in either order. During automatic sync the manager waits for a reply before forwarding the latest Mac copy. If it loses the reply after sending a complete request, it skips the retry to avoid overwriting a newer copy. A stalled request can delay the next copy until the existing 60-second timeout.
+Both guest listeners number connections before starting their workers. Once the guest submits a copy to Android, it rejects older requests even if Android fails to confirm the write. It checks for a disconnect immediately before submitting. Send nothing after the request and keep the connection open for the reply. Closing it cannot undo a write Android has already received.
+
+Independent connections can still arrive in either order. During automatic sync the manager waits for a reply before forwarding the latest Mac copy. If it loses the reply after sending a complete request, it skips the retry to avoid overwriting a newer copy. A stalled request can delay the next copy until the existing 60-second timeout.
 
 `clipboard.watch` registers a `ClipboardManager.OnPrimaryClipChangedListener`, which Android 17's `ClipboardService` delivers in the background because the app holds `READ_CLIPBOARD_IN_BACKGROUND`. The listener exists only while a watch connection is open. Send nothing after the request; close the connection to stop.
 
