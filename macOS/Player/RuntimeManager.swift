@@ -206,6 +206,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   private var owners: [pid_t: LauncherOwner] = [:]
   private typealias Boot = InstanceSwitch<LauncherOwner>.Boot
   private var switcher = InstanceSwitch<LauncherOwner>()
+  private var switchCheck: Task<Void, Never>?
   /// What the accepted switch starts. The plan holds the instance's lock.
   private var prepared: (plan: RuntimePlan, settings: RuntimeConfiguration)?
   /// The launchers to tell if the switch fails, by their request.
@@ -611,7 +612,7 @@ final class RuntimeManager: NSObject, ObservableObject {
         // A new instance gets its ID while it starts.
         guard let current = currentOwner else { return false }
         if owner == current { return true }
-        guard phase != .stopping else { return false }
+        guard phase != .stopping, !selectingInstance else { return false }
         if owner == .attached || current == .attached {
           tell(Self.otherAndroid, request)
           return false
@@ -645,69 +646,90 @@ final class RuntimeManager: NSObject, ObservableObject {
       name, object: request.token.uuidString, userInfo: details, deliverImmediately: true)
   }
 
+  /// A cancelled check can still be finishing a disk read. Keep both the
+  /// session lock and the selection until the worker has handed back its plan.
+  func checkSwitch(
+    acquire: @escaping () throws -> SessionLock = { try SessionLock() },
+    _ checks: @escaping @MainActor () async throws -> Void
+  ) {
+    selectingInstance = true
+    switchCheck = instanceTasks.start { [self] in
+      defer {
+        switchCheck = nil
+        selectingInstance = false
+      }
+      guard !Task.isCancelled, !quitPending else { return }
+      do {
+        if sessionLock == nil { sessionLock = try acquire() }
+        let held = sessionLock
+        defer { withExtendedLifetime(held) {} }
+        try await checks()
+      } catch {
+        if !Task.isCancelled { failSwitch(error) }
+      }
+    }
+  }
+
   /// The first half of a switch. Every check and every question comes before the
   /// other Android stops. What is left afterwards is to run the engine.
   private func check(_ wanted: UUID, for id: UUID) {
     let requested = settings
     let source = imageSetup?.source
     let cameraAuthorized = camera.authorized
-    instanceTasks.start { [self] in
-      guard switcher.active?.id == id, !quitPending else { return }
-      do {
-        // The Android that runs has this lock. Otherwise hold it from here on.
-        if sessionLock == nil { sessionLock = try SessionLock() }
-        if let field = RuntimeLabels.Field.allCases.first(where: { invalidNumbers[$0] != nil }) {
-          throw PlayerError(RuntimeLabels.current.invalidNumber(field))
-        }
-        let outcome = try await SwitchPreflight.run(
-          isCurrent: { switcher.active?.id == id },
-          choose: {
-            try await InstanceOrigin.settle { answered in
-              try await Task.detached(executorPreference: OwnThreadExecutor.shared, priority: .userInitiated) {
-                if let answered { try requested.adopt(answered) }
-                return try requested.checkedSelection(Self.entry(wanted), source: source)
-              }.value
-            } ask: { refused in
-              await self.askOrigin(refused) { self.switcher.active?.id == id }
+    checkSwitch { [self] in
+      if let field = RuntimeLabels.Field.allCases.first(where: { invalidNumbers[$0] != nil }) {
+        throw PlayerError(RuntimeLabels.current.invalidNumber(field))
+      }
+      let outcome = try await SwitchPreflight.run(
+        isCurrent: { switcher.active?.id == id },
+        choose: {
+          try await InstanceOrigin.settle { answered in
+            try await onOwnThread {
+              try Task.checkCancellation()
+              if let answered { try requested.adopt(answered) }
+              return try requested.checkedSelection(Self.entry(wanted), source: source)
             }
-          },
-          // There is a downloaded package but the engine found no disks.
-          needsEmptyDisk: { $0.settings.images != nil },
-          agreesToEmptyDisk: {
-            await ask { self.confirmNewInstance(storageGB: requested.storageGB) }
-          },
-          prepare: { chosen in
-            try await Task.detached(executorPreference: OwnThreadExecutor.shared, priority: .userInitiated) {
-              try chosen.settings.prepare(cameraAuthorized: cameraAuthorized, source: source, checking: chosen.folder)
-            }.value
-          },
-          discard: { $0.cleanUp() },
-          keep: { prepared = ($0, $1.settings) },
-          agreesToStop: {
-            // The launcher has already said that apps close. Ask only about more than that.
-            guard phase != .stopped, phase != .stopping else { return true }
-            var state = backgroundState()
-            state.hasApps = false
-            guard let warning = state.warning(before: .stop) else { return true }
-            return await ask { self.agrees(to: warning) }
-          })
-        switch outcome {
-        case .ready: break
-        case .cancelled: return callOffSwitch(id)
-        case .superseded: return
-        }
-        // Android can have stopped or restarted during a question.
-        switch switcher.checked(id, running: currentBoot) {
-        case .stop:
-          let boot = phase == .starting || phase == .waitingForAndroid ? self.plan?.process : nil
-          stop(.requested, confirmedBoot: boot)
-        case .start: startSwitched()
-        // The launchers ask again, and hear about the Android that runs now.
-        case .abandon: if switcher.active == nil { dropSwitch(tellsLaunchers: false) }
-        }
-      } catch {
-        guard switcher.active?.id == id else { return }
-        failSwitch(error)
+          } ask: { refused in
+            await self.askOrigin(refused) { self.switcher.active?.id == id }
+          }
+        },
+        // There is a downloaded package but the engine found no disks.
+        needsEmptyDisk: { $0.settings.images != nil },
+        agreesToEmptyDisk: {
+          await ask {
+            self.switcher.active?.id == id && self.confirmNewInstance(storageGB: requested.storageGB)
+          }
+        },
+        prepare: { chosen in
+          try await onOwnThread {
+            try Task.checkCancellation()
+            return try chosen.settings.prepare(
+              cameraAuthorized: cameraAuthorized, source: source, checking: chosen.folder)
+          }
+        },
+        discard: { $0.cleanUp() },
+        keep: { prepared = ($0, $1.settings) },
+        agreesToStop: {
+          // The launcher has already said that apps close. Ask only about more than that.
+          guard phase != .stopped, phase != .stopping else { return true }
+          var state = backgroundState()
+          state.hasApps = false
+          guard let warning = state.warning(before: .stop) else { return true }
+          return await ask { self.switcher.active?.id == id && self.agrees(to: warning) }
+        })
+      switch outcome {
+      case .ready: break
+      case .cancelled: return callOffSwitch(id)
+      case .superseded: return
+      }
+      // Android can have stopped or restarted during a question.
+      switch switcher.checked(id, running: currentBoot) {
+      case .stop:
+        let boot = phase == .starting || phase == .waitingForAndroid ? self.plan?.process : nil
+        stop(.requested, confirmedBoot: boot)
+      case .start: startSwitched()
+      // The launchers ask again, and hear about the Android that runs now.
+      case .abandon: if switcher.active == nil { dropSwitch(tellsLaunchers: false) }
       }
     }
   }
@@ -724,10 +746,11 @@ final class RuntimeManager: NSObject, ObservableObject {
 
   /// The attempt can be over by the time the person answers. Then the answer counts for nothing.
   private func askOrigin(
-    _ refused: InstanceOrigin.Refused, while isCurrent: () -> Bool
+    _ refused: InstanceOrigin.Refused, while isCurrent: @escaping @MainActor () -> Bool
   ) async -> InstanceOrigin.Answer? {
     guard isCurrent() else { return nil }
-    let answer = await ask {
+    let answer: InstanceOrigin.Answer? = await ask {
+      guard isCurrent() else { return nil }
       NSApp.activate()
       return Self.originAnswer(Self.originAlert(refused).runModal())
     }
@@ -779,6 +802,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   /// Lets go of the target and tells every launcher that waits for it.
   func dropSwitch(tellsLaunchers: Bool = true) {
     _ = switcher.end()
+    switchCheck?.cancel()
     prepared?.plan.cleanUp()
     prepared = nil
     systemRequest.keepOnly(phase == .starting ? currentOwner : nil)
@@ -974,7 +998,9 @@ final class RuntimeManager: NSObject, ObservableObject {
       return worker
     }
     let first = prepare()
-    let current = { self.identifier == token && self.phase == .starting && self.settings == requested }
+    let current: @MainActor () -> Bool = {
+      self.identifier == token && self.phase == .starting && self.settings == requested
+    }
     let askOrigin: @MainActor (InstanceOrigin.Refused) async -> InstanceOrigin.Answer? = { refused in
       await self.askOrigin(refused, while: current)
     }
