@@ -41,7 +41,10 @@ final class FileExport {
         // Leaving this block releases the picker's read grant, even if the provider is stuck.
         try (ExportPickerActivity.Request picker = new ExportPickerActivity.Request();
                 ExportStream stream = new ExportStream(connected)) {
-            Uri uri = awaitSelection(picker.choose(context), connected);
+            Uri uri = awaitSelection(picker.choose(context), () -> {
+                connected.run();
+                picker.checkTask();
+            });
             JSONObject metadata = reply(true);
             if (uri == null) {
                 metadata.put("cancelled", true);

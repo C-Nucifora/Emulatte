@@ -8,6 +8,9 @@ public class Context {
     public final SharedPreferences prefs = new SharedPreferences();
     public final ClipboardManager clipboard = new ClipboardManager();
 
+    public Intent startedActivity;
+    public void startActivity(Intent intent, android.os.Bundle opts) { startedActivity = intent; }
+
     public Context createDeviceProtectedStorageContext() { return this; }
     public Context getApplicationContext() { return this; }
     public void unregisterReceiver(BroadcastReceiver receiver) {}

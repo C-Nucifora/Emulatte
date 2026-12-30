@@ -1,6 +1,7 @@
 package android.view;
 
 public class Display {
+    public static final int DEFAULT_DISPLAY = 0;
     public static final int INVALID_DISPLAY = -1;
     private final int id;
     public int port;

@@ -4,6 +4,7 @@ import android.os.Bundle;
 import android.provider.Settings;
 
 public class ContentResolver {
+    public static final String SCHEME_CONTENT = "content";
     public Runnable onEnable;
     public Bundle reply = new Bundle();
 

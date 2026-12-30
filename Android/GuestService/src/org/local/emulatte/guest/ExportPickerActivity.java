@@ -1,8 +1,9 @@
 package org.local.emulatte.guest;
 
 import android.app.Activity;
-import android.app.ActivityManager;
+import android.app.ActivityClient;
 import android.app.ActivityOptions;
+import android.app.ActivityTaskManager;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
@@ -11,6 +12,7 @@ import android.content.pm.ResolveInfo;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.IBinder;
 import android.os.Looper;
 import android.view.Display;
 
@@ -29,16 +31,17 @@ public final class ExportPickerActivity extends Activity {
     private Request mRequest;
 
     static final class Request implements AutoCloseable {
+        // Compare snapshots by identity. Android can reuse the token across recreations.
+        private record Detached(IBinder token) {}
+
         private final String mId = UUID.randomUUID().toString();
         private final CompletableFuture<Uri> mResult = new CompletableFuture<>();
-        private Context mContext;
+        private volatile Detached mDetached;
         // Only the main thread touches these, including during configuration changes.
         private ExportPickerActivity mActivity;
         private boolean mLaunched;
-        private int mTaskId;
 
         Future<Uri> choose(Context context) throws RequestException {
-            mContext = context;
             REQUESTS.put(mId, this);
             try {
                 // Give each connection its own task so closing one cannot dismiss another picker.
@@ -53,33 +56,55 @@ public final class ExportPickerActivity extends Activity {
             }
         }
 
-        @Override
-        public void close() {
-            REQUESTS.remove(mId);
+        /** Called on the connection thread while waiting for the picker. */
+        void checkTask() {
+            Detached task = mDetached;
+            if (task == null || mResult.isDone()) {
+                return;
+            }
+            try {
+                if (ActivityClient.getInstance().getTaskForActivity(task.token(), false)
+                        != ActivityTaskManager.INVALID_TASK_ID) {
+                    return;
+                }
+            } catch (RuntimeException ignored) {
+                // A failed lookup says nothing about the task. Try on the next connection check.
+                return;
+            }
             MAIN.post(() -> {
-                if (mActivity == null) {
-                    if (mLaunched) {
-                        removeTask();
-                    }
-                } else if (!mActivity.isFinishing()) {
-                    mActivity.finishActivity(PICK_FILE);
-                    mActivity.finishAndRemoveTask();
+                if (mDetached == task) {
+                    mResult.complete(null);
                 }
             });
         }
 
-        /** Android can discard the stopped activity but keep its task, picker and read grant. */
-        private void removeTask() {
-            try {
-                for (ActivityManager.AppTask task
-                        : mContext.getSystemService(ActivityManager.class).getAppTasks()) {
-                    if (task.getTaskInfo().taskId == mTaskId) {
-                        task.finishAndRemoveTask();
-                        return;
-                    }
+        @Override
+        public void close() {
+            mResult.complete(null);
+            REQUESTS.remove(mId);
+            MAIN.post(() -> {
+                if (!finishPicker()) {
+                    // Retry after any queued lifecycle callbacks. The connection has closed.
+                    MAIN.post(this::finishPicker);
                 }
+            });
+        }
+
+        private boolean finishPicker() {
+            try {
+                if (mActivity == null) {
+                    // Like finishAndRemoveTask(), using the discarded instance's activity record.
+                    Detached task = mDetached;
+                    return task == null || ActivityClient.getInstance().finishActivity(
+                            task.token(), RESULT_CANCELED, null, FINISH_TASK_WITH_ROOT_ACTIVITY);
+                }
+                if (!mActivity.isFinishing()) {
+                    mActivity.finishActivity(PICK_FILE);
+                    mActivity.finishAndRemoveTask();
+                }
+                return mActivity.isFinishing();
             } catch (RuntimeException ignored) {
-                // The task can finish during the lookup.
+                return false;
             }
         }
     }
@@ -98,12 +123,12 @@ public final class ExportPickerActivity extends Activity {
             finishAndRemoveTask();
             return;
         }
+        mRequest.mDetached = null;
         mRequest.mActivity = this;
         if (mRequest.mLaunched) {
             return;
         }
         mRequest.mLaunched = true;
-        mRequest.mTaskId = getTaskId();
         try {
             Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT)
                     .addCategory(Intent.CATEGORY_OPENABLE)
@@ -126,7 +151,8 @@ public final class ExportPickerActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode != PICK_FILE || mRequest == null || mRequest.mResult.isDone()) {
+        if (requestCode != PICK_FILE || mRequest == null || mRequest.mActivity != this
+                || mRequest.mResult.isDone()) {
             return;
         }
         if (resultCode == RESULT_CANCELED) {
@@ -172,6 +198,7 @@ public final class ExportPickerActivity extends Activity {
     protected void onDestroy() {
         if (mRequest != null && mRequest.mActivity == this) {
             mRequest.mActivity = null;
+            mRequest.mDetached = new Request.Detached(getActivityToken());
             // Android can discard a stopped instance and recreate it to deliver the result.
             if (isFinishing() && !isChangingConfigurations()) {
                 mRequest.mResult.complete(null);
