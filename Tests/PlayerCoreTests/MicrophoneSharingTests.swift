@@ -1,6 +1,7 @@
 import EngineClient
 import Foundation
 import Testing
+import TestSupport
 
 @testable import PlayerCore
 
@@ -47,6 +48,8 @@ struct MicrophoneSharingTests {
     #expect(microphone.status == MicrophoneSharing.paused)
     microphone.setRunning(true)
     #expect(!engine.recording)
+    #expect(microphone.status == MicrophoneSharing.stopping)
+    await engine.answer(1)
     #expect(microphone.status == MicrophoneSharing.off)
   }
 
@@ -94,19 +97,89 @@ struct MicrophoneSharingTests {
     microphone.set(true)
     await engine.answer(2)
     microphone.set(false)
-    #expect(microphone.status == MicrophoneSharing.off)
+    #expect(microphone.status == MicrophoneSharing.stopping)
     await engine.answer(3, .failure(refusal))
     #expect(microphone.status == MicrophoneSharing.stuck)
+  }
+
+  @Test(arguments: [false, true], [false, true])
+  func aPauseKeepsTheAnswerToAManualStop(accepted: Bool, answeredBeforePause: Bool) async {
+    let microphone = microphone()
+    microphone.set(true)
+    await engine.answer(0)
+    microphone.set(false)
+    let answer: Result<Void, EngineError> =
+      accepted ? .success(()) : .failure(.rejected(command: "microphone off", reason: "busy"))
+    if answeredBeforePause { await engine.answer(1, answer) }
+    microphone.setRunning(false)
+    if !answeredBeforePause { await engine.answer(1, answer) }
+    // The request and the confirmation both pause sharing.
+    microphone.setRunning(false)
+    #expect(microphone.status == (accepted ? MicrophoneSharing.paused : MicrophoneSharing.stuck))
+    microphone.setRunning(true)
+    #expect(microphone.status == (accepted ? MicrophoneSharing.off : MicrophoneSharing.stuck))
+    #expect(!microphone.chosen && engine.orders == [true, false])
+  }
+
+  @Test func aSilentStopWarnsUntilTheEngineConfirmsIt() async throws {
+    let microphone = microphone()
+    microphone.set(true)
+    await engine.answer(0)
+    let deadline = ManualDeadline()
+    QueueDeadline.$schedule.withValue(deadline.schedule) { microphone.set(false) }
+    try #require(deadline.limit == EngineControl.replyTimeout)
+    #expect(microphone.status == MicrophoneSharing.stopping)
+    deadline.fire()
+    try await bounded { @MainActor in
+      while microphone.status != MicrophoneSharing.stuck {
+        try Task.checkCancellation()
+        await Task.yield()
+      }
+    }
+    await engine.answer(1)
+    #expect(microphone.status == MicrophoneSharing.off)
+  }
+
+  @Test func anOldStopCannotOverrideANewerOrder() async {
+    let microphone = microphone()
+    let deadline = ManualDeadline()
+    microphone.set(true)
+    await engine.answer(0)
+    QueueDeadline.$schedule.withValue(deadline.schedule) { microphone.set(false) }
+    microphone.set(true)
+    await engine.answer(2)
+    deadline.fire()
+    await engine.answer(1, .failure(.disconnected))
+    #expect(microphone.chosen && microphone.status == MicrophoneSharing.on)
+  }
+
+  @Test func aStopOnlyChangesTheSessionThatSentIt() async {
+    let microphone = microphone()
+    microphone.set(true)
+    await engine.answer(0)
+    microphone.disconnect()
+    let next = MicrophoneEngine()
+    microphone.connect(next.send)
+    await engine.answer(1, .failure(.rejected(command: "microphone off", reason: "busy")))
+    #expect(!microphone.chosen && microphone.status == MicrophoneSharing.off)
+    #expect(next.orders.isEmpty)
   }
 
   @Test(.timeLimit(.minutes(1))) func anEngineThatNeverAnswersEndsWithTheOrderToStop() async {
     let microphone = MicrophoneSharing(
       access: { .authorized }, requestAccess: { true }, timeout: .milliseconds(20))
     microphone.connect(engine.send)
-    microphone.set(true)
+    // The engine can miss both deadlines before the test runs again.
+    // Hold the stop deadline until we've checked the first failure.
+    let stop = ManualDeadline()
+    QueueDeadline.$schedule.withValue(stop.schedule) { microphone.set(true) }
     while microphone.busy, !Task.isCancelled { await Task.yield() }
     #expect(engine.orders == [true, false])
     #expect(!microphone.chosen && microphone.status.contains("did not answer"))
+    #expect(stop.limit == .milliseconds(20))
+    stop.fire()
+    while microphone.status != MicrophoneSharing.stuck, !Task.isCancelled { await Task.yield() }
+    #expect(microphone.status == MicrophoneSharing.stuck)
   }
 
   @Test func permissionIsAskedForOnceAndCanBeWithdrawn() async {

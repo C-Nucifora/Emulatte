@@ -4,9 +4,8 @@ import Observation
 
 /// Keeps the engine's microphone and the switch in Sharing in step.
 ///
-/// The switch never shows off while the engine may still be recording. Every
-/// command goes out on the main actor, in the turn that decides it, so the
-/// engine hears them in the order of the decisions.
+/// The switch shows the user's choice. The status says when Android has
+/// confirmed it. Commands go out on the main actor in decision order.
 @MainActor
 @Observable
 public final class MicrophoneSharing {
@@ -14,6 +13,7 @@ public final class MicrophoneSharing {
 
   static let offline = "Start Android to share the microphone."
   static let off = "Android records silence."
+  static let stopping = "Turning off microphone…"
   static let on = "Android can record from this Mac's microphone."
   static let paused = "Resume Android to share the microphone."
   static let willResume = "Android is paused. Sharing continues when you resume."
@@ -21,13 +21,25 @@ public final class MicrophoneSharing {
     "Allow microphone access for Emulatte in System Settings, then turn this on again."
   static let needsNewerBuild = "Microphone sharing needs a newer build of Emulatte."
   static let stuck =
-    "Android did not turn the microphone off. Stop Android to be sure that it no longer records."
+    "Android did not confirm that the microphone is off. Stop Android to be sure it can no longer record."
 
   /// The user's choice for this session. It outlasts a pause.
   public private(set) var chosen = false
-  /// Waiting for macOS or for the engine.
+  /// Waiting for macOS or the engine to turn sharing on.
   public private(set) var busy = false
-  public private(set) var status = MicrophoneSharing.offline
+  public var status: String {
+    if stop?.unconfirmed == true { return Self.stuck }
+    return message ?? (stop == nil ? Self.off : Self.stopping)
+  }
+
+  /// A pause cancels a pending permission request but may send no new order.
+  /// Keep the last stop's answer until another order or the end of the session.
+  private struct Stop {
+    let order: Int
+    var unconfirmed = false
+  }
+  private var stop: Stop?
+  private var message: String? = MicrophoneSharing.offline
 
   @ObservationIgnored private let access: () -> CameraAccess
   @ObservationIgnored private let requestAccess: () async -> Bool
@@ -60,6 +72,7 @@ public final class MicrophoneSharing {
   /// Call before closing the engine's connection, which carries the last order.
   public func disconnect() {
     turnOff(Self.offline)
+    stop = nil
     send = nil
     running = false
   }
@@ -73,14 +86,14 @@ public final class MicrophoneSharing {
       return
     }
     guard chosen else {
-      if !busy { status = Self.off }
+      if !busy { message = nil }
       return
     }
     guard !orderedOn else { return }
     switch access() {
     case .authorized: turnOn()
     // Only the user's own click opens the macOS prompt.
-    case .undetermined: turnOff(Self.off)
+    case .undetermined: turnOff()
     case .missingDescription: turnOff(Self.needsNewerBuild)
     case .denied: turnOff(Self.denied)
     }
@@ -88,7 +101,7 @@ public final class MicrophoneSharing {
 
   public func set(_ on: Bool) {
     guard on else {
-      turnOff(send == nil ? Self.offline : (running ? Self.off : Self.paused), always: true)
+      turnOff(send == nil ? Self.offline : (running ? nil : Self.paused), always: true)
       return
     }
     guard running, send != nil else { return }
@@ -100,7 +113,7 @@ public final class MicrophoneSharing {
       generation &+= 1
       let current = generation
       busy = true
-      status = "Checking microphone access…"
+      message = "Checking microphone access…"
       Task {
         let granted = await requestAccess()
         guard generation == current else { return }
@@ -118,7 +131,8 @@ public final class MicrophoneSharing {
     generation &+= 1
     let current = generation
     busy = true
-    status = "Turning on microphone…"
+    stop = nil
+    message = "Turning on microphone…"
     orderedOn = true
     _ = Task { [weak self, timeout] in
       try await Task.sleep(for: timeout, clock: .suspending)
@@ -132,7 +146,7 @@ public final class MicrophoneSharing {
         case .success:
           self.busy = false
           self.chosen = true
-          self.status = Self.on
+          self.message = Self.on
         case .failure(let error):
           let reason = BootFailure.connection(error, labels: self.labels)
           self.turnOff("Could not turn on the microphone. \(reason)")
@@ -141,20 +155,29 @@ public final class MicrophoneSharing {
     }
   }
 
-  private func turnOff(_ message: String, keepsChoice: Bool = false, always: Bool = false) {
+  private func turnOff(_ message: String? = nil, keepsChoice: Bool = false, always: Bool = false) {
     generation &+= 1
     let current = generation
     busy = false
     if !keepsChoice { chosen = false }
-    status = message
-    guard orderedOn || always else { return }
+    self.message = message
+    guard let send, orderedOn || always else { return }
     orderedOn = false
-    send?(false) { [weak self] result in
-      // A connection that ended took the engine's recording with it.
-      guard case .failure(.rejected) = result else { return }
+    stop = Stop(order: current)
+    let deadline = QueueDeadline(after: timeout) { [weak self] in
       Task { @MainActor in
-        guard let self, self.generation == current else { return }
-        self.status = Self.stuck
+        guard let self, self.stop?.order == current else { return }
+        self.stop?.unconfirmed = true
+      }
+    }
+    send(false) { [weak self] result in
+      deadline.cancel()
+      Task { @MainActor in
+        guard let self, self.stop?.order == current else { return }
+        switch result {
+        case .success: self.stop = nil
+        case .failure: self.stop?.unconfirmed = true
+        }
       }
     }
   }
