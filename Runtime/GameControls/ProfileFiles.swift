@@ -108,8 +108,7 @@ package struct ProfileFiles: Sendable {
 
   package func export(_ profile: ControlProfile, to url: URL) async throws {
     try await Self.perform {
-      try drafts.checkExport(to: url)
-      try profiles.checkExport(to: url)
+      try ProfileStore.checkExport(to: url, outside: [profiles.folder, drafts.folder])
       try ProfileStore.write(profile, to: url)
     }
   }

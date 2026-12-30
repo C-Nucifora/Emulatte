@@ -304,6 +304,36 @@ struct ProfileStoreTests {
     #expect(try Data(contentsOf: folder.appending(path: "\(package).json")) == Data(newer.utf8))
   }
 
+  @Test func exportingAProfileLeavesNestedDraftsAlone() throws {
+    defer { remove() }
+    let store = makeStore()
+    try store.save(profile("Saved"), for: package)
+    let drafts = folder.appending(path: "Drafts", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: drafts, withIntermediateDirectories: true)
+    let target = drafts.appending(component: "\(package).json")
+    let original = Data(repeating: 32, count: ControlLimits.fileBytes + 1)
+    try original.write(to: target)
+    let alias = root.appending(path: "Alias")
+    try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: drafts)
+    for location in [drafts, alias] {
+      #expect(throws: ProfileStoreError.exportToProfile) {
+        try store.exportProfile(for: package, to: location.appending(component: "\(package).json"))
+      }
+    }
+    #expect(try Data(contentsOf: target) == original)
+  }
+
+  @Test func aBrokenDraftFolderStillAllowsExternalBackups() throws {
+    defer { remove() }
+    let store = makeStore()
+    try store.save(profile("Saved"), for: package)
+    let drafts = folder.appending(path: "Drafts")
+    try FileManager.default.createSymbolicLink(at: drafts, withDestinationURL: drafts)
+    let backup = root.appending(component: "\(package).json")
+    try store.exportProfile(for: package, to: backup)
+    #expect(try ProfileStore.read(from: backup) == profile("Saved"))
+  }
+
   @Test func savingRepairsADamagedFile() throws {
     defer { remove() }
     let store = makeStore()

@@ -232,27 +232,32 @@ public struct ProfileStore: Sendable {
     guard let resolved = try profile(for: package) else {
       throw ProfileStoreError.missing(package)
     }
-    try checkExport(to: url)
+    let drafts = folder.appending(path: "Drafts", directoryHint: .isDirectory)
+    try Self.checkExport(to: url, outside: [folder, drafts])
     try Self.write(resolved.profile, to: url)
   }
 
   /// Export must not bypass the editor's save and draft checks. A backup
   /// with the suggested name is fine outside the managed folder.
-  package func checkExport(to url: URL) throws {
+  package static func checkExport(to url: URL, outside folders: [URL]) throws {
     let name = url.lastPathComponent.drop(while: { $0 == "~" }).lowercased()
     guard name.hasSuffix(".json"), Self.isPackageName(String(name.dropLast(5))) else { return }
     var destination = stat()
     guard stat(url.deletingLastPathComponent().path, &destination) == 0 else {
       throw Self.systemError()
     }
-    var storage = stat()
-    guard stat(folder.path, &storage) == 0 else {
-      if errno == ENOENT { return }
-      throw Self.systemError()
-    }
-    // Another game may make its first save between this check and the write.
-    if storage.st_dev == destination.st_dev, storage.st_ino == destination.st_ino {
-      throw ProfileStoreError.exportToProfile
+    for folder in folders {
+      var storage = stat()
+      guard stat(folder.path, &storage) == 0 else {
+        // Missing folders, broken links and non-directories cannot be the
+        // destination directory we just checked. Keep external backups usable.
+        if errno == ENOENT || errno == ENOTDIR || errno == ELOOP { continue }
+        throw Self.systemError()
+      }
+      // Another game may make its first save between this check and the write.
+      if storage.st_dev == destination.st_dev, storage.st_ino == destination.st_ino {
+        throw ProfileStoreError.exportToProfile
+      }
     }
   }
 
