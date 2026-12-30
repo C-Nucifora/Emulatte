@@ -57,7 +57,7 @@ public final class TextInputService extends InputMethodService {
     private static boolean sLockScreenAsks;
     private static BroadcastReceiver sLockScreen;
 
-    /** A null target follows a raw key or a request to wait for focus to settle. */
+    /** Several edits of a composing word can share a target. */
     private record Pending(TextInputSession session, TextInputSession.Operation operation,
             long since, TextInputSession.Target target, A11yWatch.Commit commit) {}
 
@@ -322,7 +322,7 @@ public final class TextInputService extends InputMethodService {
         if (!session.active() || service == null
                 || (service.mPort != port && service.mIdlePort != port)) {
             // No editor on this display, so there is nothing to put in order.
-            session.taken(operation);
+            session.taken(operation, target);
             session.applied(operation);
             return;
         }
@@ -375,7 +375,7 @@ public final class TextInputService extends InputMethodService {
                         finishWordFirst(mark.session(), true);
                     }
                     Pending next = sPending.removeFirst();
-                    next.session().taken(next.operation());
+                    next.session().taken(next.operation(), next.target());
                     A11yWatch.Commit commit = apply(next);
                     finishIfDetached(next.session());
                     sUnconfirmed.addLast(commit == null ? next
@@ -455,12 +455,13 @@ public final class TextInputService extends InputMethodService {
         sRound++;
         sMain.removeCallbacks(sTimer);
         sMain.removeCallbacks(sBusy);
-        for (Pending waiting : sPending) {
-            waiting.session().taken(waiting.operation());
-            waiting.session().applied(waiting.operation());
-        }
+        // Edits sent to the editor precede those still waiting for it.
         for (Pending done : sUnconfirmed) {
             done.session().applied(done.operation());
+        }
+        for (Pending waiting : sPending) {
+            waiting.session().taken(waiting.operation(), waiting.target());
+            waiting.session().applied(waiting.operation());
         }
         sPending.clear();
         sUnconfirmed.clear();
@@ -480,7 +481,7 @@ public final class TextInputService extends InputMethodService {
             EditorLink link = service.mLink;
             if (link == null || !GuestApplication.sharingAllowed(service)
                     || !service.stillEditing(link) || !session.accepts(service.getDisplayId())
-                    || service.mLink != link || !session.targets(next.target(), sFocus)) {
+                    || service.mLink != link || !next.target().matches(sFocus)) {
                 return null;
             }
             Mark moved = service.mRepositioned;

@@ -309,8 +309,9 @@ class GuestServiceTests(unittest.TestCase):
         recheck = apply.index("session.accepts(service.getDisplayId())")
         self.assertLess(apply.index("!session.accepts(service.mEditorDisplay)"), lookup)
         self.assertLess(lookup, recheck)
-        self.assertLess(recheck, apply.index("session.targets(next.target(), sFocus)"))
-        self.assertLess(apply.index("session.targets(next.target(), sFocus)"), apply.index("service.perform("))
+        target = apply.index("!next.target().matches(sFocus)")
+        self.assertLess(recheck, target)
+        self.assertLess(target, apply.index("service.perform("))
         writer = self.java.files["TextInputSession"].split("private void write()", 1)[1]
         self.assertLess(writer.index("mEvents.take()"), writer.index("if (!active())"))
         self.assertLess(writer.index("if (!active())"), writer.index("Wire.writeReply("))

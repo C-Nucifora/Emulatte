@@ -25,6 +25,8 @@ import java.util.concurrent.TimeUnit;
 /** Change the editor or its owner between commitText and the app's answer. */
 final class TextInputServiceTest {
     private enum Change {
+        LOST_WITH_SUFFIX, SUFFIX_SWITCH, SUFFIX_WAITING, SUFFIX_LATE, SUFFIX_REPOSITION,
+        SUFFIX_RESTART, PLAIN_SWITCH, DISCARDED_COMPOSITION, DIRECT_COMMIT,
         QUEUED, QUEUED_PASSWORD, BEFORE_SUBMIT, SAME_EDITOR, TAB, SETTLE, ACTION, KEY,
         AFTER_ACTION, REFUSED_ACTION, AFTER_KEY,
         NONE, DISPLAY, MOVED, CLOSED, NO_CARET, REFUSED, PASSWORD, CONNECTION, RESTART,
@@ -137,6 +139,104 @@ final class TextInputServiceTest {
         JSONObject frame = new JSONObject(fields).put("v", 1).put("seq", seq);
         Wire.writeReply(requests.output, frame.toString());
         return Looper.take();
+    }
+
+    // Lose the editor with the composition awaiting confirmation and its suffix still queued.
+    private void loseWord() throws Exception {
+        String tail = "e\u0301👩🏽‍💻";
+        String word = "猫" + tail;
+        commit(1, word);
+        read(2, Map.of("op", "compose", "text", "猫", "replace", word.length())).run();
+        check(first.marked.equals("猫"));
+        first.finishComposingText();
+        start(first, true, false);
+        read(3, Map.of("op", "finish", "suffix", true)).run();
+        read(4, Map.of("op", "commit", "text", tail)).run();
+        ime.onFinishInput();
+        Looper.drain();
+        event("idle");
+        for (long i = 1; i <= 4; i++) check(event("applied").opt("seq").equals(i));
+        confirm(); // The old editor's reply can no longer acknowledge anything.
+        start(next, false, false);
+        Looper.take().run();
+        Looper.drain();
+        sendAndConfirm(5, Map.of("op", "commit", "text", "新"));
+        check(first.text.equals("猫") && next.text.equals("新"));
+    }
+
+    private void sendAndConfirm(int seq, Map<String, ?> fields) throws Exception {
+        read(seq, fields).run();
+        Looper.take().run();
+        Looper.drain();
+        check(event("applied").opt("seq").equals((long) seq));
+    }
+
+    private void discardedComposition() throws Exception {
+        ime.onFinishInput();
+        Looper.drain();
+        event("idle");
+        // The raw key allows a focus change, but the composition has already been dropped.
+        read(1, Map.of("op", "compose", "text", "猫", "keys", new JSONArray().put(15))).run();
+        check(event("applied").opt("seq").equals(1L));
+        start(next, false, false);
+        Looper.take().run();
+        Looper.drain();
+        sendAndConfirm(2, Map.of("op", "finish", "suffix", true));
+        sendAndConfirm(3, Map.of("op", "commit", "text", "tail"));
+        sendAndConfirm(4, Map.of("op", "commit", "text", "new"));
+        check(next.text.equals("new"));
+    }
+
+    private void directCommit() throws Exception {
+        sendAndConfirm(1, Map.of("op", "compose", "text", "ねこ"));
+        first.finishComposingText();
+        ime.onFinishInput();
+        start(next, false, false);
+        Looper.take().run();
+        Looper.drain();
+        sendAndConfirm(2, Map.of("op", "commit", "text", "猫"));
+        sendAndConfirm(3, Map.of("op", "commit", "text", "新"));
+        check(first.text.equals("ねこ") && next.text.equals("新"));
+    }
+
+    // The Mac sends the end of a reopened word separately from the finish.
+    private void splitWord(Change change) throws Exception {
+        String mark = "猫";
+        String tail = "e\u0301👩🏽‍💻";
+        boolean restart = change == Change.SUFFIX_RESTART;
+        boolean suffix = change != Change.PLAIN_SWITCH;
+        String word = suffix ? mark + tail : mark;
+        sendAndConfirm(1, Map.of("op", "commit", "text", word));
+        sendAndConfirm(2, Map.of("op", "compose", "replace", word.length(), "text", mark));
+        check(first.text.isEmpty() && first.marked.equals(mark));
+        Map<String, ?> finish = Map.of("op", "finish", "suffix", suffix);
+        boolean reposition = change == Change.SUFFIX_REPOSITION;
+        boolean late = change == Change.SUFFIX_LATE || reposition;
+        Runnable waiting = change == Change.SUFFIX_WAITING ? read(3, finish) : null;
+        if (!late && waiting == null) sendAndConfirm(3, finish);
+        if (!restart) {
+            first.finishComposingText(); // Android does this on leaving the field.
+            ime.onFinishInput();
+        }
+        start(restart ? first : next, restart, false);
+        Runnable probe = Looper.take();
+        if (waiting != null) waiting.run();
+        int seq = 3;
+        if (reposition) read(seq++, Map.of("op", "compose", "text", mark)).run();
+        if (late) read(seq, finish).run();
+        read(++seq, Map.of("op", "commit", "text", tail)).run();
+        read(++seq, Map.of("op", "commit", "text", "新")).run();
+        probe.run();
+        Looper.drain();
+        Looper.take().run();
+        Looper.drain();
+        long from = late || waiting != null ? 3 : 4;
+        for (long i = from; i <= seq; i++) check(event("applied").opt("seq").equals(i));
+        if (restart) {
+            check(first.text.equals(word + "新"));
+        } else {
+            check(first.text.equals(mark) && next.text.equals(suffix ? "新" : tail + "新"));
+        }
     }
 
     // Hold a restart probe while Android moves input without sending idle to the Mac.
@@ -380,6 +480,23 @@ final class TextInputServiceTest {
                 Looper.take().run(); // The initial probe.
                 Looper.drain();
                 switch (change) {
+                    case DISCARDED_COMPOSITION -> {
+                        discardedComposition();
+                        return;
+                    }
+                    case DIRECT_COMMIT -> {
+                        directCommit();
+                        return;
+                    }
+                    case LOST_WITH_SUFFIX -> {
+                        loseWord();
+                        return;
+                    }
+                    case SUFFIX_SWITCH, SUFFIX_WAITING, SUFFIX_LATE, SUFFIX_REPOSITION,
+                            SUFFIX_RESTART, PLAIN_SWITCH -> {
+                        splitWord(change);
+                        return;
+                    }
                     case QUEUED, QUEUED_PASSWORD, BEFORE_SUBMIT, SAME_EDITOR,
                             TAB, SETTLE, ACTION, KEY -> {
                         queued(change);

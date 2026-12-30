@@ -42,8 +42,29 @@ final class TextInputSession {
         }
     }
 
-    /** Follow a change of editor only if the command that could cause it reached Android. */
-    record Target(Object editor, long afterCommand) {}
+    /** The reader groups the edits of a word. Only the main thread resolves its editor. */
+    static final class Target {
+        private Object mEditor;
+        private long mAfterCommand;
+
+        Target(Object editor, long afterCommand) {
+            mEditor = editor;
+            mAfterCommand = afterCommand;
+        }
+
+        void resolve(Object focus, long lastCommand) {
+            // Raw input can move focus. A virtual key or action must reach Android first.
+            if (mEditor == null || (mAfterCommand != 0 && mAfterCommand == lastCommand)) {
+                mEditor = focus;
+            }
+            // A command can move the start of a word, never its remaining edits.
+            mAfterCommand = 0;
+        }
+
+        boolean matches(Object focus) {
+            return mEditor == focus;
+        }
+    }
 
     static final String BUSY = frame("busy");
 
@@ -143,32 +164,42 @@ final class TextInputSession {
         long last = 0;
         long move = 0;
         Object before = null;
-        Target continuation = null;
+        long command = 0;
+        Target mark = null;
+        Target suffix = null;
         while (true) {
             String request = Wire.readRequest(mIn);
             Object focus = TextInputService.focus();
             long settled = mSettled;
             Operation operation = parse(request, last);
             last = operation.seq();
-            // Raw keys and clicks have already left the Mac. A virtual key or action
-            // still has to reach this editor before the following edits can move.
             boolean followsInput = operation.keys().length != 0 || operation.skipped() != 0
                     || operation.settle();
-            Target target = followsInput ? null
-                    : focus == before && move > settled ? continuation : new Target(focus, 0);
+            boolean moving = focus == before && move > settled;
+            // A reopened word may end with a caret update, a finish and a separate
+            // commit for the suffix. All three belong to the original editor.
+            Target target;
+            boolean plainCommit = operation.kind() == Kind.COMMIT && operation.replace() == 0;
+            boolean update = operation.kind() == Kind.COMPOSE && operation.replace() == 0;
+            if (!followsInput && mark != null && (update || plainCommit || operation.kind() == Kind.FINISH)) {
+                target = mark;
+            } else if (!followsInput && suffix != null && plainCommit) {
+                target = suffix;
+            } else if (followsInput || (moving && command == 0)) {
+                target = new Target(null, 0);
+            } else {
+                target = new Target(focus, moving ? command : 0);
+            }
+            suffix = operation.suffix() && !operation.settle() ? target : null;
+            mark = operation.kind() == Kind.COMPOSE && !operation.text().isEmpty() ? target : null;
             if (followsInput || operation.sendsCommand()) {
                 move = last;
                 before = focus;
-                continuation = operation.sendsCommand() ? new Target(focus, last) : null;
+                command = operation.sendsCommand() ? last : 0;
             }
             mRoom.acquireUninterruptibly();
             sMain.post(() -> TextInputService.submit(this, operation, target));
         }
-    }
-
-    boolean targets(Target target, Object focus) {
-        return target == null || target.editor() == focus
-                || (target.afterCommand() != 0 && target.afterCommand() == mLastCommand);
     }
 
     void dispatched(Operation operation) {
@@ -195,7 +226,9 @@ final class TextInputSession {
     }
 
     /** Main thread. The operation goes to the editor now, or is dropped. */
-    void taken(Operation operation) {
+    void taken(Operation operation, Target target) {
+        // Even a discarded composition must keep its suffix out of the next field.
+        target.resolve(TextInputService.focus(), mLastCommand);
         mApplied = operation.seq();
         // Raw keys have settled by now. A virtual key or action still has to run.
         if (!operation.sendsCommand()) {
