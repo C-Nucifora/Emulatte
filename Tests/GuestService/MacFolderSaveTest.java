@@ -56,6 +56,30 @@ final class MacFolderSaveTest {
                 equal("ORIGinal contents", mac.saved());
             });
         }
+        test("an empty file needs no swap and accepts an append at offset zero", mac -> {
+            mac.edit("");
+            mac.swapError = "swapUnavailable";
+            ProxyFileDescriptorCallback first = opened("wt");
+            write(first, 0, "first");
+            equal("first", mac.saved());
+            ProxyFileDescriptorCallback append = opened("wa");
+            write(append, 0, " and second");
+            first.onRelease();
+            append.onRelease();
+            equal("first and second", mac.saved());
+            check(!mac.operations().contains("receipt"), "confirmed an in-place write");
+            equal("This Mac file can’t be replaced. Save under a new name.", refused("wt"));
+        });
+        test("a second writer gets busy even when the swap will fail", mac -> {
+            ProxyFileDescriptorCallback first = opened("wt");
+            mac.swapError = "swapUnavailable";
+            Binder.uid.set(1);
+            String reason = refused("rw");
+            check(reason.contains("still being saved"), reason);
+            fails(OsConstants.EIO, first::onFsync);
+            first.onRelease();
+            equal(ORIGINAL, mac.saved());
+        });
         for (String op : List.of("sync", "close")) {
             test(op + " leaves the original after a late swap refusal", mac -> {
                 ProxyFileDescriptorCallback file = opened("wt");
@@ -170,7 +194,10 @@ final class MacFolderSaveTest {
                 mac.edit("Mac edit");
                 fails(OsConstants.EIO, first::onFsync);
                 // The Mac dropped the draft, but Android still has the first descriptor.
-                ProxyFileDescriptorCallback next = opened("wt");
+                // The queued open can add its own proxy before openDocument returns.
+                int index = STORAGE.files.size();
+                PROVIDER.openDocument("file", "wt", null);
+                ProxyFileDescriptorCallback next = STORAGE.files.remove(index);
                 first.onRelease();
                 write(next, 0, "fresh");
                 next.onRelease();
@@ -251,6 +278,7 @@ final class MacFolderSaveTest {
             busy(reopen("file", "rw", null));
             busy(reopen("other", "wt", null));
             other.onRelease();
+            write(file, 0, "first save");
             file.onRelease();
             // The next save is a new one.
             ProxyFileDescriptorCallback next = opened("wt");
@@ -328,6 +356,8 @@ final class MacFolderSaveTest {
             }
             // All of these have waited. None of them still counts.
             for (int i = 0; i < GuestLimits.FOLDER_SAVE_WAITS; i++) {
+                // Only replacing a nonempty file holds off another writer.
+                mac.edit(ORIGINAL);
                 ProxyFileDescriptorCallback late = opened("wt");
                 Waiting again = waiting("file", "wt");
                 late.onRelease();

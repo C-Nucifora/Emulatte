@@ -134,6 +134,14 @@ final class FakeMac {
         private static final long serialVersionUID = 1L;
     }
 
+    private static final class SwapRefused extends IOException {
+        private static final long serialVersionUID = 1L;
+
+        SwapRefused(String code) {
+            super(code);
+        }
+    }
+
     /** New contents that are not saved yet. */
     private static final class Draft {
         final String owner;
@@ -148,15 +156,15 @@ final class FakeMac {
 
     private static final class Open {
         final String id;
-        final boolean writes;
+        final String mode;
         boolean pending;
         boolean failed;
         /** Its contents were dropped. The Mac refuses it from then on. */
         boolean stale;
 
-        Open(String id, boolean writes, boolean pending) {
+        Open(String id, String mode, boolean pending) {
             this.id = id;
-            this.writes = writes;
+            this.mode = mode;
             this.pending = pending;
         }
     }
@@ -193,7 +201,7 @@ final class FakeMac {
         JSONObject root = new JSONObject(Map.of("id", "root", "name", "Lab", "directory", true,
                 "size", 0, "modified", 0, "writable", true));
         mGuest = new Thread(() -> {
-            try {
+            try (input) {
                 MacFolderSession.attach(context, new JSONObject(Map.of("root", root)), input,
                         requests.output);
             } catch (Exception e) {
@@ -313,12 +321,11 @@ final class FakeMac {
             reply.put("ok", true);
         } catch (IOException refused) {
             reply = new JSONObject().put("v", 1).put("ok", false).put("error", "Refused");
-            if (swapError != null) {
+            if (refused instanceof SwapRefused) {
                 reply.put("error", "Could not replace /Private/notes.txt");
-                if (!swapError.isEmpty()) {
-                    reply.put("code", swapError);
+                if (!refused.getMessage().isEmpty()) {
+                    reply.put("code", refused.getMessage());
                 }
-                swapError = null;
             } else if (refused instanceof Busy) {
                 reply.put("code", "busy");
                 synchronized (this) {
@@ -374,14 +381,14 @@ final class FakeMac {
         }
         if (op.equals("open") || op.equals("prepare")) {
             String id = (String) request.opt("id");
-            boolean writes = !request.opt("mode").equals("r");
+            String mode = (String) request.opt("mode");
             require(mFiles.containsKey(id));
-            if (writes && mDrafts.containsKey(id)) {
+            if (!mode.equals("r") && mDrafts.containsKey(id)) {
                 throw new Busy();
             }
             onOpen.run();
             String handle = "handle" + mNext++;
-            mHandles.put(handle, new Open(id, writes, op.equals("prepare")));
+            mHandles.put(handle, new Open(id, mode, op.equals("prepare")));
             reply.put("handle", handle);
             return;
         }
@@ -393,11 +400,14 @@ final class FakeMac {
         byte[] contents = draft == null ? mFiles.get(open.id) : draft.contents;
         switch (op) {
             case "truncate" -> {
-                require(open.pending && swapError == null);
+                require(open.pending);
                 if (draft != null) {
                     throw new Busy();
                 }
-                mDrafts.put(open.id, new Draft(handle, contents));
+                if (contents.length != 0) {
+                    checkSwap();
+                    mDrafts.put(open.id, new Draft(handle, contents));
+                }
                 open.pending = false;
             }
             case "size" -> reply.put("size", open.pending ? 0 : contents.length);
@@ -409,13 +419,13 @@ final class FakeMac {
                 bytes.write(contents, start, count);
             }
             case "write" -> {
-                boolean failed = open.failed || open.pending || open.stale || !open.writes;
+                boolean failed = open.failed || open.pending || open.stale || open.mode.equals("r");
                 open.failed = true;
                 require(!failed);
                 if (draft != null && !owns) {
                     throw new Busy();
                 }
-                long offset = number(request, "offset");
+                long offset = open.mode.equals("wa") ? contents.length : number(request, "offset");
                 // Further than this disk reaches.
                 require(offset < 1 << 20);
                 byte[] next = Arrays.copyOf(contents,
@@ -462,9 +472,18 @@ final class FakeMac {
         mHandles.values().forEach(other -> other.stale |= other.id.equals(id));
     }
 
+    private void checkSwap() throws SwapRefused {
+        String code = swapError;
+        if (code != null) {
+            swapError = null;
+            throw new SwapRefused(code);
+        }
+    }
+
     private void publish(String id, Draft draft) throws IOException {
         if (swapError != null || mFiles.get(id) != draft.original) {
             drop(id);
+            checkSwap();
             throw new IOException();
         }
         mFiles.put(id, draft.contents);
