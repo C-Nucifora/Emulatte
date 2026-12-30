@@ -162,10 +162,14 @@ public struct InstanceTools: Sendable {
         if let lock {
           try lock.whileHeld {
             try lock.directory.check(folder)
-            if change == nil { try Task.checkCancellation() }
             if opened.saved {
-              record = try InstanceRecord.update(in: folder, reconcile) ?? record
+              record = try InstanceRecord.update(in: folder) { latest in
+                // An edit to any instance can hold the record lock while we wait.
+                if change == nil { try Task.checkCancellation() }
+                reconcile(&latest)
+              } ?? record
             } else {
+              if change == nil { try Task.checkCancellation() }
               try record.write(in: folder)
             }
           }
@@ -200,6 +204,7 @@ public struct InstanceTools: Sendable {
     guard let record = try InstanceRecord.update(
       in: snapshot.folder, recoveringIn: nil, creating: initial,
       { record in
+        try Task.checkCancellation()
         guard record.release == snapshot.record.release else { throw changed }
         record.follow(snapshot.state)
         record.release = release

@@ -1094,6 +1094,29 @@ struct InstanceEngineTests {
     }
   }
 
+  @Test func aCancelledFirstStartLeavesTheReleaseUnselected() async throws {
+    let (engine, folder) = try engine("""
+      case "$1" in
+        --features) echo 'instance-state' ;;
+        state) echo 'state=none' ;;
+      esac
+      """)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = InstanceStore(support: folder.appending(path: "Support"))
+    let blank = try store.create(release: nil)
+    let tools = try InstanceTools(binary: engine.binary, boot: .developer, store: store)
+    let lock = try InstanceLock(folder: store.directory(blank.id))
+    defer { lock.unlock() }
+    let before = try tools.snapshot(of: blank.id, holding: lock)
+    let install = Task.detached(executorPreference: OwnThreadExecutor.shared) {
+      withUnsafeCurrentTask { $0?.cancel() }
+      return try tools.willInstall(TestRelease.make(2), in: before, checking: lock.directory)
+    }
+    let result = try await bounded { await install.result }
+    #expect(throws: CancellationError.self) { try result.get() }
+    #expect(try InstanceRecord.read(in: before.folder) == blank)
+  }
+
   @Test(arguments: [InstanceTools.CompletedChange?.none, .update, .revert])
   func cancellationPreservesOnlyCommandRecovery(_ change: InstanceTools.CompletedChange?) async throws {
     let (engine, folder) = try engine("""
