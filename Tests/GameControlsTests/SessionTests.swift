@@ -183,6 +183,40 @@ struct SessionTests {
     #expect(sink.sent.count == 4)
   }
 
+  @Test func newMacroStartsImmediatelyAfterRestoringMapping() throws {
+    let loop = MacroControl(
+      bindings: [.key(19)], steps: [.tap(at: point(0.25, 0.5), duration: 1.5)], repeatCount: 9)
+    let pace = MacroControl(
+      bindings: [.key(20)],
+      steps: [
+        .tap(at: point(0.25, 0.25), duration: 0.05), .wait(duration: 6),
+        .tap(at: point(0.75, 0.75), duration: 0.05),
+      ], speed: .quadruple)
+    let session = try makeSession([
+      Control(id: "loop", label: "Loop", kind: .macro(loop)),
+      Control(id: "pace", label: "Pace", kind: .macro(pace)),
+    ])
+    #expect(press(session, 19))
+    #expect(lift(session, 19))
+    session.tick(at: 1.5)
+    #expect(press(session, session.toggleKey, at: 1.6))
+    #expect(lift(session, session.toggleKey, at: 1.6))
+    #expect(!session.isEnabled && sink.down.isEmpty)
+    session.focusLost()
+    #expect(press(session, session.toggleKey, at: 2))
+    #expect(lift(session, session.toggleKey, at: 2))
+    #expect(press(session, 20, at: 2))
+    #expect(lift(session, 20, at: 2))
+    #expect(sink.down == [2: Spot(0.25, 0.25)])
+    session.tick(at: 2.0125)
+    #expect(sink.down.isEmpty)
+    session.tick(at: 3.5125)
+    #expect(sink.down == [2: Spot(0.75, 0.75)])
+    session.tick(at: 3.525)
+    #expect(sink.down.isEmpty && !session.needsTicks)
+    #expect(sink.sent.count == 8)
+  }
+
   @Test func stopKeyDuringAWaitCancelsTheNextGesture() throws {
     let body = MacroControl(
       bindings: [.key(Keys.r)], steps: [.wait(duration: 1), .tap(at: point(0, 0), duration: 0.1)],

@@ -503,8 +503,10 @@ from one trace, including input on the wrong display.
 * The 1 key sends exactly three Trio taps. The 2 key starts Loop. Once the
   second contact arrives, the key above Tab stops playback. The badge goes
   away and the touch count stays fixed while the engine answers S. The
-  driver restores mapping and presses 3. Pace has two taps with a six-second
-  wait. The simulated engine timestamps each touch on receipt. A delayed
+  driver checks that mapping is off and waits for keyboard focus to return
+  to Plum. It restores mapping and presses 3. Pace has two taps with a six-second
+  wait. The driver checks the Game menu again after both taps so the menu
+  can't take the key press. The simulated engine timestamps each touch on receipt. A delayed
   first tap shortens the measured gap and a delayed second tap lengthens it.
   The walk requires a gap over 0.25 seconds and under 4 seconds. This checks
   for faster than normal playback. Both 2× (about 3 seconds) and 4× (about

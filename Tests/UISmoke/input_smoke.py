@@ -629,15 +629,18 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
             raise RuntimeError("Loop kept tapping after Stop")
         wait("Stop switched mapping off", lambda: obs.command_state(
             tool, pid, "Game", "Enable Game Controls") == "enabled off")
-        obs.delivered_tap(driver, pid, 50)
-        wait("Mapping restored", lambda: obs.command_state(
-            tool, pid, "Game", "Enable Game Controls") == "enabled on")
 
+        # Reading the check mark opens Game. Let the Android view get the
+        # keyboard back, then keep the menu closed through both taps.
+        wait("Plum has focus after Stop", lambda: display_focus("Plum"))
         first, second = f"{lift} 2:8192:8192", f"{lift} 2:24575:24575"
         offset = len(events())
+        obs.delivered_tap(driver, pid, 50)
         obs.delivered_tap(driver, pid, 20)  # 3
         expect("Pace made two distinct taps", first, lift, second, lift)
         check_pace(events()[offset:], first, second)
+        wait("Mapping restored", lambda: obs.command_state(
+            tool, pid, "Game", "Enable Game Controls") == "enabled on")
 
     exercise_macro_playback()
 
