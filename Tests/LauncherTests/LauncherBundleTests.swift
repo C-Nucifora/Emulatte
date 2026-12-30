@@ -94,6 +94,24 @@
         }
       }
 
+      @Test(arguments: [("K", "\u{212A}"), ("Café", "Cafe\u{301}")])
+      func removingOneActivityKeepsItsEquivalentSibling(first: String, second: String) throws {
+        try withFolder { root in
+          let package = "com.example.notes"
+          let original = LauncherApp(owner: owner, package: package, activity: first, label: "Notes")
+          let sibling = LauncherApp(owner: owner, package: package, activity: second, label: "Notes")
+          let a = try make(in: root, original).url
+          let b = try make(in: root, sibling).url
+          #expect(a != b)
+          let stored = try #require(try propertyList(b)["PlayerActivity"] as? String)
+          #expect(stored.utf8.elementsEqual(sibling.activity.utf8))
+          #expect(AppLauncher.installed(in: root).activities(of: owner)[package]?.count == 2)
+          try AppLauncher.remove(owner: owner, package: package, activity: "." + first, in: root)
+          #expect(!FileManager.default.fileExists(atPath: a.path))
+          #expect(try !make(in: root, sibling).changed)
+        }
+      }
+
       @Test func oneAppInTwoInstancesGetsTwoLaunchers() throws {
         try withFolder { root in
           let first = try make(in: root).url

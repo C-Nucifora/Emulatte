@@ -21,13 +21,13 @@ public enum LauncherAllowance {
     var allowed = Set(listed.filter(hasLauncher))
     var activities = installed.activities(of: owner)
     // One can have been made since the count.
-    let new = allowed.count { activities[$0.package]?.contains($0.activity) != true }
+    let new = allowed.count { activities[$0.package]?.contains($0.component) != true }
     var total = installed.total + new
-    for app in allowed { activities[app.package, default: []].insert(app.activity) }
+    for app in allowed { activities[app.package, default: []].insert(app.component) }
     for app in listed where !allowed.contains(app) {
       guard total < Self.total else { break }
       guard activities[app.package, default: []].count < perPackage else { continue }
-      activities[app.package, default: []].insert(app.activity)
+      activities[app.package, default: []].insert(app.component)
       allowed.insert(app)
       total += 1
     }

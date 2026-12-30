@@ -79,4 +79,16 @@ struct InstalledLaunchersTests {
     #expect(alone.naming(app(work), instance: "Office").instanceName == "Office")
     #expect(alone.sharesPackage("notes", of: work))
   }
+
+  @Test(arguments: [("K", "\u{212A}"), ("Caf\u{E9}", "Cafe\u{301}")])
+  func androidDistinguishesEquivalentSpellings(first: String, second: String) {
+    let original = app(home, first)
+    let replacement = app(home, "." + second)
+    #expect(Set([original, replacement]).count == 2)
+    #expect(original == app(home, "notes." + first))
+    let installed = InstalledLaunchers([item(home, first)])
+    #expect(installed.naming(app(work, second), instance: "Work").instanceName == nil)
+    let both = InstalledLaunchers([item(home, first), item(home, second)])
+    #expect(both.activities(of: home)["notes"]?.count == 2)
+  }
 }

@@ -68,6 +68,36 @@ public enum LauncherOwner: Hashable, Sendable {
   }
 }
 
+/// Android compares component names literally. Swift strings can compare equal
+/// even when their UTF-8 bytes (and therefore their launcher keys) differ.
+public struct LauncherComponent: Hashable, Sendable {
+  public let package: String
+  public let activity: String
+
+  public init(package: String, activity: String) {
+    self.package = package
+    self.activity = LauncherApp.fullActivity(activity, package: package)
+  }
+
+  public init?(id: String) {
+    guard let slash = id.firstIndex(of: "/") else { return nil }
+    self.init(package: String(id[..<slash]), activity: String(id[id.index(after: slash)...]))
+  }
+
+  /// The original format for window placement and the launcher ledger.
+  public var text: String { package + "/" + activity }
+
+  public static func == (lhs: Self, rhs: Self) -> Bool {
+    lhs.package.utf8.elementsEqual(rhs.package.utf8)
+      && lhs.activity.utf8.elementsEqual(rhs.activity.utf8)
+  }
+
+  public func hash(into hasher: inout Hasher) {
+    hasher.combine(Array(package.utf8))
+    hasher.combine(Array(activity.utf8))
+  }
+}
+
 /// One Android activity to make a launcher for, as the guest describes it.
 public struct LauncherApp: Hashable, Sendable {
   public static let stagingPrefix = ".staging-"
@@ -80,8 +110,9 @@ public struct LauncherApp: Hashable, Sendable {
   public static func bundleID(forKey key: String) -> String { "org.local.emulatte.launcher.h\(key)" }
 
   public let owner: LauncherOwner
-  public let package: String
-  public let activity: String
+  public let component: LauncherComponent
+  public var package: String { component.package }
+  public var activity: String { component.activity }
   public let label: String
   public let category: Int
   public let versionName: String
@@ -100,8 +131,7 @@ public struct LauncherApp: Hashable, Sendable {
     versionName: String = "", versionCode: Int64 = 0
   ) {
     self.owner = owner
-    self.package = package
-    self.activity = Self.fullActivity(activity, package: package)
+    component = LauncherComponent(package: package, activity: activity)
     self.label = label
     self.category = category
     self.versionName = versionName
