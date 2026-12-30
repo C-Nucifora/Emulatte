@@ -512,7 +512,8 @@ the resulting libraries for both ABIs.
 The notice scan found the uppercase GNU Lesser or Library General Public License phrase in 21 of the 91 APEX notices. The earlier inventory counted 24 modules with LGPL texts. A literal search can miss formatted text and match a passing reference. Neither count identifies the covered files.
 
 The eight ARM64 copies of `libexif` and `libnl` in the VNDK modules matched
-the pinned prebuilt Git objects in both the original and test-signed images.
+the [pinned prebuilt Git objects](../Android/Image/release/README.md#compare-vndk-libraries-with-the-pinned-binaries)
+in both the original and test-signed images.
 These libraries come from older Android releases. Three Android Packet
 Filter tools also load `libnl`.
 

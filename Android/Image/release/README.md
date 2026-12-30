@@ -890,6 +890,28 @@ that a renamed and rebuilt program is absent. Review the source inputs,
 licences and notices separately. This check does not sign images, change
 the upgrade policy or authorise distribution.
 
+### Compare VNDK libraries with the pinned binaries
+
+Extract the four VNDK modules from one image into a new directory. Set
+`APEXES` to its unpacked `system_ext/apex` directory, `TOOLS` to the
+matching OTA tools' `bin` directory and `OUTPUT` to the new directory.
+
+```sh
+mkdir "$OUTPUT" || exit 1
+for version in 31 32 33 34; do
+  name="com.android.vndk.v$version.apex"
+  "$TOOLS/deapexer" --debugfs_path "$TOOLS/debugfs_static" \
+    --fsckerofs_path "$TOOLS/fsck.erofs" extract "$APEXES/$name" "$OUTPUT/$name" || exit 1
+done
+python3 -B Android/Image/release/vndk_prebuilts.py "$OUTPUT"
+```
+
+The report lists the eight ARM64 copies of `libexif.so` and `libnl.so`
+and their Git object IDs. It checks each file against the prebuilt tree
+pinned by Android CI build 17174557. Repeat with a separate directory
+for each image. Matching files do not verify APEX signatures or identify
+the [sources used to build the libraries](../../../Docs/Licences.md#gpl-and-lgpl-userspace).
+
 ### Check notice coverage
 
 Run this on the Linux builder with the finished release folder. Use the
