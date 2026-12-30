@@ -394,11 +394,19 @@ public struct InstanceStore: Sendable {
   /// name, and then the ID tells them apart as it does in the picker.
   public func shownName(of id: UUID) -> String {
     let entries = entries().filter { $0.instance != nil }
-    guard let entry = entries.first(where: { $0.instance == id }) else { return "Android" }
+    guard let entry = entries.first(where: { $0.instance == id }) else {
+      // The folder can disappear while a launcher waits for the switch.
+      return LauncherApp.instanceName("Android", identifier: id.uuidString)
+    }
     // Compare what people see. A long name can lose the part that differs.
     let shown = LauncherApp.instanceName(entry.name)
-    let isShared = entries.contains {
-      $0.id != entry.id && LauncherApp.instanceName($0.name) == shown
+    let isShared = entries.contains { other in
+      guard other.id != entry.id else { return false }
+      if LauncherApp.instanceName(other.name) == shown { return true }
+      // A pasted name can include another instance's short or full ID.
+      let uuid = other.originalID.uuidString
+      guard shown.hasSuffix(uuid.prefix(8)) || shown.hasSuffix(uuid) else { return false }
+      return LauncherApp.instanceName(other.name, identifier: other.identifier(in: entries)) == shown
     }
     return LauncherApp.instanceName(
       entry.name, identifier: isShared ? entry.identifier(in: entries) : nil)

@@ -365,6 +365,45 @@ struct InstanceStoreTests {
     }
   }
 
+  @Test(arguments: ["11111111", "22222222"])
+  func aRenameCannotHideWhichAndroidWillStop(otherPrefix: String) throws {
+    try withStore { store in
+      // A one-letter name leaves room for a full UUID in the 40-character label.
+      let running = try #require(UUID(uuidString: "11111111-0000-0000-0000-000000000001"))
+      let copy = try #require(UUID(uuidString: "\(otherPrefix)-0000-0000-0000-000000000002"))
+      let target = try #require(UUID(uuidString: "33333333-0000-0000-0000-000000000003"))
+      for id in [running, copy, target] {
+        try PlayerPaths.privateDirectory(store.directory(id))
+        try InstanceRecord(id: id, name: id == target ? "Home" : "A").write(in: store.directory(id))
+      }
+      let entry = try #require(store.entries().first { $0.instance == target })
+      let label = store.shownName(of: running)
+      try store.rename(entry, to: label)
+
+      let own = store.shownName(of: target)
+      let current = store.shownName(of: running)
+      #expect(own != current)
+      let question = LauncherText.replace(app: "Notes", own: own, running: current)
+      #expect(question.title.contains(label))
+      #expect(question.detail.contains("33333333"))
+    }
+  }
+
+  @Test func aMissingInstanceDoesNotBorrowTheDefaultName() throws {
+    try withStore { store in
+      let home = try store.create(release: nil)
+      let other = try store.create(release: nil)
+      try FileManager.default.moveItem(
+        at: store.directory(other.id), to: store.support.appending(path: "offline"))
+      let own = store.shownName(of: other.id)
+      let running = store.shownName(of: home.id)
+      #expect(running == "Android")
+      #expect(own != running)
+      let message = LauncherText.cannotReplace(own: own, running: running, problem: "Folder missing.")
+      #expect(message.contains(other.id.uuidString.prefix(8)))
+    }
+  }
+
   @Test func longNamesKeepWhatTellsThemApart() throws {
     try withStore { store in
       let ids = try ["1", "2"].map {
