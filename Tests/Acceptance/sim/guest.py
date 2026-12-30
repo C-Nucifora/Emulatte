@@ -114,7 +114,9 @@ class Android:
                 return error("Bridge unavailable", "unavailable")
             if peers:
                 return error("Already open", "busy")
-            if req.get("revision") != self.accessibility_revision:
+            # Swift writes UUIDs in uppercase. Android compares the revision ignoring case.
+            revision = req.get("revision")
+            if not isinstance(revision, str) or revision.lower() != self.accessibility_revision.lower():
                 return error("Sharing turned off", "revoked")
             peer.grant = req["grant"]
         if op == "a11y.watch":

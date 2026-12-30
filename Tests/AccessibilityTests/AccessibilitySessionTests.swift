@@ -20,6 +20,7 @@ struct AccessibilitySessionTests {
   @MainActor
   private final class Guest {
     var needed = false
+    var allow = true
     var status = GuestAccessibilityStatus(
       instance: UUID(), revision: UUID(), revoked: false, enabled: false)
     var failure: (any Error)?
@@ -54,9 +55,63 @@ struct AccessibilitySessionTests {
         ask: { instance in
           #expect(instance == self.status.instance)
           self.prompts += 1
-          return true
+          return self.allow
         },
         dismiss: { self.events.continuation.yield("reset") })
+    }
+  }
+
+  enum BeforeStop: CaseIterable { case allowed, declined, disabledInAndroid }
+
+  @Test(arguments: BeforeStop.allCases)
+  func reopeningWithVoiceOverOnRespectsTheSavedChoice(_ beforeStop: BeforeStop) async throws {
+    let name = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
+    let id = UUID()
+    let first = Guest()
+    first.needed = true
+    first.allow = beforeStop != .declined
+    // Another managed instance can have the same guest identity.
+    let otherKey = "accessibilitySharing.\(UUID()).\(first.status.instance)"
+    defaults.set(first.status.revision.uuidString, forKey: otherKey)
+
+    let oldGrant: UUID?
+    do {
+      let session = first.session(AccessibilityConsent(managedInstance: id, defaults: defaults))
+      defer { session.stop() }
+      session.stream.refresh()
+      let event = try await nextEvent(first.events.stream)
+      #expect(event == (first.allow ? "ready" : "reset"))
+      #expect(first.prompts == 1)
+      #expect(first.revisions == (first.allow ? [first.status.revision] : []))
+      oldGrant = first.published
+      #expect((oldGrant != nil) == first.allow)
+    }
+    #expect(first.published == nil)
+
+    let reopened = Guest()
+    reopened.needed = true
+    reopened.status = first.status
+    if beforeStop == .disabledInAndroid {
+      // Android saved the removal but the socket closed before the revoked event arrived.
+      reopened.status = GuestAccessibilityStatus(
+        instance: first.status.instance, revision: UUID(), revoked: true, enabled: false)
+    }
+    let session = reopened.session(AccessibilityConsent(managedInstance: id, defaults: defaults))
+    defer { session.stop() }
+    session.stream.refresh()
+    let event = try await nextEvent(reopened.events.stream)
+    #expect(reopened.reads == 1 && reopened.prompts == 0)
+    #expect(defaults.string(forKey: otherKey) == first.status.revision.uuidString)
+    if beforeStop == .allowed {
+      #expect(event == "ready" && session.state == .sharing)
+      #expect(reopened.revisions == [first.status.revision])
+      #expect(reopened.published != nil && reopened.published != oldGrant)
+    } else {
+      #expect(event == "reset" && session.state == (beforeStop == .declined ? .off : .revoked))
+      #expect(reopened.revisions.isEmpty && reopened.published == nil)
+      #expect(session.canRequest)
     }
   }
 

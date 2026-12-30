@@ -14,6 +14,7 @@ import socketserver
 import sys
 import threading
 import time
+import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import instances
@@ -174,6 +175,21 @@ class WindowSimulator(Simulator):
         self.confirm_attempts = 0
         self.asked = False
         self.text_connection = 0
+
+    def load_accessibility(self, folder):
+        # The guest keeps both UUIDs on the data disk. Leave room for the
+        # boot note and its release label of up to 128 bytes.
+        offset = 256
+        with (folder / "userdata.img").open("r+b") as disk:
+            disk.seek(offset)
+            saved = disk.read(32)
+            if saved == bytes(32):
+                disk.seek(offset)
+                disk.write(uuid.UUID(self.accessibility_instance).bytes
+                           + uuid.UUID(self.accessibility_revision).bytes)
+            else:
+                self.accessibility_instance = str(uuid.UUID(bytes=saved[:16]))
+                self.accessibility_revision = str(uuid.UUID(bytes=saved[16:]))
 
     def passed(self, kind, role, display, lease):
         self.log(passed=kind, role=role, display=display, lease=lease)
@@ -791,8 +807,11 @@ def run(args, held, manifest, migrated, release):
             terminate()
 
         # Binding either listener can still fail. Leave the disks alone until both are ready.
+        engine.faults.add("status_unavailable")
         with engine:
             pending = instances.begin(held, manifest, migrated, release)
+            engine.load_accessibility(held.disks[manifest["current"]])
+            engine.faults.remove("status_unavailable")
             engine.log(pid=os.getpid(), runtime=str(args.runtime), instance=str(args.instance),
                        outputGain=engine.gain, outputMuted=engine.muted,
                        returnFreeSpace=args.return_free_space,

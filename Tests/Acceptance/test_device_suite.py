@@ -388,6 +388,20 @@ class DeviceTests(unittest.TestCase):
         self.assertFalse(any(op.startswith("a11y.") for op in self.sim.operations))
         self.assertTrue(all(row["status"] == "skipped" for row in suite.rows))
 
+    def test_bridge_accepts_swift_uuid_case_only_for_the_current_revision(self):
+        self.start()
+        guest = Guest(self.root, timeout=1)
+        self.sim.accessibility_revision = "6dab051a-78db-453f-a72b-7fdfc146ded8"
+        revision = guest.call("a11y.status")["revision"].upper()
+        grant = "93cc0780-b49c-4dc4-9eae-79fcb393ea42"
+        for wrong in ("0" + revision[1:], revision.replace("-", "")):
+            with self.subTest(revision=wrong):
+                with self.assertRaises(Rejected) as denied:
+                    guest.call("a11y.connect", revision=wrong, grant=grant)
+                self.assertEqual(denied.exception.code, "revoked")
+        with guest.request("a11y.connect", revision=revision, grant=grant) as (_, stream):
+            self.assertEqual(receive(stream)["event"], "ready")
+
     def test_bridge_checks_leave_a_revoked_service_off(self):
         self.start(faults={"revoked"})
         rows = self.run_suite()

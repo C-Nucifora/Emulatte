@@ -19,7 +19,7 @@ sys.path[:0] = [str(TESTS / "UISmoke"), str(TESTS / "Fixtures"), str(TESTS / "Ac
 import image_fixture
 import instances
 from instance_changes import InstanceChanges
-from protocol import command, connect
+from protocol import Guest, command, connect
 import sim
 
 ENGINE = TESTS / "UISmoke/avo-vmm"
@@ -615,6 +615,24 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
             taken = json.loads((instance / instances.MANIFEST).read_text())
             self.assertEqual((taken["layout"], taken["folder"]), (2, instance.stat().st_ino))
         self.assertIn("instance-adopt", self.engine("--features")[1][0].split())
+
+    def test_accessibility_identity_follows_the_simulated_data_disk(self):
+        def status(images):
+            with self.running(images, reaches="unlock"):
+                return Guest(self.root / "run", timeout=1).call("a11y.status")
+
+        images = self.images(1001)
+        first = status(images)
+        self.assertEqual(status(images), first)
+        updated = self.images(1002)
+        self.assertEqual(self.update(updated, label="a" * 128)[0], 0)
+        self.assertEqual(status(updated), first)
+
+        self.instance = self.root / "another"
+        self.instance.mkdir(mode=0o700)
+        second = status(images)
+        self.assertNotEqual(second["instance"], first["instance"])
+        self.assertNotEqual(second["revision"], first["revision"])
 
     def test_an_instance_keeps_its_seed_and_a_copy_gets_its_own_when_adopt_is_told(self):
         """The smoke engine's command line, as an app would use it for its duplicate command."""
