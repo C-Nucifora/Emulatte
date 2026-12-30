@@ -24,14 +24,17 @@ enum KeyMap {
   }
 
   /// The codes of the Shift, Control and Option keys that are down.
-  static func modifiers(in flags: NSEvent.ModifierFlags) -> Set<UInt16> {
+  static func modifiers(
+    in flags: NSEvent.ModifierFlags, bothIfUnspecified: Bool = false
+  ) -> Set<UInt16> {
     var down: Set<UInt16> = []
     for key in modifierKeys where flags.contains(key.flag) {
       let isRight = flags.rawValue & UInt(key.rightMask) != 0
-      // Events made by software may not say which side is down.
-      let isLeft = flags.rawValue & UInt(key.leftMask) != 0 || !isRight
-      if isLeft { down.insert(key.left) }
-      if isRight { down.insert(key.right) }
+      let isLeft = flags.rawValue & UInt(key.leftMask) != 0
+      // Software events can omit the side. Start on the left, but keep
+      // either side when checking for missed releases.
+      if isLeft || !isRight { down.insert(key.left) }
+      if isRight || (bothIfUnspecified && !isLeft) { down.insert(key.right) }
     }
     return down
   }

@@ -136,6 +136,15 @@
       #expect(KeyMap.modifiers(in: [.shift, .control, .option]) == [42, 29, 56])
     }
 
+    @Test func aKeyUpWithoutSideInformationCanKeepEitherModifierHeld() {
+      #expect(
+        KeyMap.modifiers(in: [.shift, .control, .option], bothIfUnspecified: true)
+          == [42, 54, 29, 97, 56, 100])
+      let mixed = modifierFlags(
+        [.shift, .control, .option], mask: NX_DEVICERSHIFTKEYMASK, NX_DEVICELCTLKEYMASK)
+      #expect(KeyMap.modifiers(in: mixed, bothIfUnspecified: true) == [54, 29, 56, 100])
+    }
+
     @Test func onlyTheSideTheGameTookIsRemoved() {
       let both = modifierFlags(
         [.shift, .control, .option], mask: NX_DEVICELSHIFTKEYMASK, NX_DEVICERSHIFTKEYMASK,

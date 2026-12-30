@@ -618,11 +618,18 @@ public final class InputView: NSView, NSMenuItemValidation {
 
   public override func keyUp(with event: NSEvent) {
     if typing.hold(waits: false, { [weak self] in self?.keyUp(with: event) }) { return }
-    if shortcutKey == event.keyCode { shortcutKey = nil }
+    if shortcutKey == event.keyCode || !event.modifierFlags.contains(.command) { shortcutKey = nil }
     typing.textKeys.remove(event.keyCode)
-    guard let code = KeyMap.code(for: event.keyCode) else { return }
-    wordKeysDown.remove(code)
-    if keysDown.remove(code) != nil { send(code, isDown: false) }
+    if let code = KeyMap.code(for: event.keyCode) {
+      wordKeysDown.remove(code)
+      if keysDown.remove(code) != nil { send(code, isDown: false) }
+    }
+    // A key up can reveal a missed modifier release. Its press may belong
+    // to another window, so never start a modifier from it.
+    let flags = KeyMap.inputFlags(event.modifierFlags, excluding: gameKeys())
+    let stillDown = KeyMap.modifiers(in: flags, bothIfUnspecified: true)
+    setModifiers(modifiersDown.intersection(stillDown))
+    if !flags.contains(.capsLock) { setCapsLock(false) }
   }
 
   public override func flagsChanged(with event: NSEvent) {
@@ -632,7 +639,8 @@ public final class InputView: NSView, NSMenuItemValidation {
 
   public override func performKeyEquivalent(with event: NSEvent) -> Bool {
     guard event.type == .keyDown, event.modifierFlags.contains(.command),
-      window?.firstResponder === self, let shortcut = KeyMap.shortcut(for: event)
+      window?.isKeyWindow == true, window?.firstResponder === self,
+      let shortcut = KeyMap.shortcut(for: event)
     else { return super.performKeyEquivalent(with: event) }
     guard canType() else { return true }
     inOrder { view in
@@ -668,6 +676,14 @@ public final class InputView: NSView, NSMenuItemValidation {
       releaseKeys()
     } else {
       shortcutKey = nil
+    }
+    // A repeat from another window must not start a modifier here.
+    if event.type == .keyDown, event.isARepeat, shortcutKey != event.keyCode,
+      !typing.textKeys.contains(event.keyCode)
+    {
+      guard let code = KeyMap.code(for: event.keyCode),
+        keysDown.contains(code) || wordKeysDown.contains(code)
+      else { return }
     }
     let flags = KeyMap.inputFlags(event.modifierFlags, excluding: gameKeys())
     setModifiers(KeyMap.modifiers(in: flags))

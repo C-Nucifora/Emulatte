@@ -1891,6 +1891,7 @@
       let keys = Recorder<KeyGate.Key>()
       view.typing.postKey = { keys.values.append($0) }
       let held = try press(kVK_ANSI_W, "w", isRepeat: true)
+      view.keyDown(with: try press(kVK_ANSI_W, "W", .shift, isRepeat: true))
       view.keyDown(with: held)
       view.keyUp(with: try press(kVK_ANSI_W, "w"))
       #expect(keys.values.isEmpty)
@@ -1964,9 +1965,40 @@
       #expect(keys.values == line + line)
       #expect(view.performKeyEquivalent(with: down))
       view.releaseInput()
+      window.isKey = false
+      #expect(window.firstResponder === view)
+      #expect(!view.performKeyEquivalent(with: down))
+      window.isKey = true
       view.clickedContent = true
       #expect(view.performKeyEquivalent(with: held))
       #expect(keys.values == line + line + line)
+    }
+
+    @Test func keyUpCanEndAShortcutWithoutStartingAnotherModifier() throws {
+      let window = KeyWindow(
+        contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: true)
+      window.isReleasedWhenClosed = false
+      window.contentView?.addSubview(view)
+      defer { view.removeFromSuperview() }
+      #expect(window.makeFirstResponder(view))
+      view.clickedContent = true
+      let keys = Recorder<KeyGate.Key>()
+      view.typing.postKey = { keys.values.append($0) }
+      let down = try press(kVK_LeftArrow, "\u{F702}", [.command, .shift])
+      let held = try press(kVK_LeftArrow, "\u{F702}", [.command, .shift], isRepeat: true)
+      #expect(view.performKeyEquivalent(with: down))
+      // No flagsChanged. The next key up shows that Command and Shift are both up.
+      let up = try #require(
+        NSEvent.keyEvent(
+          with: .keyUp, location: .zero, modifierFlags: .control, timestamp: 0, windowNumber: 0,
+          context: nil, characters: "w", charactersIgnoringModifiers: "w", isARepeat: false,
+          keyCode: UInt16(kVK_ANSI_W)))
+      view.keyUp(with: up)
+      #expect(view.performKeyEquivalent(with: held))
+      #expect(keys.values == [
+        .init(code: 42, isDown: true), .init(code: 102, isDown: true),
+        .init(code: 102, isDown: false), .init(code: 42, isDown: false),
+      ])
     }
 
     @Test func aLetterEndsTheRepeatOfAHeldKey() async throws {
