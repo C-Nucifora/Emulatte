@@ -246,7 +246,9 @@ fi
 
 # Source and output trees
 
-source_base= out_base= dist_base=
+source_base=
+out_base=
+dist_base=
 check_tree "source tree" "$source_dir" source_base
 top=$(realpath -m -- "$source_dir" 2>/dev/null) || top=$source_dir
 
