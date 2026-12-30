@@ -28,6 +28,7 @@ public final class ExportGrantService extends Service {
         final String id = UUID.randomUUID().toString();
         private final Context context;
         private boolean retried;
+        private boolean delivered;
 
         Selection(Context context) {
             this.context = context;
@@ -47,9 +48,14 @@ public final class ExportGrantService extends Service {
     }
 
     static boolean hold(Context context, ExportPickerActivity.Request request, Uri uri) {
-        if (ACTIVE.putIfAbsent(request, uri) != null || start(context)) {
+        // A redundant start could time out and revoke the first export's grant.
+        boolean held = sSelection != null && sSelection.delivered && ACTIVE.containsValue(uri);
+        if (ACTIVE.putIfAbsent(request, uri) != null) return true;
+        if (held) {
+            request.granted(uri);
             return true;
         }
+        if (start(context)) return true;
         // Android can have installed the grants before the delivery failed.
         release(context, request);
         return false;
@@ -155,6 +161,7 @@ public final class ExportGrantService extends Service {
         // be queued, so only acknowledge the requests in the current one.
         if (sSelection.id.equals(intent.getStringExtra(EXTRA_SELECTION))) {
             MAIN.removeCallbacks(sSelection);
+            sSelection.delivered = true;
             ACTIVE.forEach(ExportPickerActivity.Request::granted);
         }
         // Keep the delivered start record so stopSelf can remove its URI permissions.

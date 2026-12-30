@@ -242,17 +242,54 @@ final class ExportPickerTest {
         check(task.removed && result.get() == null);
     }
 
+    private void pendingDuplicate() throws Exception {
+        select(activity);
+        ExportPickerTest next = new ExportPickerTest();
+        next.select(next.activity);
+        check(!result.isDone() && !next.result.isDone());
+        context.deliver();
+        check(!result.isDone() && !next.result.isDone());
+        context.deliver();
+        check(result.isDone() && FILE.equals(result.get()));
+        check(next.result.isDone() && FILE.equals(next.result.get()));
+        context.expect(FILE);
+        mainCallback(next.request::close).run();
+        context.expect(FILE);
+        mainCallback(request::close).run();
+        context.expect();
+    }
+
+    private void duplicatePickerRefused() throws Exception {
+        chooseFile();
+        ExportPickerTest next = new ExportPickerTest();
+        next.task.finishDenied = true;
+        next.select(next.activity);
+        next.expectRejection();
+        next.task.finishDenied = false;
+        mainCallback(next.request::close).run();
+        check(next.task.removed);
+        context.expect(FILE);
+        mainCallback(request::close).run();
+        context.expect();
+    }
+
     private void concurrentExports(boolean sameFile, boolean newestFirst) throws Exception {
         chooseFile();
         ExportPickerTest next = new ExportPickerTest();
-        Uri second = sameFile ? FILE : OTHER;
+        Uri second = sameFile ? Uri.parse("content://documents/file") : OTHER;
         next.select(next.activity, second);
-        context.deliver();
+        if (!sameFile) context.deliver();
         check(next.task.removed && next.result.isDone() && second.equals(next.result.get()));
         if (sameFile) context.expect(FILE);
         else context.expect(FILE, OTHER);
         mainCallback((newestFirst ? next : this).request::close).run();
-        if (!sameFile) context.deliver();
+        if (sameFile) {
+            // A cancelled duplicate must leave the other panel readable past both timeouts.
+            Looper.advance(5_000);
+            Looper.advance(5_000);
+        } else {
+            context.deliver();
+        }
         context.expect(newestFirst ? FILE : second);
         mainCallback((newestFirst ? this : next).request::close).run();
         context.expect();
@@ -480,6 +517,8 @@ final class ExportPickerTest {
         new ExportPickerTest().childFinishFails();
         new ExportPickerTest().resumeAfterClose();
         new ExportPickerTest().recreateAfterClose();
+        new ExportPickerTest().pendingDuplicate();
+        new ExportPickerTest().duplicatePickerRefused();
         for (boolean sameFile : new boolean[] {false, true}) {
             new ExportPickerTest().concurrentExports(sameFile, false);
             new ExportPickerTest().concurrentExports(sameFile, true);
