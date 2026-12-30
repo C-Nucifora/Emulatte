@@ -198,9 +198,12 @@ final class A11yPlatformTest {
                 return super.getChild(i, flags);
             }
             void expect(Integer... positions) {
+                expectAfter(children.size(), children.size(), positions);
+            }
+            void expectAfter(int firstWidth, int secondWidth, Integer... positions) {
                 AccessibilityNodeInfo root = new AccessibilityNodeInfo(42, 800, "Root");
-                root.children.add(previous(600, children.size()));
-                root.children.add(previous(700, children.size()));
+                root.children.add(previous(600, firstWidth));
+                root.children.add(previous(700, secondWidth));
                 root.children.add(this);
                 readGroup(root);
                 check(requests.equals(List.of(positions)));
@@ -215,6 +218,12 @@ final class A11yPlatformTest {
         new Group(4).expect(2);
         new Group(50).expect(2);
         new Group(51).expect();
+        // With alternating widths, a hint at index 10 saves at most one call.
+        new Group(12).expectAfter(12, 4);
+        new Group(4).expectAfter(4, 12, 2);
+        // A hint at index 3 rebuilds four nodes, so it needs four siblings left.
+        new Group(7).expectAfter(7, 6);
+        new Group(8).expectAfter(8, 7, 3);
         Group mixed = new Group(6);
         mixed.children.get(1).children.add(new AccessibilityNodeInfo(42, 911, "Nested"));
         mixed.expect(4);

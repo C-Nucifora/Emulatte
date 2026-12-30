@@ -357,10 +357,14 @@ final class A11yReader {
             }
             // A missing, duplicate or rejected child still costs a call.
             mViewsRead++;
+            // On a cache miss Android rebuilds the parent and all earlier siblings.
+            // Send a delayed hint only if it can save at least that many calls.
+            int remaining = count - i - 1;
             boolean siblings = trySiblings && !hinted && !mUnexpectedRow
-                    && leaves >= 2 && !mCut && i + 1 < count
+                    && leaves >= 2 && !mCut && remaining > 0
                     && count - i + 2 <= previousLeaves
-                    && count - i - 1 <= MAX_READ - mViewsRead
+                    && (leaves == 2 || remaining >= i + 1)
+                    && remaining <= MAX_READ - mViewsRead
                     && info.getChildId(i) != AccessibilityNodeInfo.LEASHED_NODE_ID;
             hinted |= siblings;
             int flags = siblings ? PREFETCH | AccessibilityNodeInfo.FLAG_PREFETCH_SIBLINGS : PREFETCH;
