@@ -267,7 +267,8 @@ sends Command-Delete.
   launcher. Plum launches once on that ID and port. It keeps its display
   lease, PID, single window and resized dimensions. After Plum quits,
   opening it again restores the window size and Android display dimensions.
-  The manager's Pause Android and Resume Android actions reach the simulator.
+  The simulator holds the pause request until the driver chooses Resume
+  Android. The manager sends one resume when the pause finishes.
 * On the hosted Mac, **Window > Always on Top** changes Plum's Accessibility
   checkmark and its Core Graphics level. Lime stays at its normal level.
   Plum still floats after minimising and restoring, hiding and unhiding, and

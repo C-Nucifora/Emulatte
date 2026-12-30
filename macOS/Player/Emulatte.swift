@@ -233,8 +233,8 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
       item.title = session.settings.mode == .managed ? "Stop Android" : "Disconnect"
       return session.phase != .stopped && session.phase != .stopping
     case #selector(togglePause):
-      item.title = session.phase == .paused ? "Resume Android" : "Pause Android"
-      return session.ready || session.phase == .paused
+      item.title = session.canResume ? "Resume Android" : "Pause Android"
+      return session.ready || session.canResume
     case #selector(openAndroidSettings(_:)):
       return session.ready && model.appManagement.supported
     case #selector(toggleReady):

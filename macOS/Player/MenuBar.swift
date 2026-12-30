@@ -102,7 +102,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
       add(state.configured ? start : "Set Up Android…", #selector(LibraryDelegate.start)).isEnabled =
         !session.updates.inUse
     case .running, .paused:
-      if state.phase == .paused {
+      if session.canResume {
         add("Resume Android", #selector(resume), target: self)
       } else {
         add("Pause Android", #selector(pause), target: self)
@@ -161,11 +161,11 @@ final class MenuBar: NSObject, NSMenuDelegate {
   }
 
   @objc private func pause() {
-    if session.phase == .running { session.togglePauseByHand() }
+    if session.ready { session.togglePauseByHand() }
   }
 
   @objc private func resume() {
-    if session.phase == .paused { session.togglePauseByHand() }
+    if session.canResume { session.togglePauseByHand() }
   }
 
   @objc private func goBack() { session.updates.goBack() }

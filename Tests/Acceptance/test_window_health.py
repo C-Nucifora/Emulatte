@@ -1,5 +1,6 @@
 """Check launcher messages and frame streams without a window server."""
 
+import fcntl
 import io
 import json
 from pathlib import Path
@@ -7,6 +8,7 @@ import runpy
 import socketserver
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -97,6 +99,32 @@ class WindowTransitionTests(unittest.TestCase):
             self.engine.command(command)
         except self.unavailable as error:
             self.skipTest(str(error))
+
+    def test_a_held_pause_leaves_other_connections_running_until_release(self):
+        held = threading.Event()
+
+        def pause():
+            with self.engine.lock:
+                self.engine.command("pause")
+
+        gate = Path(f"{self.trace}.hold-pause")
+        with patch.object(self.engine, "log", side_effect=lambda **event: held.set()):
+            with gate.open("x") as driver:
+                fcntl.flock(driver, fcntl.LOCK_EX)
+                worker = threading.Thread(target=pause)
+                worker.start()
+                self.addCleanup(worker.join)
+                self.assertTrue(held.wait(5))
+                self.assertTrue(self.engine.lock.acquire(timeout=5))
+                try:
+                    self.assertIsNone(self.engine.paused)
+                    self.assertIn("stats", self.engine.command("features"))
+                finally:
+                    self.engine.lock.release()
+            worker.join()
+        self.assertIsNotNone(self.engine.paused)
+        self.engine.command("resume")
+        self.assertIsNone(self.engine.paused)
 
     def test_a_dropped_subscription_never_counts_as_an_open_or_a_release(self):
         self.engine.dropped = False

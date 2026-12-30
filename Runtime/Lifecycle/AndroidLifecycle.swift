@@ -12,7 +12,7 @@ public struct AndroidLifecycle {
   public enum PauseTransition {
     case pausing, resuming, pauseThenResume
 
-    /// A window focused from the menu has no launcher request in the queue.
+    /// Focusing a window or choosing Resume has no launcher request in the queue.
     public mutating func focusWindow() {
       if self == .pausing { self = .pauseThenResume }
     }

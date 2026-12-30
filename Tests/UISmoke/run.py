@@ -1003,8 +1003,19 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
         wait(action, lambda: observations.since(events, cursor, lambda e: e.get("command") == command)
              and expected in items())
 
-    change_phase("Pause Android", "pause", "Resume Android")
-    change_phase("Resume Android", "resume", "Pause Android")
+    gate = Path(f"{trace}.hold-pause")
+    cursor = len(events())
+    try:
+        with gate.open("x") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            tool("menu", manager, "Pause Android")
+            wait("Pause is still pending", lambda: observations.since(
+                events, cursor, lambda e: e.get("holdingPause")) and "Resume Android" in items())
+            tool("menu", manager, "Resume Android")
+    finally:
+        gate.unlink(missing_ok=True)
+    wait("Resume survived the pending pause", lambda: observations.since(
+        events, cursor, lambda e: e.get("command") == "resume") and "Pause Android" in items())
     for label in bundles:
         presented(label)
     capture(resized["window"], output / "resized.png")

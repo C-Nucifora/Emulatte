@@ -351,7 +351,7 @@ final class LibraryModel: ObservableObject {
   }
 
   func start() {
-    if session.phase == .paused {
+    if session.canResume {
       session.togglePauseByHand()
     } else if session.settings.isConfigured {
       session.start(mayAsk: true)
@@ -649,10 +649,17 @@ final class LibraryModel: ObservableObject {
 
   func launch(_ selection: GuestApp) {
     // An open Info sheet can outlive a change to the app's name or version.
-    guard let record = session.record, session.ready,
+    guard let record = session.record, session.phase == .running,
       let app = selection.id.listed(in: session.library),
       opening.insert(app.id).inserted
     else { return }
+    // The grid stays visible until the engine reports its pause. A click in
+    // that interval can still open a launcher, which asks the manager to resume.
+    let duringPause = session.canResume
+    func current() -> Bool {
+      !Task.isCancelled && record.id == session.record?.id && session.library.contains(app)
+        && (session.ready || (duringPause && session.canResume))
+    }
     launchTasks[app] = Task {
       defer {
         if !Task.isCancelled {
@@ -664,13 +671,9 @@ final class LibraryModel: ObservableObject {
       do {
         guard !Task.isCancelled, let task = launchTasks[app] else { return }
         let icon = await icon(for: app)
-        guard !Task.isCancelled, record.id == session.record?.id, session.ready,
-          session.library.contains(app)
-        else { return }
+        guard current() else { return }
         let url = try await makeLauncher(app, icon: icon, task: task)
-        guard !Task.isCancelled, record.id == session.record?.id, session.ready,
-          session.library.contains(app)
-        else { return }
+        guard current() else { return }
         let launch = NSWorkspace.OpenConfiguration()
         // A launch already submitted to Launch Services cannot be cancelled
         // when the user stops Android. Bind this launch to the original VM.

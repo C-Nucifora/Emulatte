@@ -255,6 +255,8 @@ final class RuntimeManager: NSObject, ObservableObject {
     return process.processIdentifier
   }
   var ready: Bool { phase == .running && (pauseTarget == nil || pauseTarget == .resuming) }
+  /// A pause can be on its way before the engine reports it.
+  var canResume: Bool { phase == .paused || (phase == .running && !ready) }
 
   override init() {
     settings =
@@ -1727,7 +1729,8 @@ final class RuntimeManager: NSObject, ObservableObject {
   /// For the Pause and Resume buttons. Android then stays awake after a resume
   /// until an app has been closed.
   func togglePauseByHand() {
-    let resuming = phase == .paused
+    let resuming = canResume
+    if resuming { pauseTarget?.focusWindow() }
     togglePause()
     if resuming { background.handle(.resumedByUser, session: self) }
   }
@@ -1737,9 +1740,10 @@ final class RuntimeManager: NSObject, ObservableObject {
       phase == .running || phase == .paused || phase == .waitingForAndroid
     else { return }
     let resuming = phase != .running
-    background.reset(keepingLastAppClose: true)
     pauseTarget = resuming ? .resuming : .pausing
     if !resuming {
+      // A resume can already carry the user's request to stay awake.
+      background.reset(keepingLastAppClose: true)
       camera.setRunning(false)
       clipboard.setPaused(true)
       cancelClockSync()

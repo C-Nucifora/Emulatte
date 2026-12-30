@@ -232,7 +232,7 @@ struct LibraryView: View {
 
   private var welcomeDescription: String {
     if session.ready { return "Drop a package here to review it before installing." }
-    if session.phase == .paused { return "Resume Android to return to your apps." }
+    if session.canResume { return "Resume Android to return to your apps." }
     if session.settings.isConfigured {
       return "Start Android to see your apps, or drop an APK here to inspect it offline."
     }
@@ -241,7 +241,7 @@ struct LibraryView: View {
   }
 
   private var startTitle: String {
-    if session.phase == .paused { return "Resume Android" }
+    if session.canResume { return "Resume Android" }
     if !session.settings.isConfigured { return "Set Up Android…" }
     return session.settings.mode == .attach ? "Connect" : "Start Android"
   }

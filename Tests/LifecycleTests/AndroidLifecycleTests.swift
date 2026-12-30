@@ -168,10 +168,17 @@ struct AndroidLifecycleTests {
     #expect(policy.handle(.activityChanged, in: state) == .cancelPause)
   }
 
-  @Test mutating func aResumeByHandLastsUntilAnAppCloses() {
+  @Test(arguments: [false, true])
+  mutating func aResumeByHandLastsUntilAnAppCloses(duringPause: Bool) {
     state.keepReady = true
-    state.phase = .paused
+    state.phase = duringPause ? .running : .paused
+    state.busy = duringPause
     #expect(policy.handle(.resumedByUser, in: state) == .none)
+    if duringPause {
+      state.phase = .paused
+      #expect(policy.handle(.activityChanged, in: state) == .none)
+    }
+    state.busy = false
     state.phase = .running
     #expect(policy.handle(.activityChanged, in: state) == .none)
     state.hasApps = true

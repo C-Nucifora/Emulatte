@@ -370,7 +370,7 @@ struct RuntimeView: View {
       }
       Button("Cancel", action: session.requestStop)
     case .running, .paused:
-      Button(session.ready ? "Pause" : "Resume", action: session.togglePauseByHand)
+      Button(session.canResume ? "Resume" : "Pause", action: session.togglePauseByHand)
       Button(session.ownsEngine ? "Stop" : "Disconnect", action: session.requestStop)
     case .stopping:
       ProgressView().controlSize(.small)
