@@ -282,9 +282,10 @@ public struct InstanceStore: Sendable {
 
   /// Keep the folder we created open until the first start. Its UUID alone
   /// can't distinguish it from a restored copy.
-  func createForSetup(release: InstanceRecord.Release?, now: Date = .now) throws
-    -> (record: InstanceRecord, folder: InstanceFolder)
-  {
+  func createForSetup(
+    release: InstanceRecord.Release?, now: Date = .now,
+    write: (Data, URL) throws -> Void = InstanceRecord.writeData
+  ) throws -> (record: InstanceRecord, folder: InstanceFolder) {
     try PlayerPaths.privateDirectory(support)
     try PlayerPaths.privateDirectory(root)
     let others = entries().filter { $0.instance != nil }.count
@@ -293,7 +294,14 @@ public struct InstanceStore: Sendable {
     let folder = directory(record.id)
     try PlayerPaths.privateDirectory(folder)
     let created = try InstanceFolder(folder)
-    try record.write(in: folder)
+    do {
+      try record.write(in: folder, using: write)
+    } catch {
+      // Even an empty UUID folder appears in the picker. Never remove a
+      // replacement or anything written before the failure.
+      if (try? created.stillPresent()) == true { _ = rmdir(folder.path) }
+      throw error
+    }
     try created.check(folder)
     return (record, created)
   }

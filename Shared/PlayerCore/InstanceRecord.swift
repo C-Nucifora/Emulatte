@@ -255,13 +255,25 @@ extension InstanceRecord {
   }
 
   public func write(in folder: URL) throws {
+    try write(in: folder, using: Self.writeData)
+  }
+
+  static func writeData(_ data: Data, to file: URL) throws {
+    try data.write(to: file, options: .atomic)
+  }
+
+  func write(in folder: URL, using writeData: (Data, URL) throws -> Void) throws {
     let file = folder.appending(path: Self.fileName)
     do {
       let data = try Self.encoder.encode(self)
       try Self.checkSize(data)
-      try data.write(to: file, options: .atomic)
+      try writeData(data, file)
       try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
     } catch {
+      if FullDisk.isCause(of: error) {
+        throw PlayerError(
+          "There isn’t enough space to save Android’s settings. Free up space on your Mac and try again.")
+      }
       throw PlayerError(
         "Emulatte couldn’t save this Android’s settings file, \(Self.fileName). Check free space and the folder's permissions.")
     }

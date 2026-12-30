@@ -56,6 +56,57 @@ struct InstanceStoreTests {
     }
   }
 
+  @Test func aFailedSetupLeavesNoEmptyInstanceOnRetry() throws {
+    try withStore { store in
+      let release = TestRelease.make(1)
+      let failures: [any Error] = [
+        POSIXError(.ENOSPC), POSIXError(.EDQUOT), CocoaError(.fileWriteOutOfSpace),
+        CocoaError(.fileWriteUnknown, userInfo: [NSUnderlyingErrorKey: POSIXError(.ENOSPC)]),
+        POSIXError(.EIO),
+      ]
+      for failure in failures {
+        do {
+          _ = try store.createForSetup(release: release) { _, _ in throw failure }
+          Issue.record("The instance was created despite a failed write.")
+        } catch let error as PlayerError {
+          if (failure as? POSIXError)?.code == .EIO {
+            #expect(error.message.contains("permissions"))
+          } else {
+            #expect(error.message.contains("Free up space on your Mac"))
+          }
+        }
+        #expect(store.entries().isEmpty)
+      }
+      let reopened = InstanceStore(support: store.support)
+      #expect(!reopened.hasInstance(otherThan: nil))
+      let retry = try reopened.createForSetup(release: release)
+      #expect(retry.record.name == "Android")
+      #expect(reopened.entries().compactMap(\.instance) == [retry.record.id])
+      #expect(try InstanceRecord.read(in: reopened.directory(retry.record.id)) == retry.record)
+    }
+  }
+
+  @Test(arguments: [true, false])
+  func aFailedFirstSaveKeepsAReplacementOrNonemptyFolder(replaced: Bool) throws {
+    try withStore { store in
+      let files = FileManager.default
+      #expect(throws: PlayerError.self) {
+        try store.createForSetup(release: nil) { data, file in
+          let folder = file.deletingLastPathComponent()
+          if replaced {
+            try files.moveItem(at: folder, to: store.support.appending(path: "Original"))
+            try PlayerPaths.privateDirectory(folder)
+          } else {
+            try InstanceRecord.writeData(data, to: file)
+          }
+          throw POSIXError(.ENOSPC)
+        }
+      }
+      let entry = try #require(store.entries().first)
+      #expect((entry.record == nil) == replaced)
+    }
+  }
+
   @Test func firstSetupAndCleanupStayWithTheNewFolder() throws {
     try withStore { store in
       let files = FileManager.default
