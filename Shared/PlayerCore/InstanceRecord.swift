@@ -165,6 +165,8 @@ extension InstanceRecord {
   }
 
   private static let lock = NSLock()
+  // A lookup can run inside a settings transaction and cannot take its lock twice.
+  private static let replacementLock = NSLock()
 
   private static var encoder: JSONEncoder {
     let encoder = JSONEncoder()
@@ -192,9 +194,11 @@ extension InstanceRecord {
 
     static func checked(_ status: stat, at path: String) -> Self {
       var info = status
-      // During an atomic save, macOS can return the old inode after its last
-      // link is gone. Check the replacement before deciding the file is unsafe.
-      if info.st_nlink == 0, lstat(path, &info) != 0 { return .unsafe }
+      // A lookup can return the old inode after its last link is gone.
+      // Keep another save from replacing the file during this second lookup.
+      if info.st_nlink == 0 {
+        guard replacementLock.withLock({ lstat(path, &info) == 0 }) else { return .unsafe }
+      }
       guard info.st_mode & S_IFMT == S_IFREG, info.st_uid == getuid(), info.st_nlink == 1 else {
         return .unsafe
       }
@@ -268,7 +272,9 @@ extension InstanceRecord {
   }
 
   static func writeData(_ data: Data, to file: URL) throws {
-    try data.write(to: file, options: .atomic)
+    try replacementLock.withLock {
+      try data.write(to: file, options: .atomic)
+    }
   }
 
   func write(in folder: URL, using writeData: (Data, URL) throws -> Void) throws {
