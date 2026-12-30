@@ -5,7 +5,7 @@ package {
 license {
     name: "player_guest_service_license",
     license_kinds: ["SPDX-license-identifier-Apache-2.0"],
-    license_text: ["LICENSE"],
+    license_text: ["LICENSE", "NOTICE"],
 }
 
 // Installed on system_ext because the build rejects platform_apis on the product partition.

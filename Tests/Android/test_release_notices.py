@@ -130,7 +130,8 @@ class NoticeTests(unittest.TestCase):
         self.assertEqual(manifest["webviewCredits"], report["webviewCredits"] | {"output": "webview-credits.bin"})
         self.assertIn("review only", manifest["scope"])
         expected = {name: (ROOT / name).read_bytes() for name in (
-            "Android/GuestService/LICENSE", "ThirdParty/Android/Protobuf/LICENSE",
+            "Android/GuestService/LICENSE", "Android/GuestService/NOTICE",
+            "ThirdParty/Android/Protobuf/LICENSE",
             "ThirdParty/Android/Protobuf/LICENSE-APACHE", "ThirdParty/Android/Protobuf/NOTICE",
             "ThirdParty/Android/libfuse/LICENSE", "ThirdParty/Android/libfuse/LGPL2.txt",
             "ThirdParty/Android/libfuse/NOTICE", "ThirdParty/Android/Composer/NOTICE", "ThirdParty/Android/FEC/NOTICE",
@@ -188,6 +189,19 @@ class NoticeTests(unittest.TestCase):
             self.assertEqual((android / name).read_bytes().count(b"\f"), 5)
         for name in ("Kernel/LICENSES/exceptions/Linux-syscall-note", "U-Boot/Licenses/Exceptions"):
             self.assertTrue((android / name).read_bytes().endswith(b"\n\n"))
+
+    def test_guest_credit_in_soong_inputs_and_supplemental_export(self):
+        self.webview_report("--supplemental-notices", "review")
+        guest = self.fs / "review/Android/GuestService"
+        self.assertEqual((guest / "LICENSE").read_bytes(), (ROOT / "LICENSE").read_bytes())
+        self.assertTrue((guest / "NOTICE").is_file(), guest / "NOTICE")
+        notice = (guest / "NOTICE").read_bytes()
+        self.assertEqual(notice.partition(b"\n\n")[0], (ROOT / "NOTICE").read_bytes().partition(b"\n\n")[0])
+        for name in (b"EmulatteGuestService.apk", b"EmulatteLogReader.apk", b"libplayerguest_jni.so"):
+            self.assertIn(name, notice)
+        bp = (ROOT / "Android/GuestService/Android.bp").read_text()
+        self.assertIn('default_applicable_licenses: ["player_guest_service_license"]', bp)
+        self.assertRegex(bp, r'license_text:\s*\[\s*"LICENSE",\s*"NOTICE",?\s*\]')
 
     def test_font_credits_match_the_installed_faces_and_roboto_licence(self):
         fonts = ROOT / "ThirdParty/Android/Fonts"
@@ -394,7 +408,8 @@ class NoticeTests(unittest.TestCase):
         self.assertEqual(list(existing.iterdir()), [])
 
     def test_changed_licence_leaves_no_partial_review_or_staging_directory(self):
-        for name in ("ThirdParty/Android/Protobuf/NOTICE", "ThirdParty/Android/libfuse/NOTICE",
+        for name in ("Android/GuestService/NOTICE",
+                     "ThirdParty/Android/Protobuf/NOTICE", "ThirdParty/Android/libfuse/NOTICE",
                      "ThirdParty/Android/Composer/NOTICE", "ThirdParty/Android/FEC/NOTICE",
                      "ThirdParty/Android/Fonts/NOTICE", "ThirdParty/Android/Fonts/Roboto-OFL.txt",
                      "ThirdParty/Android/Kernel/NOTICE", "ThirdParty/Android/U-Boot/Licenses/gpl-2.0.txt",
