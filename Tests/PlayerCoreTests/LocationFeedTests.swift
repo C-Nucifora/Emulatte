@@ -62,6 +62,48 @@ struct LocationFeedTests {
     #expect(machine.status == .fixed)
   }
 
+  @Test func aLateFailureForOnePlaceDoesNotAffectTheNext() throws {
+    var machine = running()
+    let first = try #require(LocationPlace(coordinates: "-90, -180"))
+    let second = try #require(LocationPlace(coordinates: "90, 180"))
+    _ = machine.choose(LocationChoice(mode: .fixed, place: first), authorization: unread())
+    let previous = machine.run
+    _ = machine.choose(LocationChoice(mode: .fixed, place: second), authorization: unread())
+
+    machine.sendFailed(in: previous)
+    #expect(machine.status == .fixed)
+    machine.sendFailed(in: machine.run)
+    #expect(machine.status == .sendFailed)
+  }
+
+  @Test func onlySentLocationsSupersedeAnEarlierReading() {
+    var machine = running(LocationChoice(mode: .mac))
+    let start = ContinuousClock.now
+    _ = machine.macFix(here, at: start)
+    let previous = machine.run
+    _ = machine.macFix(there, at: start.advanced(by: .milliseconds(250)))
+    #expect(machine.run == previous)
+    _ = machine.flush(at: start.advanced(by: LocationThrottle.interval))
+    machine.sendFailed(in: previous)
+    #expect(machine.status == .sharingMac)
+    machine.sendFailed(in: machine.run)
+    #expect(machine.status == .sendFailed)
+  }
+
+  @Test func permissionChangesSupersedePendingLocations() {
+    var machine = running()
+    _ = machine.choose(LocationChoice(mode: .mac), authorization: .notDetermined)
+    let beforePermission = machine.run
+    _ = machine.authorizationChanged(.authorized)
+    machine.sendFailed(in: beforePermission)
+    #expect(machine.status == .waitingForMac)
+    _ = machine.macFix(here, at: .now)
+    let allowed = machine.run
+    _ = machine.authorizationChanged(.denied)
+    machine.sendFailed(in: allowed)
+    #expect(machine.status == .denied)
+  }
+
   @Test func aLateFailureBelongsToTheRunThatSentIt() {
     var machine = running()
     let first = machine.run

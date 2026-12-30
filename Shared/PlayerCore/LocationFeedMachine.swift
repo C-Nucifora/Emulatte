@@ -38,8 +38,8 @@ public enum AndroidLocationSetting: Equatable, Sendable {
 public struct LocationFeedMachine: Sendable {
   private enum Session { case detached, active, suspended }
 
-  /// Counts the times Android came up or resumed. A command's failure counts only
-  /// for the run that sent it.
+  /// A late failure only applies to the latest choice, permission or position
+  /// sent to the engine. A reading still waiting in the throttle doesn't count.
   public private(set) var run = 0
 
   /// What Off sends. The engine cannot say "no fix": once it stops answering,
@@ -67,7 +67,6 @@ public struct LocationFeedMachine: Sendable {
   ) -> [LocationEffect] {
     guard session == .detached else { return [] }
     session = .active
-    run += 1
     choice = stored
     return apply(byUser: false, authorization)
   }
@@ -89,6 +88,7 @@ public struct LocationFeedMachine: Sendable {
     switch authorization {
     case .authorized:
       guard session == .active, !isUpdating else { return [] }
+      run += 1
       return startMac()
     case .denied: reason = .denied
     case .restricted: reason = .restricted
@@ -98,6 +98,7 @@ public struct LocationFeedMachine: Sendable {
       reason = .off
     case .missingUsageDescription: return []
     }
+    run += 1
     let effects = halt() + revert(reason, forget: true)
     // A paused Android cannot answer. Resuming sets it.
     return session == .active ? effects : effects.filter { $0 != .setAndroidLocation(false) }
@@ -119,7 +120,6 @@ public struct LocationFeedMachine: Sendable {
   {
     guard session == .suspended else { return [] }
     session = .active
-    run += 1
     return apply(byUser: false, authorization)
   }
 
@@ -155,6 +155,7 @@ public struct LocationFeedMachine: Sendable {
   }
 
   private mutating func share(_ fix: LocationFix) -> [LocationEffect] {
+    run += 1
     status = .sharingMac
     mayHoldMac = true
     return [.send(.location(fix))]
@@ -216,6 +217,7 @@ public struct LocationFeedMachine: Sendable {
   private mutating func apply(byUser: Bool, _ authorization: () -> LocationAuthorization)
     -> [LocationEffect]
   {
+    run += 1
     let stopped = halt()
     let remembered: [LocationEffect] = byUser ? [.remember(choice)] : []
     android = .unknown
