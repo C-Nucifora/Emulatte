@@ -106,6 +106,13 @@ final class FolderAccess {
         && info.st_mtimespec.tv_nsec == original.st_mtimespec.tv_nsec
     }
 
+    /// A copy can keep the size and modification date. Check the change time only
+    /// before the swap, since the swap itself can change it.
+    func canReplace(_ info: Darwin.stat) -> Bool {
+      matches(info) && info.st_ctimespec.tv_sec == original.st_ctimespec.tv_sec
+        && info.st_ctimespec.tv_nsec == original.st_ctimespec.tv_nsec
+    }
+
     /// Also takes away the old contents, which are here after a publication.
     deinit {
       guard canDiscard else { return }
@@ -373,7 +380,7 @@ final class FolderAccess {
     let (folder, _) = try resolve(parent)
     guard try resolve(id).entry.writable else { throw POSIXError(.EACCES) }
     let name = node.url.lastPathComponent
-    guard try draft.matches(Self.status(at: folder.fileDescriptor, name: name)) else {
+    guard try draft.canReplace(Self.status(at: folder.fileDescriptor, name: name)) else {
       throw POSIXError(.ESTALE)
     }
     let info = try Self.status(draft.file)

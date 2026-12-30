@@ -230,16 +230,29 @@
       }
     }
 
-    @Test func anEditOnTheMacDuringAReplacementIsKept() throws {
+    @Test(arguments: [false, true], [false, true])
+    func anEditOnTheMacDuringAReplacementIsKept(keepDate: Bool, sync: Bool) throws {
       try withDocument { url, access, id in
         let handle = try access.open(id, mode: "wt", prepareTruncate: true)
         try access.truncate(handle) { false }
         _ = try access.write(handle, offset: 0, data: Data("new".utf8))
-        let mine = Data("saved on the Mac".utf8)
+        let mine = Data((keepDate ? "mine" : "saved on the Mac").utf8)
         let editor = try FileHandle(forWritingTo: url)
+        var before = Darwin.stat()
+        try #require(fstat(editor.fileDescriptor, &before) == 0)
         try editor.write(contentsOf: mine)
+        if keepDate {
+          // A copy can preserve the original size and modification date.
+          let dates = [before.st_atimespec, before.st_mtimespec]
+          try #require(futimens(editor.fileDescriptor, dates) == 0)
+        }
         try editor.close()
-        #expect(throws: POSIXError(.ESTALE)) { try access.close(handle) }
+        if sync {
+          #expect(throws: POSIXError(.ESTALE)) { try access.sync(handle) }
+          try access.abandon(handle)
+        } else {
+          #expect(throws: POSIXError(.ESTALE)) { try access.close(handle) }
+        }
         #expect(try Data(contentsOf: url) == mine)
       }
     }

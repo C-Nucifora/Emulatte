@@ -9,7 +9,9 @@ No folder is shared when a session starts. Choose one folder whose contents you 
 
 Android can read, change and add files in the folder and its subfolders. Changes affect the originals on your Mac. Android can't rename or delete them. Hidden files, links, executables and packages stay out of the share.
 
-While an Android app replaces a file, the Mac keeps the original until the app has finished. If a write fails on the way, the original stays. If Android stops the app on the way, the file on your Mac can end up with only a part. Another app that opens the same file for editing meanwhile gets an error and can try again later.
+When an Android app replaces a file, Emulatte keeps the original until the app syncs or closes the file. If a write fails before then, the original stays. Another Android app that tries to edit the file at the same time gets an error and can try again later.
+
+Avoid editing the same file on both sides. If Emulatte detects a Mac edit before it replaces the file, the Android save fails and the Mac edit stays. Reopen the file in Android before trying again. An app that stops midway through a save can still leave a partial file.
 
 Sharing ends with the Android session. Emulatte forgets the folder. Stopping doesn't undo edits or erase copies an app already made.
 
