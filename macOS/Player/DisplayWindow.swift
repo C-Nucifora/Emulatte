@@ -41,7 +41,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     didSet { window.reportedDPI = currentDisplay?.density }
   }
   private var pendingResizes = 0
-  private var pendingDensity: Int?
+  private var densityChange = DisplayDensity()
   private var clipboardTask: Task<Void, Never>?
   /// Game controls: the profile, its session and the editor. See WindowControls.swift.
   private let controls: WindowControls
@@ -581,7 +581,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
       typing.stop()
     }
     currentDisplay = nil
-    pendingDensity = nil
+    densityChange.observe(nil)
     window.onInterfaceSizeChange = nil
   }
 
@@ -594,10 +594,10 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
       forgetDisplay()
       return
     }
-    guard currentDisplay != display || pendingDensity != nil else { return }
+    guard currentDisplay != display || densityChange.pending != nil else { return }
     if let old = accessibilityWatch, old.display != display.id { forgetDisplay() }
     if currentDisplay?.id != display.id {
-      pendingDensity = nil
+      densityChange.observe(nil)
       if index != 0 { window.onInterfaceSizeChange = { [weak self] in self?.updateDensity() } }
     }
     let previous = currentDisplay
@@ -610,7 +610,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     }
     watchAccessibility(guest, display: display.id)
     guard index != 0, let mode = window.resizeState.last else { return }
-    if display.density == pendingDensity { pendingDensity = nil }
+    densityChange.observe(display.density)
     window.rotation.observe(
       degrees: degrees, pixels: CGSize(width: display.width, height: display.height),
       requested: mode)
@@ -623,24 +623,23 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     guard !closing, !paused, launched, densityTask == nil,
       let guest = displayGuest, let display = currentDisplay else { return }
     let target = density
-    guard pendingDensity != target, pendingDensity != nil || display.density != target else {
-      return
-    }
     // Finish one write before sending the next, even if the window crossed
     // back to the first screen while Android was applying the previous scale.
-    pendingDensity = target
+    guard densityChange.request(target, reported: display.density) else { return }
     densityTask = Task { [weak self] in
+      var failure: Error?
       do {
         try await guest.setDensity(target, for: display)
       } catch {
-        if self?.currentDisplay?.id == display.id {
-          self?.pendingDensity = nil
-          self?.showError(error, title: "Cannot change interface size")
-        }
+        failure = error
       }
       guard let self else { return }
       self.densityTask = nil
-      if self.density != target || self.currentDisplay?.id != display.id { self.updateDensity() }
+      if self.densityChange.finish(wanted: self.density, failed: failure != nil) {
+        self.updateDensity()
+      } else if let failure {
+        self.showError(failure, title: "Cannot change interface size")
+      }
     }
   }
 

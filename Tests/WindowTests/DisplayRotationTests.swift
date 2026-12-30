@@ -282,6 +282,44 @@ struct InterfaceSizeTests {
     #expect(InterfaceSize.standard.confirmed(reportedDPI: 160, scale: 1) == .standard)
   }
 
+  @Test(arguments: [false, true])
+  func aPanelCanReturnWithTheSameIDBeforeTheOldReply(_ failed: Bool) {
+    var change = DisplayDensity()
+    #expect(change.request(287, reported: 320) == true)
+    change.observe(nil)
+    change.observe(320)
+    #expect(change.finish(wanted: 287, failed: failed) == true)
+    #expect(change.request(287, reported: 320) == true)
+  }
+
+  @Test func resizeCanResetAnAlreadyConfirmedDensityBeforeTheReply() {
+    var change = DisplayDensity()
+    #expect(change.request(287, reported: 320) == true)
+    change.observe(287)
+    change.observe(320)
+    #expect(change.finish(wanted: 287, failed: false) == true)
+    #expect(change.request(287, reported: 320) == true)
+  }
+
+  @Test(arguments: [false, true])
+  func aCurrentReplyDoesNotRepeatTheWrite(_ failed: Bool) {
+    var change = DisplayDensity()
+    #expect(change.request(287, reported: 320) == true)
+    change.observe(320)
+    #expect(change.finish(wanted: 287, failed: failed) == false)
+    // A later resize can retry a refusal. An accepted write still awaits the watch.
+    #expect(change.request(287, reported: 320) == failed)
+  }
+
+  @Test func returningToTheFirstScreenSupersedesThePendingScale() {
+    var change = DisplayDensity()
+    #expect(change.request(160, reported: 320) == true)
+    #expect(change.finish(wanted: 320, failed: false) == true)
+    #expect(change.request(320, reported: 320) == true)
+    change.observe(320)
+    #expect(change.request(320, reported: 320) == false)
+  }
+
   @Test func savedPresetsKeepTheirNamesAndClearTheCustomCheckmark() throws {
     for (name, size) in zip(["Smaller", "Default", "Larger"], InterfaceSize.presets) {
       let saved = try JSONEncoder().encode(name)

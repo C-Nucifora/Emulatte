@@ -127,6 +127,31 @@ package struct DisplayRotation {
   }
 }
 
+/// The display watch can confirm a write or lose the panel before the call returns.
+package struct DisplayDensity {
+  package private(set) var pending: Int?
+
+  package init() {}
+
+  package mutating func observe(_ dpi: Int?) {
+    if dpi == nil || dpi == pending { pending = nil }
+  }
+
+  package mutating func request(_ target: Int, reported: Int?) -> Bool {
+    guard (pending ?? reported) != target else { return false }
+    pending = target
+    return true
+  }
+
+  /// Recheck the latest report if the watch cleared the request or the target changed.
+  /// A refusal of the current request waits for the next user or display change.
+  package mutating func finish(wanted: Int, failed: Bool) -> Bool {
+    let recheck = pending != wanted
+    if failed { pending = nil }
+    return recheck
+  }
+}
+
 package struct InterfaceSize: RawRepresentable, Codable, Equatable, Sendable {
   // Match the guest's Arguments.density bounds. The Mac adds no further limit.
   package static let dpiRange = 72...640
