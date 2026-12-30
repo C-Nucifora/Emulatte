@@ -27,6 +27,9 @@ OVERLAY = "EmulatteFrameworkOverlay.apk"
 SYSTEM_CERTS = "SYSTEM/etc/security/otacerts.zip"
 RECOVERY_CERTS = "VENDOR_BOOT/RAMDISK/system/etc/security/otacerts.zip"
 COMPOSER = "com.android.hardware.graphics.composer.ranchu.apex"
+COMPOSER_APEX = "VENDOR/apex/" + COMPOSER
+COMPOSER_RC = "SYSTEM_EXT/etc/init/emulatte-composer.rc"
+COMPOSER_PROP = "ro.emulatte.composer_sha256"
 AVF = "SYSTEM/apex/com.android.virt.apex"
 AVF_FEATURE = "VENDOR/etc/permissions/features_com.android.virt.xml"
 COMPOS = "SYSTEM_EXT/apex/com.android.compos.apex"
@@ -45,6 +48,10 @@ GUEST_LINK = "SYSTEM_EXT/priv-app/EmulatteGuestService/lib/arm64/libplayerguest_
 GUEST_LIBRARY = "SYSTEM_EXT/lib64/libplayerguest_jni.so"
 PARTITIONS = "odm odm_dlkm product system system_dlkm system_ext vendor vendor_dlkm"
 SLOTS = {"boot": 2, "init_boot": 3, "vbmeta_system": 1, "vbmeta_system_dlkm": 5, "vbmeta_vendor_dlkm": 4}
+
+
+def composer_script(apex):
+    return f"on early-init\n    setprop {COMPOSER_PROP} {hashlib.sha256(apex).hexdigest()}\n"
 
 
 def player(*, full=True):
@@ -86,7 +93,7 @@ def player(*, full=True):
         "META/apexkeys.txt": f'name="{COMPOSER}" public_key="key.avbpubkey" private_key="{HARDWARE}.pem" '
                              f'container_certificate="{HARDWARE}.x509.pem" '
                              f'container_private_key="{HARDWARE}.pk8" partition="vendor"\n',
-        "VENDOR/apex/" + COMPOSER: "composer", "BOOT/kernel": "kernel", "INIT_BOOT/RAMDISK/init": "init",
+        COMPOSER_APEX: b"composer", "BOOT/kernel": "kernel", "INIT_BOOT/RAMDISK/init": "init",
         "VENDOR_BOOT/RAMDISK/lib/modules/early.ko": "module",
         "VENDOR_BOOT/RAMDISK/prop.default": system + vendor + product + "ro.build.type=user\n",
         "VENDOR/etc/init/seriallogging.rc": "service seriallogging /system/bin/logcat -b all -f /dev/hvc2\n",
@@ -100,6 +107,7 @@ def player(*, full=True):
         "SYSTEM/etc/fstab.postinstall": system_other.STOCK,
         "PRODUCT/etc/security/avb/system_other.avbpubkey": "public",
     }
+    entries[COMPOSER_RC] = composer_script(entries[COMPOSER_APEX])
     entries["SYSTEM_EXT/etc/build.prop"] = "# system_ext\n"
     if full:
         entries["SYSTEM_EXT/etc/build.prop"] += "ro.config.isolated_compilation_enabled=true\n"
@@ -171,6 +179,8 @@ class SourceTarget(unittest.TestCase):
         before = self.path.read_bytes()
         report = self.cli(0)
         self.assertEqual(report["blockers"], [])
+        self.assertIn("composer stamp", report["scope"])
+        self.assertNotIn("product output", report["scope"])
         self.assertEqual(report["expectedTarget"], "aosp_player_cf_arm64-cp4a-user")
         self.assertEqual(report["build"]["product"], PRODUCT)
         self.assertEqual(report["build"]["device"], DEVICE)
@@ -188,6 +198,107 @@ class SourceTarget(unittest.TestCase):
         self.assertEqual(signing["nonPlatformRepackOverlays"], ["SYSTEM_EXT/overlay/" + OVERLAY])
         self.assertEqual(self.path.read_bytes(), before)
         self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    def test_composer_stamp_tracks_the_whole_pre_signing_apex(self):
+        data = b"\x00\xffchanged composer\r\n"
+        self.files[COMPOSER_APEX] = data
+        self.write()
+        report = self.cli(1)
+        for name in (COMPOSER_RC, COMPOSER_APEX, COMPOSER_PROP):
+            self.assertIn(name, "\n".join(report["blockers"]))
+        self.files[COMPOSER_RC] = composer_script(data)
+        self.write()
+        self.assertEqual(self.cli(0)["composerApexSha256"], hashlib.sha256(data).hexdigest())
+
+    def test_composer_requires_the_exact_generated_script(self):
+        script = self.files[COMPOSER_RC]
+        digest = hashlib.sha256(self.files[COMPOSER_APEX]).hexdigest()
+        for bad in (script.replace("early-init", "boot"), script.replace(digest, digest.upper()),
+                    script.replace(digest, "stock"), script.replace("    ", "\t"), script.rstrip(),
+                    script.replace("\n", "\r\n"), "# " + script, script * 2, script + "    start other\n"):
+            with self.subTest(script=bad):
+                self.files[COMPOSER_RC] = bad
+                self.assertIn(COMPOSER_RC, self.blockers())
+
+    def test_composer_stamp_needs_both_regular_files_at_their_generated_paths(self):
+        for name in (COMPOSER_APEX, COMPOSER_RC):
+            with self.subTest(name):
+                self.files = player()
+                self.files["PRODUCT/" + Path(name).name] = self.files.pop(name)
+                self.assertIn(name, self.blockers())
+                self.files[symlink(name)] = "/product/" + Path(name).name
+                self.assertIn(name, self.blockers())
+
+    def test_no_other_init_command_can_set_the_composer_stamp(self):
+        # init loads every regular file directly in etc/init, regardless of suffix.
+        for path, script in (
+            ("SYSTEM/etc/init/other", self.files[COMPOSER_RC]),
+            ("VENDOR/etc/init/other.rc.bak", f'on init\n  "setprop"\t"{COMPOSER_PROP}" other # comment\n'),
+            ("PRODUCT/etc/init/other.37rc", "on boot\n    setprop ro.emu\\\r\n  latte.composer_sha256 stale\n"),
+            ("VENDOR_BOOT/RAMDISK/init.other.rc", f"service other /bin/x\n    onrestart setprop {COMPOSER_PROP} x\n"),
+            ("ODM/etc/init/exec.rc", f"on boot\n    exec -- /system/bin/setprop {COMPOSER_PROP} other\n"),
+            ("ROOT/init.other.rc", f"service other /system/bin/setprop {COMPOSER_PROP} other\n"),
+        ):
+            with self.subTest(path):
+                self.files = player()
+                self.files[path] = script
+                errors = self.blockers()
+                self.assertIn(path, errors)
+                self.assertIn(COMPOSER_PROP, errors)
+
+    def test_composer_property_cannot_be_preloaded_even_with_the_same_value(self):
+        digest = hashlib.sha256(self.files[COMPOSER_APEX]).hexdigest()
+        for path, operator in (("SYSTEM/build.prop", "="), ("SYSTEM_EXT/etc/build.prop", "\t = "),
+                               ("VENDOR_BOOT/RAMDISK/prop.default", "\t?="), ("ODM/default.prop", " ?= "),
+                               ("INIT_BOOT/RAMDISK/system/etc/ramdisk/build.prop", "?="),
+                               ("PRODUCT/etc/sku_build.prop", "=")):
+            with self.subTest(path):
+                self.files = player()
+                self.files[path] = self.files.get(path, "") + f"\t{COMPOSER_PROP}{operator}{digest}\r\n"
+                errors = self.blockers()
+                self.assertIn(path, errors)
+                self.assertIn(COMPOSER_PROP, errors)
+
+    def test_composer_check_follows_init_file_and_directory_imports(self):
+        self.files["SYSTEM/etc/init/hw/init.rc"] = 'import "/vendor/etc/startup.conf"\n'
+        self.files["VENDOR/etc/startup.conf"] = "import /system_ext/etc/boot.d\n"
+        path = "SYSTEM_EXT/etc/boot.d/player.inc"
+        self.files[path] = "import /vendor/etc/startup.conf\n"
+        self.files["SYSTEM_EXT/etc/boot.d/nested/unused"] = f"on boot\n    setprop {COMPOSER_PROP} ignored\n"
+        self.assertEqual(self.blockers(), "")
+        self.files[path] = f"on early-init\n    setprop {COMPOSER_PROP} other\n"
+        self.assertIn(path, self.blockers())
+
+    def test_importing_the_installed_composer_directory_is_not_a_second_writer(self):
+        self.files["SYSTEM/etc/init/hw/init.rc"] = "import /system_ext/etc/init\n"
+        self.assertEqual(self.blockers(), "")
+
+    def test_composer_check_follows_property_imports_and_filters(self):
+        self.files["SYSTEM/build.prop"] += "  import /product/etc/extra.prop\n"
+        path = "VENDOR/etc/build.prop.blue"
+        self.files[path] = f"  {COMPOSER_PROP}\t?=other\n"
+        for key in ("", "ro.emulatte.*", COMPOSER_PROP):
+            with self.subTest(key):
+                self.files["PRODUCT/etc/extra.prop"] = "import /vendor/etc/build.prop.${ro.boot.sku} " + key
+                self.assertIn(path, self.blockers())
+        self.files["PRODUCT/etc/extra.prop"] = "import /vendor/etc/build.prop.blue ro.product.*\n"
+        self.assertEqual(self.blockers(), "")
+        # Android only follows nested imports from unfiltered property files.
+        self.files["SYSTEM/build.prop"] += "import /product/etc/filtered ro.emulatte.*\n"
+        self.files["PRODUCT/etc/filtered"] = "import /vendor/etc/build.prop.blue\n"
+        self.assertEqual(self.blockers(), "")
+
+    def test_composer_references_are_not_assignments(self):
+        self.files["SYSTEM/etc/init/other.rc"] = (
+            f"# setprop {COMPOSER_PROP} wrong\non property:{COMPOSER_PROP}=*\n"
+            f'    write /dev/kmsg "setprop {COMPOSER_PROP} text"\n    setprop {COMPOSER_PROP}.other value\n'
+            f"    exec -- /system/bin/log /system/bin/setprop {COMPOSER_PROP} example\n"
+            "import /vendor/etc/optional.${ro.hardware}.rc\n")
+        self.files["VENDOR/build.prop"] += (
+            f" # {COMPOSER_PROP}=comment\nother={COMPOSER_PROP}=text\n{COMPOSER_PROP}.other?=ok\n"
+            "import /vendor/etc/optional.prop\n")
+        self.files["SYSTEM/etc/unrelated.txt"] = f"{COMPOSER_PROP}=example\n"
+        self.assertEqual(self.blockers(), "")
 
     def test_default_build_requires_full_virtualisation(self):
         for path in (AVF, COMPOS, SEARCH, AVF_FEATURE):
@@ -323,7 +434,7 @@ class SourceTarget(unittest.TestCase):
 
     def test_missing_or_empty_inputs(self):
         for path in ("META/misc_info.txt", "META/apkcerts.txt", "META/apexkeys.txt", "BOOT/kernel",
-                     "PRODUCT/etc/build.prop", "SYSTEM_EXT/overlay/" + OVERLAY, "VENDOR/apex/" + COMPOSER,
+                     "PRODUCT/etc/build.prop", "SYSTEM_EXT/overlay/" + OVERLAY, COMPOSER_APEX, COMPOSER_RC,
                      "IMAGES/userdata.img", "IMAGES/vendor_boot.img", "IMAGES/vbmeta_system_dlkm.img",
                      "IMAGES/odm_dlkm.img", "IMAGES/system_other.img"):
             with self.subTest(path):
@@ -347,7 +458,9 @@ class SourceTarget(unittest.TestCase):
                 installed.parent.mkdir(parents=True)
                 installed.write_bytes(archive.read(name))
         args = ("--build-number", "12345", "--product-out", str(product))
-        self.assertEqual(set(self.cli(0, *args)["guestFiles"]), set(paths))
+        report = self.cli(0, *args)
+        self.assertEqual(set(report["guestFiles"]), set(paths))
+        self.assertIn("product output", report["scope"])
         installed.write_bytes(b"old")
         report = self.cli(1, *args)
         self.assertIn(paths[-1], "\n".join(report["blockers"]))
@@ -382,7 +495,8 @@ class SourceTarget(unittest.TestCase):
             self.assertIn(GUEST_LIBRARY, self.blockers(), oct(mode))
 
     def test_ambiguous_and_damaged_archives(self):
-        for path in ("IMAGES/userdata.img", "META/misc_info.txt", "PRODUCT/etc/build.prop", GUEST_LINK, GUEST_LIBRARY):
+        for path in ("IMAGES/userdata.img", "META/misc_info.txt", "PRODUCT/etc/build.prop",
+                     GUEST_LINK, GUEST_LIBRARY, COMPOSER_APEX, COMPOSER_RC):
             self.write()
             with ZipFile(self.path, "a") as archive, self.assertWarns(UserWarning):
                 archive.writestr(path, "extra")

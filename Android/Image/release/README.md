@@ -70,6 +70,13 @@ number. Run the comparison before signing changes the APKs. To repeat
 just this comparison, run [source_guest.py](source_guest.py) with the ZIP
 and `--product-out "$ANDROID_PRODUCT_OUT"`.
 
+`composerApexSha256` covers the whole composer APEX before release signing.
+The inspector compares the [generated early-init script](../composer/Android.bp)
+with that hash. It checks init scripts and build properties, including their
+imports in the ZIP, for other assignments to `ro.emulatte.composer_sha256`.
+Compare the hash with the APEX in the original target-files ZIP.
+Release signing changes the APEX and its hash.
+
 The `otaCertificates` section lists the expected public certificates in
 the system and vendor boot copies of `otacerts.zip`. An empty
 `META/otakeys.txt` selects the default certificate. A missing file,

@@ -28,6 +28,7 @@ import ota_certs
 import remix
 import sdk_payload
 import services
+import source_composer
 import source_guest
 import source_overlays
 import source_policy
@@ -301,11 +302,14 @@ def signing(archive, files, manifest, blockers):
 
 def inspect(path, build_number=None, *, tools=None, expect_avf="full", product_out=None):
     blockers = []
+    checks = ["metadata", "composer stamp"]
+    if product_out is not None:
+        checks.append("guest files against the product output")
+    if tools is not None:
+        checks.extend(("compiled overlays", "virtualisation payload"))
     report = dict(kind="emulatte-source-target", format=1, targetFiles=path.name,
                   expectedTarget=f"{PRODUCT}-cp4a-user", blockers=blockers,
-                  scope="Pre-signing metadata only. release.py still expects the pinned CI userdebug archive.")
-    if tools is not None:
-        report["scope"] = "Pre-signing metadata, compiled overlays and virtualisation payload. No image or signature verification."
+                  scope=f"Pre-signing checks cover {', '.join(checks)}. No image or signature verification.")
     try:
         report["targetFilesSha256"] = remix.sha256(path)
         with ZipFile(path) as archive:
@@ -317,12 +321,13 @@ def inspect(path, build_number=None, *, tools=None, expect_avf="full", product_o
             required = {SYSTEM, PRODUCT_PROPS, VENDOR, MISC, APK, APEX, "OTA/android-info.txt",
                         "BOOT/kernel", system_other.FSTAB, system_other.KEY, fsverity.FRAMEWORK, *MANIFESTS,
                         f"SYSTEM_EXT/lib64/{GUEST_JNI}",
-                        "SYSTEM_EXT/overlay/EmulatteFrameworkOverlay.apk", f"VENDOR/apex/{compare.COMPOSER}"}
+                        "SYSTEM_EXT/overlay/EmulatteFrameworkOverlay.apk", source_composer.APEX, source_composer.SCRIPT}
             required.update(f"{app['partition'].upper()}/priv-app/{app['name']}/{app['name']}.apk"
                             for app in manifest["apps"])
             required.update("IMAGES/" + name for name in IMAGES)
             for name in sorted(required - files):
                 blockers.append(f"missing, empty or non-regular input: {name}")
+            report["composerApexSha256"] = source_composer.inspect(archive, files, DYNAMIC, blockers)
             for part in sorted(TREES):
                 if not any(name.startswith(part + "/") for name in files):
                     blockers.append(f"missing contents of {part}/")
