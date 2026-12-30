@@ -129,8 +129,12 @@ struct LibraryView: View {
     switch failure.recovery {
     case .page(let page) where model.page != page:
       Button("Show \(page.rawValue)") { model.page = page }
-    case .reveal(let url):
-      Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+    case .reveal(let location):
+      Button("Show in Finder") {
+        Task {
+          if await !model.sharedFolder.reveal(location) { model.page = .sharing }
+        }
+      }
     case .system where session.hasControl:
       Button("Show Android System", action: model.openSystem)
     case .refresh where session.ready:

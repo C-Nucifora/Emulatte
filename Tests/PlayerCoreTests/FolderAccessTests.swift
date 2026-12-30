@@ -469,8 +469,10 @@
           let folder = temporary.deletingLastPathComponent()
           try FileManager.default.removeItem(at: folder)
           try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
-          let copy = try #require(save.finish(.lost)?.url)
+          let location = try #require(save.finish(.lost)?.location)
+          let copy = location.url
           defer { removeTemporaryNote(copy) }
+          #expect(location.isCurrent)
           #expect(copy.deletingLastPathComponent() != folder)
           #expect(try Data(contentsOf: copy) == original)
           #expect(try Data(contentsOf: save.file) == Data("new".utf8))
@@ -486,7 +488,7 @@
           #expect(try Data(contentsOf: temporary) == original)
           try Data("later edit".utf8).write(to: save.file)
           let previous = save.finish(.lost)
-          #expect(previous?.url == temporary)
+          #expect(previous?.location?.url == temporary)
           #expect(previous?.edited == false)
           #expect(try Data(contentsOf: save.file) == Data("later edit".utf8))
         }
@@ -514,7 +516,13 @@
             try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder)
           }
           let recovered = save.finish(.lost)
-          #expect(recovered?.url == (replaced ? nil : temporary))
+          #expect(recovered?.location?.url == (replaced ? nil : temporary))
+          if !replaced {
+            let location = try #require(recovered?.location)
+            #expect(!location.isCurrent)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder)
+            #expect(location.isCurrent)
+          }
         }
         guard FileManager.default.fileExists(atPath: path.path) else {
           Issue.record("Cleanup removed an original it couldn't check.")
@@ -558,7 +566,7 @@
         ) { save, temporary in
           if edit != .duringRename { try writeEdit() }
           let previous = save.finish(reply)
-          #expect(previous?.url == temporary)
+          #expect(previous?.location?.url == temporary)
           #expect(previous?.edited == true)
           #expect(try Data(contentsOf: save.file) == Data("new".utf8))
         }
@@ -712,7 +720,7 @@
             try replace(id, in: access, with: android)
           }
           #expect(warning?.file == url)
-          #expect(warning?.folder == temporary?.deletingLastPathComponent())
+          #expect(warning?.folder?.url == temporary?.deletingLastPathComponent())
         }
         let path = try #require(temporary)
         let restored = conflict == .originalEdited || conflict == .editDuringRollback
@@ -736,8 +744,9 @@
         let path = try publishNote(in: root, sync: false) { save, temporary in
           try other.write(to: temporary, options: .atomic)
           let previous = save.finish(reply)
-          if reply == .lost, let copy = previous?.url, copy != temporary {
+          if reply == .lost, let copy = previous?.location?.url, copy != temporary {
             defer { removeTemporaryNote(copy) }
+            #expect(previous?.location?.isCurrent == true)
             #expect(try Data(contentsOf: copy) == original)
           } else if reply == .lost {
             Issue.record("The original needs a separate recovery file.")
@@ -766,8 +775,9 @@
           try editor?.close()
           let previous = save.finish(reply)
           #expect(previous?.edited == true)
-          if let copy = previous?.url, copy != temporary {
+          if let copy = previous?.location?.url, copy != temporary {
             defer { removeTemporaryNote(copy) }
+            #expect(previous?.location?.isCurrent == true)
             #expect(try Data(contentsOf: copy) == edited)
           } else {
             Issue.record("The edited original needs a separate recovery file.")
@@ -797,7 +807,7 @@
           }
           let previous = try #require(save.finish(.delivered))
           #expect(previous.edited)
-          #expect(previous.url == nil)
+          #expect(previous.location == nil)
           #expect(try Data(contentsOf: save.file) == Data("new".utf8))
         }
         #expect(!FileManager.default.fileExists(atPath: path.deletingLastPathComponent().path))
@@ -813,7 +823,7 @@
             try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder)
           }
           let previous = try #require(save.finish(.delivered))
-          #expect(previous.url == temporary)
+          #expect(previous.location?.url == temporary)
           #expect(!previous.edited)
         }
         defer { removeTemporaryNote(path) }

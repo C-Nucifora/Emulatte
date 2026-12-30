@@ -2,8 +2,8 @@ import AppKit
 import PlayerCore
 import SwiftUI
 
-/// Lets Android work in one Mac folder that a person picks. Nothing is
-/// remembered, so every session and every reconnect needs a new choice.
+/// Every session and reconnect needs a new folder choice. Only the temporary
+/// recovery locations remain available after disconnect, until hidden or quit.
 @MainActor
 final class SharedFolder: ObservableObject {
   enum State: Equatable {
@@ -15,6 +15,8 @@ final class SharedFolder: ObservableObject {
 
   @Published private(set) var state = State.off
   @Published private(set) var status: String?
+  @Published private(set) var locations: [FolderRecoveryLocation] = []
+  @Published private(set) var unavailable: Set<UUID> = []
   var onSaveWarning: ((GuestClient.SaveWarning) -> Void)?
 
   private let tasks: FileTasks
@@ -24,6 +26,33 @@ final class SharedFolder: ObservableObject {
 
   init(tasks: FileTasks) {
     self.tasks = tasks
+  }
+
+  func remember(_ location: FolderRecoveryLocation) {
+    // A previous session's worker can finish after the next one has started.
+    let index = locations.firstIndex { $0.date <= location.date } ?? locations.endIndex
+    locations.insert(location, at: index)
+  }
+
+  func hide(_ location: FolderRecoveryLocation) {
+    locations.removeAll { $0.id == location.id }
+    unavailable.remove(location.id)
+  }
+
+  @discardableResult
+  func reveal(
+    _ location: FolderRecoveryLocation,
+    show: (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
+  ) async -> Bool {
+    let current = await Task.detached { location.isCurrent }.value
+    guard locations.contains(location) else { return false }
+    guard current else {
+      unavailable.insert(location.id)
+      return false
+    }
+    unavailable.remove(location.id)
+    show(location.url)
+    return true
   }
 
   /// During a session, stopping still counts as active while Android's last
@@ -109,7 +138,7 @@ final class SharedFolder: ObservableObject {
       // A newer share can already be active. Its status belongs to that share,
       // but the person still needs the path from this one.
       onSaveWarning?(save.warning)
-      return save.localizedDescription
+      return "“\(name)” is no longer shared. Android didn’t confirm a file save."
     } catch {
       if !Task.isCancelled, !(error is CancellationError) {
         if case .connecting = state {
@@ -197,6 +226,38 @@ struct SharedFolderSection: View {
       Text(
         "Android cannot delete or rename anything. Hidden files, links, executables and packages are not shared. Sharing ends with the Android session, and the player does not remember the folder."
       )
+    }
+
+    if !folder.locations.isEmpty {
+      Section {
+        ForEach(folder.locations) { location in
+          VStack(alignment: .leading, spacing: 6) {
+            row(
+              location.date.formatted(date: .abbreviated, time: .standard), url: location.url
+            ) {
+              Button("Show in Finder") { Task { await folder.reveal(location) } }
+                .accessibilityLabel("Show \(location.url.lastPathComponent) in Finder")
+              Button("Hide") { folder.hide(location) }
+                .accessibilityLabel("Hide the location of \(location.url.lastPathComponent)")
+                .help("Remove this location from the list without deleting anything.")
+            }
+            .buttonStyle(.bordered)
+            if folder.unavailable.contains(location.id) {
+              Text(
+                "Emulatte couldn’t verify this location. The item may have moved or been removed."
+              )
+              .foregroundStyle(.secondary)
+              .fixedSize(horizontal: false, vertical: true)
+            }
+          }
+        }
+      } header: {
+        Text("Temporary save locations")
+      } footer: {
+        Text(
+          "Move any files you want to keep before macOS clears temporary storage. Hiding a location or quitting Emulatte clears it from this list and leaves the files alone."
+        )
+      }
     }
   }
 

@@ -4,6 +4,23 @@ import Darwin
 import Foundation
 import UniformTypeIdentifiers
 
+/// Remember the item we verified during the save, even if its name is temporarily inaccessible.
+public struct FolderRecoveryLocation: Identifiable, Equatable, Sendable {
+  public let id = UUID()
+  public let date = Date()
+  public let url: URL
+  private let identity: FolderAccess.Identity
+
+  init(_ url: URL, identity: FolderAccess.Identity) {
+    self.url = url
+    self.identity = identity
+  }
+
+  public var isCurrent: Bool {
+    FolderAccess.recoveryIdentity(at: url) == identity
+  }
+}
+
 /// Owned by one session's serial request worker. Only entries and opaque handles cross the socket.
 final class FolderAccess {
   struct Entry: Codable {
@@ -15,7 +32,7 @@ final class FolderAccess {
     let writable: Bool
   }
 
-  private struct Identity: Hashable {
+  struct Identity: Hashable, Sendable {
     let device: dev_t
     let inode: ino_t
     let generation: UInt32
@@ -29,6 +46,16 @@ final class FolderAccess {
       created = info.st_birthtimespec.tv_sec
       nanos = info.st_birthtimespec.tv_nsec
     }
+  }
+
+  /// A temporary name may point at a different item by the time Finder is opened.
+  static func recoveryIdentity(at url: URL) -> Identity? {
+    let flags = O_EVTONLY | O_CLOEXEC | O_NOFOLLOW_ANY | O_NONBLOCK | O_NOCTTY
+    guard let fd = try? io({ Int(Darwin.open(url.path, flags)) }),
+      let file = try? file(Int32(fd)), let info = try? status(file),
+      info.st_mode & S_IFMT == S_IFREG || info.st_mode & S_IFMT == S_IFDIR
+    else { return nil }
+    return Identity(info)
   }
 
   private struct Node: Hashable {
@@ -85,7 +112,7 @@ final class FolderAccess {
     enum Reply { case delivered, lost }
 
     struct Previous {
-      let url: URL?
+      let location: FolderRecoveryLocation?
       let edited: Bool
     }
 
@@ -101,7 +128,7 @@ final class FolderAccess {
   /// A swap succeeded, but neither version was safe to discard.
   struct SaveConflict: Error {
     let file: URL
-    let folder: URL?
+    let folder: FolderRecoveryLocation?
   }
 
   /// The temporary name can outlive its directory or be reused by another file.
@@ -126,6 +153,10 @@ final class FolderAccess {
         info.st_mode & S_IFMT == S_IFDIR, Identity(info) == identity
       else { return nil }
       return folder
+    }
+
+    var recoveryFolder: FolderRecoveryLocation? {
+      verifiedFolder.map { FolderRecoveryLocation($0, identity: identity) }
     }
 
     func removeEmptyFolder() {
@@ -213,12 +244,17 @@ final class FolderAccess {
       func recoverFromHandle() -> Replacement.Previous? {
         guard let source = try? FolderAccess.status(replaced),
           Identity(source) == Identity(original)
-        else { return written ? .init(url: nil, edited: true) : nil }
+        else { return written ? .init(location: nil, edited: true) : nil }
         // Simply losing the temporary name also changes ctime.
         let edited = written || !matches(source)
         guard reply == .lost || edited else { return nil }
         let copy = copyOriginal(replaced, source: source, destination: destination)
-        return .init(url: copy, edited: edited)
+        return .init(location: copy, edited: edited)
+      }
+
+      func previous(_ info: Darwin.stat) -> Replacement.Previous {
+        .init(
+          location: FolderRecoveryLocation(url, identity: Identity(info)), edited: hasEdits(info))
       }
 
       // From here on, cleanup must never retry deleting the old file on its own.
@@ -230,7 +266,7 @@ final class FolderAccess {
         guard let info = try? FolderAccess.status(replaced), info.st_nlink == 1,
           Identity(info) == Identity(original), (try? FolderAccess.path(replaced)) == url.path
         else { return recoverFromHandle() }
-        return .init(url: url, edited: hasEdits(info))
+        return previous(info)
       }
       guard Identity(found) == Identity(original) else { return recoverFromHandle() }
       if reply == .delivered, !hasEdits(found) {
@@ -245,14 +281,14 @@ final class FolderAccess {
         guard let remaining = try? FolderAccess.status(at: AT_FDCWD, name: url.path),
           Identity(remaining) == Identity(original)
         else { return recoverFromHandle() }
-        return .init(url: url, edited: hasEdits(remaining))
+        return previous(remaining)
       }
-      return .init(url: url, edited: hasEdits(found))
+      return previous(found)
     }
 
     private func copyOriginal(
       _ replaced: FileHandle, source: Darwin.stat, destination: URL
-    ) -> URL? {
+    ) -> FolderRecoveryLocation? {
       func create(_ target: URL) -> Int32 {
         let flags = O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW_ANY | O_NONBLOCK | O_NOCTTY
         return Darwin.open(target.path, flags, 0o600)
@@ -290,7 +326,7 @@ final class FolderAccess {
         return nil
       }
       complete = true
-      return target.url
+      return FolderRecoveryLocation(target.url, identity: Identity(copy))
     }
 
     /// Also takes away the old contents, which are here after a publication.
@@ -622,7 +658,7 @@ final class FolderAccess {
         Identity(restored) == node.identity,
         draftInPlace(), draftWrites?.unchanged == true
       else {
-        throw SaveConflict(file: node.url, folder: draft.temporary.verifiedFolder)
+        throw SaveConflict(file: node.url, folder: draft.temporary.recoveryFolder)
       }
       draft.canDiscard = true
       throw POSIXError(.ESTALE)

@@ -8,17 +8,19 @@ extension GuestClient {
       case macEdit
       case cleanup
       case swapUnavailable
-      case conflict(folder: URL?)
+      case conflict
     }
 
     public let file: URL
-    public let original: URL?
+    public let location: FolderRecoveryLocation?
     let reason: Reason
 
-    public var recoveryURL: URL? {
-      if case .conflict(let folder) = reason { return folder }
-      return original
+    public var original: URL? {
+      if case .conflict = reason { return nil }
+      return location?.url
     }
+
+    public var recoveryURL: URL? { location?.url }
 
     public var title: String {
       switch reason {
@@ -50,10 +52,10 @@ extension GuestClient {
           The drive couldn’t swap “\(file.path)” with the new file in one step. \
           Emulatte left the shared file in place. Save your changes under a new name in Android.
           """
-      case .conflict(let folder):
+      case .conflict:
         detail =
           "Check “\(file.path)” before saving again. It may already contain the Android changes."
-        guard let folder else {
+        guard let folder = location?.url else {
           return "\(detail)\n\nEmulatte couldn’t locate the temporary folder."
         }
         return """
@@ -83,8 +85,8 @@ extension GuestClient {
     public var original: URL? { warning.original }
     public var errorDescription: String? { warning.message }
 
-    init(file: URL, original: URL?, edited: Bool = false) {
-      warning = SaveWarning(file: file, original: original, reason: .unconfirmed(edited: edited))
+    init(file: URL, original: FolderRecoveryLocation?, edited: Bool = false) {
+      warning = SaveWarning(file: file, location: original, reason: .unconfirmed(edited: edited))
     }
   }
 
@@ -229,12 +231,12 @@ private struct FolderChannel {
     } catch {
       if let conflict = error as? FolderAccess.SaveConflict {
         let warning = GuestClient.SaveWarning(
-          file: conflict.file, original: nil, reason: .conflict(folder: conflict.folder))
+          file: conflict.file, location: conflict.folder, reason: .conflict)
         // The error reply can fail too. Queue the warning before touching the socket.
         DispatchQueue.main.async { onSaveWarning(warning) }
       } else if let refused = error as? FolderAccess.SwapUnavailable {
         let warning = GuestClient.SaveWarning(
-          file: refused.file, original: nil, reason: .swapUnavailable)
+          file: refused.file, location: nil, reason: .swapUnavailable)
         DispatchQueue.main.async { onSaveWarning(warning) }
       }
       let busy = (error as? POSIXError)?.code == .EBUSY
@@ -261,11 +263,11 @@ private struct FolderChannel {
       } catch {
         let previous = replacement.finish(.lost)
         throw GuestClient.UnconfirmedSave(
-          file: replacement.file, original: previous?.url, edited: previous?.edited == true)
+          file: replacement.file, original: previous?.location, edited: previous?.edited == true)
       }
       if let previous = replacement.finish(.delivered) {
         let warning = GuestClient.SaveWarning(
-          file: replacement.file, original: previous.url,
+          file: replacement.file, location: previous.location,
           reason: previous.edited ? .macEdit : .cleanup)
         DispatchQueue.main.async { onSaveWarning(warning) }
       }

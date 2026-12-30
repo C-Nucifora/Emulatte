@@ -159,6 +159,7 @@
         #expect(received.count == 1)
         let warning = try #require(received.first)
         let previous = try #require(warning.original)
+        #expect(warning.location?.isCurrent == true)
         defer {
           #expect(unlink(previous.path) == 0)
           #expect(rmdir(previous.deletingLastPathComponent().path) == 0)
@@ -188,7 +189,11 @@
             try guest.expectRequest([
               "v": 1, "ok": false, "error": "The Mac could not complete the file operation.",
             ])
-            if op != "close" {
+            if op == "truncate" {
+              // A refused truncate never registers a save with the Android provider.
+              try guest.reply(#"{"v":1,"op":"close","handle":"\#(handle)","confirm":true}"#)
+              try guest.expectRequest(["v": 1, "ok": true])
+            } else if op == "sync" {
               try guest.reply(#"{"v":1,"op":"abandon","handle":"\#(handle)"}"#)
               try guest.expectRequest(["v": 1, "ok": true])
             }
@@ -270,6 +275,7 @@
         #expect(warning.file == file)
         #expect(warning.original == nil)
         let temporary = try #require(warning.recoveryURL)
+        #expect(warning.location?.isCurrent == true)
         let other = temporary.appending(path: "notes.txt")
         defer {
           #expect(unlink(other.path) == 0)
@@ -333,6 +339,7 @@
             let warning = try #require(
               #expect(throws: GuestClient.UnconfirmedSave.self) { try result.get() })
             let previous = try #require(warning.original)
+            #expect(warning.warning.location?.isCurrent == true)
             defer {
               #expect(unlink(previous.path) == 0)
               #expect(rmdir(previous.deletingLastPathComponent().path) == 0)

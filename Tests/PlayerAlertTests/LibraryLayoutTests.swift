@@ -1,9 +1,9 @@
 import AppKit
-import PlayerCore
 import SwiftUI
 import Testing
 
 @testable import Emulatte
+@testable import PlayerCore
 
 @MainActor
 struct LibraryLayoutTests {
@@ -103,6 +103,21 @@ struct LibraryLayoutTests {
       #expect(model.syncTask == nil)
       #expect(model.error != nil)
     }
+  }
+
+  @Test func longRecoveryPathsFitWhenAndroidHasStopped() async throws {
+    _ = NSApplication.shared
+    let model = LibraryModel(lock: nil)
+    model.page = .sharing
+    let folder = model.sharedFolder
+    for index in 1...3 {
+      let url = URL(
+        filePath: "/Temporary/Replacement \(index)/\(String(repeating: "a", count: 220))")
+      let location = FolderRecoveryLocation(url, identity: FolderAccess.Identity(stat()))
+      folder.remember(location)
+      await folder.reveal(location) { _ in Issue.record("Revealed a missing file") }
+    }
+    try check(model, "Stopped with temporary save locations")
   }
 
   @Test func libraryMinimumSize() throws {

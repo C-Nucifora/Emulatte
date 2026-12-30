@@ -27,7 +27,7 @@ enum LibraryPage: String, CaseIterable, Identifiable {
 struct LibraryFailure: Equatable {
   enum Recovery: Equatable {
     case page(LibraryPage)
-    case reveal(URL)
+    case reveal(FolderRecoveryLocation)
     case system
     case refresh
   }
@@ -114,9 +114,15 @@ final class LibraryModel: ObservableObject {
     sharedFolder = SharedFolder(tasks: files)
     launcherLock = lock
     sharedFolder.onSaveWarning = { [weak self] save in
-      self?.reportFileWarning(
+      guard let self else { return }
+      var message = save.message
+      if let location = save.location {
+        sharedFolder.remember(location)
+        message += "\n\nYou can find this path in Sharing under Temporary save locations."
+      }
+      reportFileWarning(
         LibraryFailure(
-          save.title, save.message, recovery: save.recoveryURL.map(LibraryFailure.Recovery.reveal)),
+          save.title, message, recovery: save.location.map(LibraryFailure.Recovery.reveal)),
         sharedSave: true)
     }
     session.hasSystemWindow = { [weak self] in self?.systemDisplay != nil }
