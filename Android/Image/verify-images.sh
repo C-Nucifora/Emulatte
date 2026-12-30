@@ -660,9 +660,11 @@ def check_service(archive, names):
     policy = text_of(archive, names, "SYSTEM_EXT/etc/selinux/system_ext_sepolicy.cil",
                      "The service needs its SELinux domain to listen on vsock")
     if policy is not None:
-        if not re.search(r"\(type\s+%s\)" % DOMAIN, policy):
+        # Match declarations, ignoring CIL comments and quoted text as in source_policy.py.
+        rules = re.sub(r';[^\r\n]*|"[^"\r\n]*"', " ", policy)
+        if not re.search(r"\(\s*type\s+%s\s*\)" % DOMAIN, rules):
             say("FAIL", "system_ext_sepolicy.cil does not declare %s" % DOMAIN)
-        elif not re.search(r"\(allow\s+%s\s+self\s+\(vsock_socket\b" % DOMAIN, policy):
+        elif not re.search(r"\(\s*allow\s+%s\s+self\s+\(\s*vsock_socket\b" % DOMAIN, rules):
             say("WARN", "no vsock_socket rule for %s found in system_ext_sepolicy.cil" % DOMAIN)
     contexts = text_of(archive, names, "SYSTEM_EXT/etc/selinux/system_ext_seapp_contexts",
                        "Without it the app runs as platform_app")

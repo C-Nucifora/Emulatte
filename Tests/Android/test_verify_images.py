@@ -223,6 +223,19 @@ class VerifyImagesTests(unittest.TestCase):
                            "SELinux sources map the service", "input ports map all 16",
                            "0 failed, 0 warnings", entries=target_files(self.files, embedded))
 
+    def test_guest_domain_allows_cil_spacing_and_ignores_comments(self):
+        entries = target_files(self.files)
+        rule = "( allow player_guest_app self ( vsock_socket (listen)))"
+        for declaration in ("(type\tplayer_guest_app )", "( type\nplayer_guest_app)"):
+            with self.subTest(declaration=declaration):
+                entries[SEPOLICY] = declaration + "\n" + rule
+                self.check(0, "SELinux sources map the service", "0 failed, 0 warnings", entries=entries)
+        for declaration in ("(type player_guest_app_userfaultfd )", "(type player_guest_app extra )",
+                            "; (type player_guest_app)", '"(type player_guest_app)"'):
+            with self.subTest(declaration=declaration):
+                entries[SEPOLICY] = declaration + "\n" + rule
+                self.check(1, "does not declare player_guest_app", entries=entries)
+
     def test_missing_and_mismatched_images(self):
         entries = target_files(self.files)
         del entries["IMAGES/userdata.img"]
