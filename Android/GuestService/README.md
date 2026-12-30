@@ -562,7 +562,7 @@ The inspector reads names and sizes only. It does not unpack game data. Loose `.
 2. It streams each file with `obb.import`, echoing the 64-bit `versionCode` and last update time (`updated`, in milliseconds since the Unix epoch) when available. The guest checks both before writing and again before replacing the old file. A same-version replacement can change the update time. The Mac holds back the last chunk until the size and checksum match.
 3. If a transfer fails or is cancelled, the APKs and the files already copied stay in Android. The Installer page says which file failed and why.
 
-Click **Install Again…** to retry. The retry skips a file only if an earlier try in the same Installer entry copied it and Android still lists it with the same size. A new install replaces every file, because a file from another archive can have the same name and size.
+Click **Install Again…** to retry. Before reinstalling the APKs, the Mac checks the installed version and compares Android's last update time with the previous attempt when available. If the app changed or Android cannot confirm the version, the Mac copies every file again. Otherwise it skips only files this Installer entry already copied and Android still lists with the same size. A new install replaces every file, because a file from another archive can have the same name and size.
 
 Android checks the signatures of APKs. Nothing signs game data, so a changed archive can carry a genuine APK with altered data. The Installer page says so above **Install…** or **Install Again…**.
 

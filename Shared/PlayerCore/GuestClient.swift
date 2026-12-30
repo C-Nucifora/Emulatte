@@ -221,7 +221,8 @@ public struct GuestClient: Sendable {
   }
 
   /// Game data progress starts after Android confirms the APKs. Pass the failure of an earlier try
-  /// with this archive to skip the files it copied. Progress includes them.
+  /// with this archive to skip files it copied if the installation still matches.
+  /// Progress includes those files.
   public func install(
     _ archive: PackageArchive, guestSDK: Int = PackageArchive.guestSDK,
     resuming earlier: GameDataFailure? = nil,
@@ -239,6 +240,7 @@ public struct GuestClient: Sendable {
     guard !parts.isEmpty, Set(parts.map(\.name)).count == parts.count,
       parts.allSatisfy({ $0.size > 0 && $0.size <= Int64.max })
     else { throw PlayerError("This archive contains invalid or duplicate APK parts.") }
+    let retry = await checkedGameDataRetry(earlier, for: summary)
     try Task.checkCancellation()
     let reply = try await call(
       Request(
@@ -247,7 +249,7 @@ public struct GuestClient: Sendable {
       archive: archive, prompt: prompt)
     guard reply.event == nil else { throw GuestError.invalidReply }
     if !summary.obbFiles.isEmpty {
-      try await installGameData(archive, resuming: earlier, progress: gameDataProgress)
+      try await installGameData(archive, resuming: retry, progress: gameDataProgress)
     }
   }
 

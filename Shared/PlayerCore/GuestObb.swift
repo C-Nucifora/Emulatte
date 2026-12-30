@@ -7,6 +7,17 @@ public struct GuestObbFile: Decodable, Hashable, Sendable {
 }
 
 extension GuestClient {
+  /// Reinstalling the APK hides a version change that the library hasn't seen yet.
+  func checkedGameDataRetry(_ earlier: GameDataFailure?, for summary: PackageSummary) async
+    -> GameDataFailure?
+  {
+    guard let earlier, !earlier.copied.isEmpty, !summary.obbFiles.isEmpty,
+      let installed = try? await expansions(package: summary.packageName),
+      installed.versionCode == summary.versionCode, installed.updated == earlier.updated
+    else { return nil }
+    return earlier
+  }
+
   func installGameData(
     _ archive: PackageArchive, resuming earlier: GameDataFailure?,
     progress: @escaping @Sendable (UInt64) -> Void
@@ -16,12 +27,14 @@ extension GuestClient {
     var confirmed = 0
     // Kept if this try fails before it can list the files.
     var copied = earlier?.copied ?? []
+    var lastUpdate = earlier?.updated
     var current: String?
     progress(0)
     do {
       try Task.checkCancellation()
       let (existing, free, version, updated) = try await expansions(package: package)
       if let version, version != summary.versionCode { throw GuestError.gameDataChanged }
+      lastUpdate = updated
       // Another archive can have left a file with this name and size and different contents.
       let present = Set(existing.filter { earlier?.copied.contains($0.name) == true })
       let pending = summary.obbFiles.filter { file in
@@ -70,7 +83,7 @@ extension GuestClient {
       }
       throw GameDataFailure(
         reason: reason, confirmed: confirmed, total: summary.obbFiles.count, file: current,
-        copied: copied)
+        copied: copied, updated: lastUpdate)
     }
   }
 

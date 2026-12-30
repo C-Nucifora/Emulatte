@@ -115,6 +115,8 @@ public struct GameDataFailure: LocalizedError, Sendable {
   public let file: String?
   /// Only files copied from this archive can be skipped on a retry.
   let copied: Set<String>
+  /// Android's lastUpdateTime when this attempt listed the expansion files.
+  var updated: Int64? = nil
 
   public var errorDescription: String? {
     let detail: String

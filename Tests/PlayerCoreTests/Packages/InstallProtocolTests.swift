@@ -235,6 +235,7 @@
           ZipFile("payload", data, deflated: true),
           ZipFile("Android/obb/\(playerPackage)/empty.obb", Data()),
         ],
+        beforeInstall: sameVersion,
         listing: """
           {"v":1,"ok":true,"files":[{"name":"old.obb","size":5},{"name":"main.obb","size":1}]}
           """,
@@ -280,6 +281,7 @@
           ZipFile("Android/obb/\(playerPackage)/main.obb", Data([1])),
           ZipFile("Android/obb/\(playerPackage)/patch.obb", Data([2])),
         ],
+        beforeInstall: sameVersion,
         listing: listing,
         imports: beforeListing ? [] : [
           { guest in
@@ -311,6 +313,40 @@
           #expect(items[0].result.message?.contains("version") == true)
           #expect(stopped.message == items[0].result.message)
         }
+      }
+    }
+
+    @Test(arguments: [
+      #"{"v":1,"ok":true,"versionCode":6,"files":[{"name":"main.obb","size":4}]}"#,
+      #"{"v":1,"ok":true,"versionCode":7,"updated":42,"files":[{"name":"main.obb","size":4}]}"#,
+      #"{"v":1,"ok":true,"versionCode":7,"files":[{"name":"main.obb","size":4}]}"#,
+      #"{"v":1,"ok":true,"files":[{"name":"main.obb","size":4}]}"#,
+      #"{"v":1,"ok":false,"error":"Package not installed."}"#,
+    ])
+    func rechecksTheVersionBeforeReinstallingTheAPK(_ before: String) async throws {
+      // After reinstalling, the APK matches even if another install replaced main.obb.
+      let files = [("main.obb", Data("good".utf8)), ("patch.obb", Data("next".utf8))]
+      try await withGame(
+        files: files.map { ZipFile("Android/obb/\(playerPackage)/\($0.0)", $0.1) },
+        beforeInstall: before,
+        listing: #"{"v":1,"ok":true,"versionCode":7,"files":[{"name":"main.obb","size":4}]}"#,
+        imports: files.map { name, data in
+          { guest in
+            try guest.expectRequest([
+              "v": 1, "op": "obb.import", "package": playerPackage, "versionCode": 7,
+              "name": name, "size": data.count,
+            ])
+            guard try guest.read(data.count) == data else {
+              throw GuestPeerError("The retry sent the wrong game data.")
+            }
+            try guest.reply(#"{"v":1,"ok":true}"#)
+          }
+        }
+      ) { client, archive in
+        let failure = GameDataFailure(
+          reason: .failed, confirmed: 1, total: 2, file: "patch.obb", copied: ["main.obb"],
+          updated: 41)
+        try await client.install(archive, resuming: failure)
       }
     }
 
@@ -351,6 +387,7 @@
     @Test func detectsMissingPermissionWhenListingGameData() async throws {
       try await withGame(
         files: [ZipFile("Android/obb/\(playerPackage)/main.obb", Data())],
+        beforeInstall: sameVersion,
         listing: permissionReply, imports: []
       ) { client, archive in
         do {
@@ -447,11 +484,13 @@
           ZipFile("Android/obb/\(playerPackage)/patch.obb", Data()),
           ZipFile("Android/obb/\(playerPackage)/old.obb", Data(count: 5)),
         ],
-        listing: #"{"v":1,"ok":true,"files":[{"name":"old.obb","size":5}]}"#,
+        beforeInstall: #"{"v":1,"ok":true,"versionCode":7,"updated":41,"files":[{"name":"old.obb","size":5}]}"#,
+        listing: #"{"v":1,"ok":true,"versionCode":7,"updated":42,"files":[{"name":"old.obb","size":5}]}"#,
         imports: [
           { guest in
             try guest.expectRequest([
               "v": 1, "op": "obb.import", "package": playerPackage, "name": "main.obb", "size": 1,
+              "versionCode": 7, "updated": 42,
             ])
             _ = try guest.read(1)
             try guest.reply(#"{"v":1,"ok":true}"#)
@@ -459,18 +498,22 @@
           { guest in
             try guest.expectRequest([
               "v": 1, "op": "obb.import", "package": playerPackage, "name": "patch.obb", "size": 0,
+              "versionCode": 7, "updated": 42,
             ])
             try guest.reply(permissionReply)
           },
         ]
       ) { client, archive in
         do {
-          try await client.install(archive, resuming: earlier(copied: ["old.obb"]))
+          var receipt = earlier(copied: ["old.obb"])
+          receipt.updated = 41
+          try await client.install(archive, resuming: receipt)
           Issue.record("Expected a setup failure.")
         } catch let failure as GameDataFailure {
           #expect(failure.reason == .needsPermission)
           #expect(failure.confirmed == 2)
           #expect(failure.copied == ["main.obb", "old.obb"])
+          #expect(failure.updated == 42)
           #expect(failure.total == 3)
           #expect(failure.file == "patch.obb")
         }
@@ -523,13 +566,17 @@
       reason: .cancelled, confirmed: copied.count, total: 3, file: nil, copied: copied)
   }
 
+  private let sameVersion = """
+    {"v":1,"ok":true,"versionCode":7,"files":[{"name":"old.obb","size":5},{"name":"main.obb","size":1}]}
+    """
+
   private let permissionReply = """
     {"v":1,"ok":false,"error":"Allow Emulatte Guest Service to install unknown apps \
     in Android Settings, then restart Android for expansion file access."}
     """
 
   private func withGame(
-    files: [ZipFile], listing: String,
+    files: [ZipFile], beforeInstall: String? = nil, listing: String,
     imports: [@Sendable (GuestConnection) throws -> Void],
     test: (GuestClient, PackageArchive) async throws -> Void
   ) async throws {
@@ -539,15 +586,20 @@
       let url = folder.appending(path: "game.xapk")
       try bundle.write(to: url)
       let archive = try PackageArchive(url: url)
-      let index = Mutex(0)
+      let checks = beforeInstall == nil ? 0 : 1
+      let index = Mutex(-checks)
       try await withGuest(
-        in: folder, connections: 2 + imports.count,
+        in: folder, connections: checks + 2 + imports.count,
         script: { guest in
           let step = index.withLock { value in
             defer { value += 1 }
             return value
           }
           switch step {
+          case -1:
+            try guest.expectRequest(["v": 1, "op": "obb.list", "package": playerPackage])
+            guard let beforeInstall else { throw GuestPeerError("Unexpected pre-install check.") }
+            try guest.reply(beforeInstall)
           case 0:
             let parts: [[String: Any]] = [["name": "base.apk", "size": base.count]]
             try guest.expectRequest([
