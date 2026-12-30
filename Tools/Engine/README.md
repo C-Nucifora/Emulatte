@@ -956,13 +956,13 @@ Only `avo-vmm-dev` accepts `AVO_VMM_OUTPUT_WAV`. Set it for one invocation only.
 
 ### Sound timing
 
-Set `AVO_VMM_SOUND_TIMING=1` in the engine's environment to find out where the time goes when Android starts to play. It is off by default and changes nothing about the sound. The engine logs a startup line after the first data callback and the transfer of the opening audio to Core Audio. If playback ends sooner, the line shows how far it got.
+Set `AVO_VMM_SOUND_TIMING=1` in the engine's environment to find out where the time goes when Android starts to play. It is off by default and changes nothing about the sound. After the first data callback, the engine logs a startup line once it knows whether Core Audio accepted all the saved audio. If playback ends sooner, the line shows how far it got.
 
 ```text
 [vmm] sound: playback startup period-ms 21 ms-from-start prepare -12 tx -3 first-period 121 worker -11 ...
 ```
 
-The numbers are whole milliseconds from Android's start command, and `-` means that it didn't happen. `prepare` and `tx` can come before it. `callback` is the first buffer that Core Audio gave back, and `data-callback` the first one with sound from Android. A buffer comes back when it is free again, which is not exactly when somebody hears it. `drops` counts the periods lost until then, by reason. The line holds no sound and no names.
+The numbers are whole milliseconds from Android's start command, and `-` means that it didn't happen. `prepare` and `tx` can come before it. `callback` is the first buffer that Core Audio gave back, and `data-callback` the first one with sound from Android. A buffer comes back when it is free again, which is not exactly when somebody hears it. `drops` counts the periods lost up to the first data callback, by reason. `enqueue-error` also includes rejections of saved periods that arrive after that callback. The line holds no sound and no names.
 
 PREPARE starts a worker that owns the output queue. Only the worker calls Core Audio for playback. START starts the guest clock. If START never comes, the watchdog retires the unused output after one second, checking every 100 ms. A later START opens another output. An open already inside Core Audio may take longer to return. Its worker closes the stale queue when it returns.
 
@@ -970,7 +970,7 @@ If the output is still opening, the engine saves up to 600 ms of whole periods i
 
 If the output stalls, the replacement queue takes back periods the worker has yet to submit. The oldest go first and keep the gain and mute already applied to them. The worker can still return these periods while it waits for the playhead. Once it calls Core Audio to submit a buffer, the engine skips that buffer on restart because Core Audio might already have accepted it.
 
-`backlog-periods` counts periods saved while opening. `drained` gives the time in milliseconds from START when the last of those periods entered Core Audio. A dash means there was nothing to drain or the transfer did not complete successfully. Later periods can still be waiting behind them. `waiting-bytes` gives the number of bytes still waiting outside Core Audio at the last pump. The engine samples `latency_bytes` when it completes the guest descriptor, including a held one. It counts waiting audio and guest PCM in buffers reserved for the output worker or still with Core Audio. It excludes lead-in silence and hardware delay.
+`backlog-periods` counts periods saved while opening. `drained` gives the time in milliseconds from START when the last of those periods entered Core Audio. A dash means there was nothing to drain or the engine could not confirm every submission. Replacing an output during a submission can leave its result unknown. Later periods can still be waiting behind them. `waiting-bytes` gives the number of bytes still waiting outside Core Audio at the last pump. The engine samples `latency_bytes` when it completes the guest descriptor, including a held one. It counts waiting audio and guest PCM in buffers reserved for the output worker or still with Core Audio. It excludes lead-in silence and hardware delay.
 
 For a delayed start, look for a second line, `playback caught up`. It gives milliseconds from installation, periods skipped, bytes waiting and device queue depth before the next live period. A gap lets the backlog drain without losing sound and restarts the grace period. After 1.2 seconds of consecutive live ticks, the engine lets the submitted buffers drain to the usual lead-in depth while saving arrivals. Once the newest period fits, it discards only older waiting audio and submits that period. Installation does not count as a tick. Only one cut is allowed per guest stream, even across an output replacement. A second delay on the same stream has to drain naturally. At 48 kHz with 1,024-frame periods that depth is two periods. The cut can sound like a jump in music or speech. This count is separate from startup drops.
 
