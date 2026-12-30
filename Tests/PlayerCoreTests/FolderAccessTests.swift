@@ -427,6 +427,76 @@
       }
     }
 
+    @Test(arguments: [false, true], [false, true])
+    func aCompletedSaveRemovesItsTemporaryDirectory(swaps: Bool, sync: Bool) throws {
+      try withFolder { root, _ in
+        let path = try publishNote(in: root, swaps: swaps, sync: sync) { save, temporary in
+          let published = try Data(contentsOf: save.file)
+          #expect(published == Data("new".utf8))
+          #expect(FileManager.default.fileExists(atPath: temporary.path) == swaps)
+        }
+        #expect(!FileManager.default.fileExists(atPath: path.deletingLastPathComponent().path))
+      }
+    }
+
+    @Test(arguments: [false, true])
+    func aPlainRenameCopiesTheOldFileOnlyOnLostConfirmation(sync: Bool) throws {
+      try withFolder { root, _ in
+        let path = try publishNote(in: root, swaps: false, sync: sync) { save, temporary in
+          #expect(!FileManager.default.fileExists(atPath: temporary.path))
+          try Data("later edit".utf8).write(to: save.file)
+          #expect(save.keepOriginal() == temporary)
+          #expect(try Data(contentsOf: save.file) == Data("later edit".utf8))
+        }
+        defer { removeTemporaryNote(path) }
+        #expect(try Data(contentsOf: path) == original)
+      }
+    }
+
+    @Test(arguments: [false, true])
+    func recoveryNeverClaimsAnUnrelatedFile(swaps: Bool) throws {
+      try withFolder { root, _ in
+        let other = Data("another file".utf8)
+        let path = try publishNote(in: root, swaps: swaps, sync: false) { save, temporary in
+          try other.write(to: temporary, options: .atomic)
+          #expect(save.keepOriginal() == nil)
+          #expect(try Data(contentsOf: save.file) == Data("new".utf8))
+        }
+        defer { removeTemporaryNote(path) }
+        #expect(try Data(contentsOf: path) == other)
+      }
+    }
+
+    /// Record the temporary path and exercise both swap and rename on the same volume.
+    private func publishNote(
+      in root: URL, swaps: Bool, sync: Bool, check: (FolderAccess.Replacement, URL) throws -> Void
+    ) throws -> URL {
+      try original.write(to: root.appending(path: "note.txt"))
+      var draftPath: String?
+      let access = try FolderAccess(folder: root) { source, folder, name in
+        draftPath = source
+        guard swaps else {
+          errno = ENOTSUP
+          return false
+        }
+        return renameatx_np(AT_FDCWD, source, folder, name, UInt32(RENAME_SWAP)) == 0
+      }
+      let id = try #require(try access.list(access.root.id).first).id
+      let handle = try access.open(id, mode: "wt", prepareTruncate: true)
+      try access.truncate(handle) { false }
+      _ = try access.write(handle, offset: 0, data: Data("new".utf8))
+      let save = try #require(try sync ? access.sync(handle) : access.close(handle))
+      let path = URL(filePath: try #require(draftPath))
+      try check(save, path)
+      if sync { #expect(try access.close(handle) == nil) }
+      return path
+    }
+
+    private func removeTemporaryNote(_ url: URL) {
+      #expect(unlink(url.path) == 0)
+      #expect(rmdir(url.deletingLastPathComponent().path) == 0)
+    }
+
     @Test func askingForTheDiskPublishesWhatIsThere() throws {
       try withDocument { url, access, id in
         let handle = try access.open(id, mode: "rwt", prepareTruncate: true)

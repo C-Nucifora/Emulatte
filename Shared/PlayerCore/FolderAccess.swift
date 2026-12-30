@@ -79,6 +79,13 @@ final class FolderAccess {
     var writes: Bool { flags & O_ACCMODE != O_RDONLY }
   }
 
+  /// Hold the old contents until Android acknowledges the save. Dropping the
+  /// replacement without calling keepOriginal cleans up the temporary directory.
+  struct Replacement {
+    let file: URL
+    let keepOriginal: () -> URL?
+  }
+
   /// The new contents of a file that Android is replacing. Until they are complete,
   /// only Android sees them, through every handle and entry of that file. Only the
   /// owner can write them. Another writer would lose its edits if the owner gave up.
@@ -113,6 +120,34 @@ final class FolderAccess {
         && info.st_ctimespec.tv_nsec == original.st_ctimespec.tv_nsec
     }
 
+    /// A swap left the old file under the draft's name. A plain rename unlinked
+    /// it, so copy from its open descriptor only if confirmation failed.
+    func keepOriginal(_ replaced: FileHandle?) -> URL? {
+      var found = Darwin.stat()
+      if let replaced {
+        guard let source = try? FolderAccess.status(replaced), matches(source) else { return nil }
+        let fd = Darwin.open(url.path, O_WRONLY | O_CREAT | O_EXCL | FolderAccess.flags, 0o600)
+        guard fd >= 0 else { return nil }
+        defer { Darwin.close(fd) }
+        let copied =
+          fcopyfile(replaced.fileDescriptor, fd, nil, copyfile_flags_t(COPYFILE_ALL)) == 0
+          && fsync(fd) == 0
+        var copy = Darwin.stat()
+        guard fstat(fd, &copy) == 0, lstat(url.path, &found) == 0, Identity(copy) == Identity(found)
+        else { return nil }
+        guard copied, copy.st_size == original.st_size,
+          let after = try? FolderAccess.status(replaced), matches(after)
+        else {
+          unlink(url.path)
+          return nil
+        }
+      } else {
+        guard lstat(url.path, &found) == 0, matches(found) else { return nil }
+      }
+      canDiscard = false
+      return url
+    }
+
     /// Also takes away the old contents, which are here after a publication.
     deinit {
       guard canDiscard else { return }
@@ -135,12 +170,17 @@ final class FolderAccess {
   private var drafts: [String: Draft] = [:]
   private let maximumHandles: Int
   private let maximumNodes: Int
+  private let swap: (String, Int32, String) -> Bool
   let root: Entry
 
   init(
     folder: URL, maximumHandles: Int = GuestLimits.folderHandles,
-    maximumNodes: Int = GuestLimits.folderNodes
+    maximumNodes: Int = GuestLimits.folderNodes,
+    swap: @escaping (String, Int32, String) -> Bool = { source, folder, name in
+      renameatx_np(AT_FDCWD, source, folder, name, UInt32(RENAME_SWAP)) == 0
+    }
   ) throws {
+    self.swap = swap
     self.maximumHandles = maximumHandles
     self.maximumNodes = maximumNodes
     guard folder.isFileURL, !folder.path.utf8.contains(0) else { throw POSIXError(.EINVAL) }
@@ -372,13 +412,14 @@ final class FolderAccess {
   }
 
   /// Puts the complete contents in the place of the original, in one step.
-  private func publish(_ id: String) throws {
-    guard let draft = drafts[id], let node = nodes[id], let parent = node.parent else { return }
+  private func publish(_ id: String) throws -> Replacement? {
+    guard let draft = drafts[id], let node = nodes[id], let parent = node.parent else { return nil }
     defer { drafts[id] = nil }
     // A crash must not leave the new name with contents that never reached the disk.
     _ = try Self.io { Int(fsync(draft.file.fileDescriptor)) }
     let (folder, _) = try resolve(parent)
-    guard try resolve(id).entry.writable else { throw POSIXError(.EACCES) }
+    let (original, entry) = try resolve(id, flags: O_RDONLY)
+    guard entry.writable else { throw POSIXError(.EACCES) }
     let name = node.url.lastPathComponent
     guard try draft.canReplace(Self.status(at: folder.fileDescriptor, name: name)) else {
       throw POSIXError(.ESTALE)
@@ -389,11 +430,8 @@ final class FolderAccess {
       draft.canDiscard = false
       throw POSIXError(.ESTALE)
     }
-    func rename(_ flags: Int32) -> Bool {
-      renameatx_np(
-        AT_FDCWD, draft.url.path, folder.fileDescriptor, name, UInt32(flags)) == 0
-    }
-    if rename(RENAME_SWAP) {
+    let swapped = swap(draft.url.path, folder.fileDescriptor, name)
+    if swapped {
       // Whatever was there is in the draft's folder now. A program on the Mac may
       // have put something else there a moment ago, which is not Android's to replace.
       var replaced = Darwin.stat()
@@ -402,7 +440,7 @@ final class FolderAccess {
         // folder. Never remove it, or swap away another intervening edit.
         draft.canDiscard = false
         if let current = try? Self.status(at: folder.fileDescriptor, name: name),
-          Identity(current) == Identity(info), rename(RENAME_SWAP)
+          Identity(current) == Identity(info), swap(draft.url.path, folder.fileDescriptor, name)
         {
           draft.canDiscard = lstat(draft.url.path, &ready) == 0 && Identity(ready) == Identity(info)
         }
@@ -410,12 +448,16 @@ final class FolderAccess {
       }
     } else {
       // This file system can only replace.
-      guard errno == ENOTSUP || errno == EINVAL, rename(0) else { throw Self.error() }
+      guard errno == ENOTSUP || errno == EINVAL,
+        renameat(AT_FDCWD, draft.url.path, folder.fileDescriptor, name) == 0
+      else { throw Self.error() }
     }
     let published = Node(parent: parent, url: node.url, identity: Identity(info), directory: false)
     ids[node] = nil
     ids[published] = id
     nodes[id] = published
+    let replaced = swapped ? nil : original
+    return Replacement(file: node.url) { draft.keepOriginal(replaced) }
   }
 
   func size(_ handle: String) throws -> Int64 {
@@ -495,7 +537,8 @@ final class FolderAccess {
 
   /// An app that asks for its contents to be on the disk means the file, so they
   /// take the original's place now. Later writes go straight to it.
-  func sync(_ handle: String) throws {
+  @discardableResult
+  func sync(_ handle: String) throws -> Replacement? {
     guard handles[handle]?.failed != true else { throw POSIXError(.EIO) }
     do {
       let (opened, _) = try checked(handle)
@@ -505,6 +548,7 @@ final class FolderAccess {
         return try publish(opened.id)
       }
       _ = try Self.io { Int(fsync(opened.file.fileDescriptor)) }
+      return nil
     } catch {
       handles[handle]?.failed = true
       throw error
@@ -513,15 +557,16 @@ final class FolderAccess {
 
   /// Also puts the contents that this handle wrote in the original's place, unless a write
   /// or a sync failed.
-  func close(_ handle: String) throws {
+  @discardableResult
+  func close(_ handle: String) throws -> Replacement? {
     let (opened, replaced) = try release(handle)
     defer { try? opened.file.close() }
-    guard replaced else { return }
+    guard replaced else { return nil }
     guard !opened.failed else {
       drafts[opened.id] = nil
       throw POSIXError(.EIO)
     }
-    try publish(opened.id)
+    return try publish(opened.id)
   }
 
   /// Closes without publishing. The original stays as it is, and new contents that this handle
