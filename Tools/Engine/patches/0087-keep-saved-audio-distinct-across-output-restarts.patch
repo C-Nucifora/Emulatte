@@ -1,0 +1,224 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Thu, 31 Dec 2026 01:22:08 +1000
+Subject: [PATCH] keep saved audio distinct across output restarts
+
+---
+ engine/hvf/vmm/src/virtio/sound.rs | 154 ++++++++++++++++++++++++++---
+ 1 file changed, 141 insertions(+), 13 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/virtio/sound.rs b/engine/hvf/vmm/src/virtio/sound.rs
+index 1ff3da8f026d34f49300f1da9bac78d02bee7252..360d7e8bd3200b7010c65f4e374369300855298b 100644
+--- a/engine/hvf/vmm/src/virtio/sound.rs
++++ b/engine/hvf/vmm/src/virtio/sound.rs
+@@ -192,8 +192,9 @@ struct Startup {
+     first_callback: Option<Instant>,
+     first_data: Option<Instant>,
+     saved: usize,
+-    // Reservations and queued periods through the last one saved while opening.
+-    remaining: usize,
++    // Reservations, then backlog, through the last saved period. When
++    // a device reopens, restored live audio can separate two saved runs.
++    pending_saved: VecDeque<bool>,
+     submitting_saved: bool,
+     drain_failed: bool,
+     drained: Option<Instant>,
+@@ -205,8 +206,13 @@ struct Startup {
+ }
+ 
+ impl Startup {
++    fn awaiting_saved(&self) -> bool {
++        self.submitting_saved || self.pending_saved.contains(&true)
++    }
++
+     fn ready_to_report(&self) -> bool {
+-        self.first_data.is_some() && (self.saved == 0 || self.drained.is_some() || self.drain_failed)
++        // A retired or rejected period does not settle the rest of the queue.
++        self.first_data.is_some() && !self.awaiting_saved()
+     }
+ 
+     fn rejected(&mut self, saved: bool) {
+@@ -220,7 +226,7 @@ impl Startup {
+         let saved = std::mem::take(&mut self.submitting_saved);
+         if status != 0 {
+             self.rejected(saved);
+-        } else if saved && self.remaining == 0 && !self.drain_failed {
++        } else if saved && !self.drain_failed && !self.awaiting_saved() {
+             let now = Instant::now();
+             self.first_enqueue.get_or_insert(now);
+             self.drained = Some(now);
+@@ -953,8 +959,7 @@ fn feed_output(stream: &mut Stream, params: Params, pcm: Option<&[u8]>, wait: bo
+         if matches!(result, Submission::Error | Submission::Unavailable)
+             && let Some(times) = stream.startup.as_mut()
+         {
+-            let saved = audio.reserved.len() < times.remaining;
+-            if saved { times.remaining -= 1; }
++            let saved = times.pending_saved.remove(audio.reserved.len()).unwrap_or(false);
+             if result == Submission::Error {
+                 times.rejected(saved);
+             } else {
+@@ -968,7 +973,8 @@ fn feed_output(stream: &mut Stream, params: Params, pcm: Option<&[u8]>, wait: bo
+         times.saved += progress.saved;
+         times.waiting_bytes = stream.backlog.bytes;
+         if progress.saved != 0 {
+-            times.remaining = stream.backlog.len();
++            times.pending_saved.resize(audio.reserved.len() + stream.backlog.len() - 1, false);
++            times.pending_saved.push_back(true);
+             times.drained = None;
+         }
+         if times.first_data.is_none() {
+@@ -1202,9 +1208,9 @@ fn new_output(state: &Arc<Mutex<State>>, entry: &mut Stream) -> Arc<Tag> {
+             times.waiting_bytes = entry.backlog.bytes;
+             // A retired worker cannot confirm a submission. Restoring into
+             // a full FIFO can also evict the last saved period.
+-            let kept = entry.backlog.len();
+-            times.drain_failed |= std::mem::take(&mut times.submitting_saved) || times.remaining > kept;
+-            times.remaining = times.remaining.min(kept);
++            let kept = entry.backlog.len().min(times.pending_saved.len());
++            times.drain_failed |= std::mem::take(&mut times.submitting_saved);
++            times.drain_failed |= times.pending_saved.drain(kept..).any(|saved| saved);
+         }
+     }
+     entry.audio = Some(Audio::new(id, Some(tag.clone())));
+@@ -1366,9 +1372,8 @@ fn drive_output(tag: &Tag, receiver: Option<mpsc::Receiver<OutputJob>>, rate: u3
+         let Some(audio) = entry.audio.as_mut().filter(|a| a.id == tag.id) else { break };
+         let reserved = audio.reserved.pop_front();
+         debug_assert_eq!(reserved.map(|b| b.0), Some(buffer.0));
+-        if let Some(times) = entry.startup.as_mut().filter(|s| s.remaining > 0) {
+-            times.remaining -= 1;
+-            times.submitting_saved = true;
++        if let Some(times) = entry.startup.as_mut() {
++            times.submitting_saved = times.pending_saved.pop_front().unwrap_or(false);
+         }
+         // No device lock while the system can block or call us back.
+         drop(guard);
+@@ -2732,6 +2737,129 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn a_restored_live_period_stays_live_when_reopening_saves_more_audio() {
++        let state = Arc::new(Mutex::new(State::default()));
++        let tag = {
++            let mut guard = state.lock().unwrap();
++            let stream = &mut guard.streams[PLAYBACK];
++            stream.params = Some(RECORDING);
++            stream.started = true;
++            stream.startup = Some(Box::default());
++            let tag = new_output(&state, stream);
++            for n in [1, 2] { pump(stream, RECORDING, Some(&[n; 16])) }
++            tag
++        };
++        let mut samples = [[0u8; 16]; 3];
++        let mut buffers = samples.each_mut().map(|pcm| AudioQueueBuffer {
++            capacity: 16, data: pcm.as_mut_ptr().cast(), ..unsafe { std::mem::zeroed() }
++        });
++        let [first, lead, _] = &mut buffers;
++        lead.user_data = LEAD_IN_BUFFER;
++        let jobs = install_output(&state, tag.id, RECORDING, None, vec![BufferRef(first)], 2).unwrap();
++        let sent = dispatch_pending(&tag, &jobs, RECORDING);
++        let user = Arc::as_ptr(&tag) as *mut c_void;
++        played(user, std::ptr::null_mut(), lead);
++        played(user, std::ptr::null_mut(), sent[0].0);
++
++        // Restore saved 2 and live 3, then save 4 while the replacement opens.
++        let next = {
++            let mut guard = state.lock().unwrap();
++            let stream = &mut guard.streams[PLAYBACK];
++            pump(stream, RECORDING, Some(&[3; 16]));
++            assert_eq!(stream.audio.as_ref().unwrap().reserved.len(), 2);
++            let next = new_output(&state, stream);
++            pump(stream, RECORDING, Some(&[4; 16]));
++            next
++        };
++        drop(jobs);
++        let idle = buffers.iter_mut().map(|b| BufferRef(b)).collect();
++        let jobs = install_output(&state, next.id, RECORDING, None, idle, 3);
++        state.lock().unwrap().streams[PLAYBACK].audio.as_mut().unwrap().output = None;
++        let user = Arc::as_ptr(&next) as *mut c_void;
++        let mut accepted = Vec::new();
++        let mut output = TestOutput {
++            reject: Some(2), // Period 3.
++            on_submit: Some(Box::new(|b| {
++                accepted.push(unsafe { *(*b.0).data.cast::<u8>() });
++                played(user, std::ptr::null_mut(), b.0);
++            })),
++            ..Default::default()
++        };
++        drive_output(&next, jobs, RECORDING.rate, &mut output);
++        drop(output);
++        assert_eq!(accepted, [2, 4]);
++        let guard = state.lock().unwrap();
++        let stream = &guard.streams[PLAYBACK];
++        assert_eq!((stream.stats.played, stream.stats.dropped), (3, 1));
++        let startup = stream.startup.as_ref().unwrap();
++        assert_eq!(startup.saved, 3);
++        assert_eq!((startup.enqueue_errors, startup.drained.is_some()), (0, true));
++        assert!(startup.ready_to_report());
++    }
++
++    #[test]
++    fn a_retired_submission_cannot_hide_a_later_startup_error() {
++        for reject in [None, Some(1)] {
++            let state = Arc::new(Mutex::new(State::default()));
++            let tag = {
++                let mut guard = state.lock().unwrap();
++                let stream = &mut guard.streams[PLAYBACK];
++                stream.params = Some(RECORDING);
++                stream.started = true;
++                stream.startup = Some(Box::default());
++                let tag = new_output(&state, stream);
++                for n in 1..=3 { pump(stream, RECORDING, Some(&[n; 16])) }
++                tag
++            };
++            let mut samples = [[0u8; 16]; 4];
++            let mut buffers = samples.each_mut().map(|pcm| AudioQueueBuffer {
++                capacity: 16, data: pcm.as_mut_ptr().cast(), ..unsafe { std::mem::zeroed() }
++            });
++            let (old, new) = buffers.split_at_mut(3);
++            let idle = old.iter_mut().map(|b| BufferRef(b)).collect();
++            let jobs = install_output(&state, tag.id, RECORDING, None, idle, 3);
++            let user = Arc::as_ptr(&tag) as *mut c_void;
++            let mut output = TestOutput {
++                on_submit: Some(Box::new(|b| {
++                    // Play 1, retire during 2. Only 3 can be retried.
++                    if unsafe { *(*b.0).data.cast::<u8>() } == 1 {
++                        played(user, std::ptr::null_mut(), b.0);
++                    } else {
++                        new_output(&state, &mut state.lock().unwrap().streams[PLAYBACK]);
++                    }
++                })),
++                ..Default::default()
++            };
++            drive_output(&tag, jobs, RECORDING.rate, &mut output);
++            assert_eq!(output.submissions, 2);
++            let next = {
++                let guard = state.lock().unwrap();
++                let stream = &guard.streams[PLAYBACK];
++                let startup = stream.startup.as_ref().unwrap();
++                assert!(startup.first_data.is_some() && startup.drain_failed);
++                assert!(!startup.ready_to_report(), "replacement still opening");
++                stream.audio.as_ref().unwrap()._tag.clone().unwrap()
++            };
++            let jobs = install_output(&state, next.id, RECORDING, None, vec![BufferRef(&mut new[0])], 1);
++            state.lock().unwrap().streams[PLAYBACK].audio.as_mut().unwrap().output = None;
++            let mut replacement = TestOutput {
++                reject,
++                on_submit: Some(Box::new(|_| {
++                    let guard = state.lock().unwrap();
++                    assert!(!guard.streams[PLAYBACK].startup.as_ref().unwrap().ready_to_report(), "still submitting");
++                })),
++                ..Default::default()
++            };
++            drive_output(&next, jobs, RECORDING.rate, &mut replacement);
++            assert_eq!(replacement.submissions, 1);
++            let guard = state.lock().unwrap();
++            let startup = guard.streams[PLAYBACK].startup.as_ref().unwrap();
++            assert_eq!(startup.enqueue_errors, u64::from(reject.is_some()));
++            assert!(startup.drained.is_none() && startup.ready_to_report());
++        }
++    }
++
+     #[test]
+     fn a_late_rejection_counts_only_if_the_period_was_saved() {
+         let params = Params { buffer_bytes: 64, period_bytes: 16, channels: 2, rate: 48000 };
