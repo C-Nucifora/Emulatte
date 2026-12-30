@@ -133,6 +133,64 @@ def since(events, cursor, matches):
     return [event for event in events()[cursor:] if matches(event)]
 
 
+def subscription(trace, port, cursor=0, *, active=True):
+    """Check which accepted frame connections are still open on this port."""
+    live = {}
+    last_close = -1
+    for index, event in enumerate(trace):
+        if event.get("subscribed") == [port]:
+            live[event["stream"]] = index
+        elif event.get("unsubscribed") == [port] and event["stream"] in live:
+            del live[event["stream"]]
+            last_close = index
+    if active:
+        return any(start >= cursor for start in live.values())
+    return not live and last_close >= cursor
+
+
+def reopened_windows(trace):
+    """Use only launches and live subscriptions from this reopening."""
+    launches = [e for e in trace if "launched" in e]
+    if len(launches) < 2:
+        return None
+    if (sorted(e["launched"] for e in launches) != ["Lime", "Plum"]
+            or len({e["port"] for e in launches}) != 2 or len({e["id"] for e in launches}) != 2):
+        raise RuntimeError(f"Expected Lime and Plum on separate displays, got {launches}")
+    if all(subscription(trace, e["port"]) for e in launches):
+        return {e["launched"]: e for e in launches}
+
+
+def space_transition(trace, cursor, launches, displays, *, entering):
+    """Match Plum's latest mode and first frame to its current display."""
+    plum, lime = launches["Plum"], launches["Lime"]
+    port = plum["port"]
+    current = {d["port"]: d for d in displays}
+    # The simulator replaces Plum's display on each mode change. Lime keeps its own.
+    if (port not in current or current[port]["id"] == plum["id"]
+            or current.get(lime["port"], {}).get("id") != lime["id"]):
+        return False
+    width, height = current[port]["width"], current[port]["height"]
+    windowed = (width, height) == (plum["width"], plum["height"])
+    if windowed == entering:
+        return False
+
+    # A request can still be pending or its ring can be empty. Stop at the
+    # last command for this port, even if it switched the display off.
+    prefix = f"display {port} "
+    published = False
+    for event in reversed(trace[cursor:]):
+        if event.get("port") == port and event.get("firstFrame") == current[port]["id"]:
+            published = True
+        command = event.get("command", "")
+        if command.startswith(prefix):
+            # Both windows start on one hosted desktop. Lime releases its
+            # stream in Plum's full-screen Space and opens a new one on return.
+            return (published and command == f"{prefix}{width} {height} 60"
+                    and subscription(trace, port)
+                    and subscription(trace, lime["port"], cursor, active=not entering))
+    return False
+
+
 def delivered_tap(driver, pid, code, *flags):
     """Use the existing hid events pipe. The next AX read follows delivery."""
     line = (" ".join(map(str, ("tap", pid, code, *flags))) + "\n").encode()

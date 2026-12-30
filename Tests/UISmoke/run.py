@@ -514,7 +514,7 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
         wait(f"{label} shows its picture", lambda: healthy(label, inspect(label)[0]))
 
     def subscribed(port, cursor):
-        return observations.since(events, cursor, lambda e: e.get("subscribed") == [port])
+        return observations.subscription(events(), port, cursor)
 
     def open_app(label, launch_services=False, *, drop=()):
         package = library[label]["package"]
@@ -961,7 +961,7 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
     # Restoring starts a new frame stream. The old picture stays visible but
     # cannot take touches until a new frame has been presented.
     def release_since(port, cursor):
-        return observations.since(events, cursor, lambda e: e.get("unsubscribed") == [port])
+        return observations.subscription(events(), port, cursor, active=False)
 
     def restore(hide, show):
         pid = running["Plum"].pid
@@ -1120,10 +1120,13 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
     wait("Android System closed", lambda: state() == ([], False))
     wait("Closing Android System paused Android", lambda: commands().count("pause") == 5)
     before_open = events()
-    opened = sum("launched" in e for e in before_open)
     for label in ("Lime", "Plum"):
         open_app(label, launch_services=label == "Plum")
-    wait("Both apps opened again", lambda: sum("launched" in e for e in events()) == opened + 2)
+
+    def since_reopen():
+        return events()[len(before_open):]
+
+    reopened = wait("Both apps opened again", lambda: observations.reopened_windows(since_reopen()))
     windows = {}
 
     def restored():
@@ -1144,8 +1147,7 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
             f"Saved AppKit frames before reopening {saved}.\n"
             f"engine.jsonl\n{window_history(history, len(before_open))}")
     if hosted:
-        reopened = [e for e in events() if "launched" in e][opened:]
-        plum, = (e for e in reopened if e["launched"] == "Plum")
+        plum = reopened["Plum"]
         check((plum["width"], plum["height"]) == (width, height), (plum, width, height))
         pid = running["Plum"].pid
         check(pid != resized["pid"], "Plum did not relaunch")
@@ -1163,25 +1165,28 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
             return (len(states) == 7 and hint in states
                     and all(value.startswith("disabled ") for value in states.values()))
 
-        # The launcher sends the new display size only once the Space transition ends.
-        prefix = f"display {plum['port']} "
-        windowed = f"{prefix}{width} {height} 60"
-        start_mode = len(commands())
-        tool("full-screen", pid, "on")
-        wait("Plum entered full screen",
-             lambda: tool("full-screen-state", pid) == "on"
-             and any(line.startswith(prefix) and line != windowed and len(line.split()) == 5
-                     and all(field.isdigit() for field in line.split()[2:])
-                     for line in commands()[start_mode:]))
+        def change_space(entering):
+            mode = "on" if entering else "off"
+            cursor = len(since_reopen())
+            tool("full-screen", pid, mode)
+
+            def changed():
+                if tool("full-screen-state", pid) != mode:
+                    return False
+                displays = simulator.call("displays")["displays"]
+                return observations.space_transition(since_reopen(), cursor, reopened, displays,
+                                                      entering=entering)
+
+            wait("Plum entered full screen" if entering else "Plum left full screen", changed)
+            presented("Plum")
+
+        change_space(True)
         wait("Always on Top disabled and checked in full screen",
              lambda: tool("command-state", pid, "Window", "Always on Top") == "disabled on")
         wait("Rotate disabled in full screen",
              lambda: tool("command-state", pid, "Window", "Rotate") == "disabled off")
         wait("Size opens with its presets disabled in full screen", full_screen_sizes)
-        start_mode = len(commands())
-        tool("full-screen", pid, "off")
-        wait("Plum left full screen", lambda: windowed in commands()[start_mode:]
-             and tool("full-screen-state", pid) == "off")
+        change_space(False)
         check_on_top(True)
         tool("command", pid, "Window", "Always on Top")
         check_on_top(False)
@@ -1191,6 +1196,7 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
         small_tablet = "Small Tablet (960 × 600)"
         scale = windows["Plum"]["scale"]
         w, h = round(360 * scale), round(640 * scale)
+        prefix = f"display {plum['port']} "
         title_pixels = windows["Plum"]["frame"][1] - plum["height"]
         start_mode = len(commands())
         subprocess.run([*preset, phone], check=True, env=env)
@@ -1221,13 +1227,8 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
         if path.exists():
             return wait(f"Colour when {name}", lambda: json.loads(tool("colour", path)))
 
-    port = next(e["port"] for e in reversed(events()) if e.get("launched") == "Lime")
-
-    def active():
-        return next(("subscribed" in e for e in reversed(events())
-                     if e.get("subscribed") == [port] or e.get("unsubscribed") == [port]), False)
-
-    wait("Lime has an active stream", active)
+    port = reopened["Lime"]["port"]
+    wait("Lime has an active stream", lambda: subscribed(port, len(before_open)))
     presented("Lime")
     lime = windows["Lime"]
     before = look("uncovered")
@@ -1241,7 +1242,7 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
     def obscured():
         cover, beneath = inspect("manager", "Lime")
         if (cover.get("title") != system or cover.get("corner") != [10, 40]
-                or beneath != lime or not release_since(port, covered) or active()):
+                or beneath != lime or not release_since(port, covered)):
             return False
         scale = cover["scale"]
         return all(start <= edge and start + size / scale >= edge + extent / scale
@@ -1256,7 +1257,7 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
     cursor = len(events())
     tool("close", manager, system)
     wait("Uncovered Lime subscribed again",
-         lambda: state() == ([], False) and subscribed(port, cursor) and active())
+         lambda: state() == ([], False) and subscribed(port, cursor))
     presented("Lime")
     check(look("uncovered again") == before, "An uncovered window has no picture")
     if hosted:

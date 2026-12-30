@@ -165,6 +165,8 @@ class WindowSimulator(Simulator):
         self.densities = {}
         self.portrait_port = None
         self.hold_subscription = None
+        self.frame_streams = {}
+        self.next_stream = 0
         self.hold_port = None
         self.hold_first_frame = None
         self.pending_mode = None
@@ -226,6 +228,8 @@ class WindowSimulator(Simulator):
             self.event(screen.layout)
             return
         super().paint(screen)
+        if screen.sequence == 1:
+            self.log(firstFrame=screen.display, port=screen.port)
 
     def subscribe(self, stream, command):
         self.log(command=command)
@@ -246,7 +250,9 @@ class WindowSimulator(Simulator):
         if self.subscribers[stream] and self.refuses_frames:
             return False
         if displays := self.subscribers[stream]:
-            self.log(subscribed=sorted(displays))
+            self.next_stream += 1
+            self.frame_streams[stream] = self.next_stream
+            self.log(subscribed=sorted(displays), stream=self.next_stream)
         return True
 
     @property
@@ -261,8 +267,10 @@ class WindowSimulator(Simulator):
                     stream._sock.shutdown(socket.SHUT_RDWR)
 
     def unsubscribe(self, stream):
-        if displays := self.subscribers.get(stream):
-            self.log(unsubscribed=sorted(displays))
+        # Refused connections never became active. An old socket can close
+        # after its replacement has subscribed on the same port.
+        if (number := self.frame_streams.pop(stream, None)) is not None:
+            self.log(unsubscribed=sorted(self.subscribers[stream]), stream=number)
         super().unsubscribe(stream)
 
     def received(self, line, window):
@@ -464,6 +472,7 @@ class WindowSimulator(Simulator):
             self.hold_first_frame = None
             # The layout was already sent. Publish only the frame and resume.
             self.event(screen.paint())
+            self.log(firstFrame=screen.display, port=screen.port)
             self.changed.set()
             return {}
         if op in ("test.text-session", "test.editor"):

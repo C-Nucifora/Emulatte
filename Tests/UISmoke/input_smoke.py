@@ -453,10 +453,10 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     # This editor covers Plum on the hosted desktop. See the stream go away
     # before each handoff so neither read can accept the preceding layout.
     def covered(offset):
-        return obs.since(events, offset, lambda e: e.get("unsubscribed") == [port])
+        return obs.subscription(events(), port, offset, active=False)
 
     def uncovered(offset):
-        return obs.since(events, offset, lambda e: e.get("command") == f"subscribe {port}")
+        return obs.subscription(events(), port, offset)
 
     opening = len(events())
     tool("command", pid, "Game", "Edit Game Controls…")
@@ -1113,9 +1113,7 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     last = {}
 
     def ready_after_close():
-        last["subscribed"] = next(
-            ("subscribed" in e for e in reversed(events())
-             if [port] in (e.get("subscribed"), e.get("unsubscribed"))), None)
+        last["subscribed"] = obs.subscription(events(), port)
         last["key"] = bool(display_focus("Plum"))
         last["waiting"] = not wait_messages.isdisjoint(texts("Plum"))
         if not last["key"]:
