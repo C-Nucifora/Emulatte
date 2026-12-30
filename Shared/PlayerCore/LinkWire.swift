@@ -85,7 +85,7 @@ enum LinkWire {
       case (.resolve, nil):
         guard let targets = body.targets, targets.allSatisfy(\.valid) else { throw Failure.invalid }
         return .targets(targets)
-      case (.open, nil): return .opened
+      case (.open, nil) where body.targets == nil: return .opened
       default: throw Failure.invalid
       }
     }

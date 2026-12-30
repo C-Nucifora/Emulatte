@@ -16,6 +16,18 @@ struct LinkWireTests {
     #expect(!leaked)
   }
 
+  @Test func resolveReplyCannotConfirmAnOpen() throws {
+    let link = try #require(GuestLink("https://example.invalid/"))
+    let open = LinkWire.Request.open(link, target, display: 4)
+    for raw in [
+      #"{"v":1,"ok":true,"targets":[]}"#,
+      #"{"v":1,"ok":true,"targets":[{"package":"org.example.app","activity":"org.example.View","versionCode":3}]}"#,
+    ] {
+      let data = Data(raw.utf8)
+      #expect(throws: LinkWire.Failure.invalid) { try open.reply(data) }
+    }
+  }
+
   @Test func messagesAndRedaction() throws {
     #expect(LinkWire.imageWord == "links")
     #expect(watch.description == "links.watch")

@@ -65,6 +65,26 @@ struct LinkOfferTests {
     #expect(state.offer(first, from: fresh) == true)
   }
 
+  @Test func dismissalOnlyClearsTheNamedOffer() throws {
+    var first = LinkOffers(session: session)
+    var second = LinkOffers(session: UUID())
+    let source = try begin(&first)
+    let one = try offer(1)
+    let two = try offer(2)
+    #expect(first.offer(one, from: source) == true)
+    first.dismiss(seq: 1, from: source)
+    #expect(first.take(seq: 1, from: source) == nil)
+
+    let other = try begin(&second)
+    #expect(second.offer(one, from: other) == true)
+    #expect(first.offer(two, from: source) == true)
+    // A late callback for the first question belongs to neither pending offer.
+    first.dismiss(seq: 1, from: source)
+    second.dismiss(seq: 1, from: source)
+    #expect(first.take(seq: 2, from: source) != nil)
+    #expect(second.take(seq: 1, from: other) != nil)
+  }
+
   @Test(arguments: LinkOffers.End.allCases)
   func clearsPendingOffer(_ reason: LinkOffers.End) throws {
     var state = LinkOffers(session: session)
@@ -77,8 +97,7 @@ struct LinkOfferTests {
     state.end(reason, from: source)
     #expect(state.take(seq: 1, from: source) == nil)
     let next = try offer(2)
-    #expect(state.offer(next, from: source) == (reason == .dismissed))
-    if reason == .dismissed { return }
+    #expect(state.offer(next, from: source) == false)
     let fresh = try begin(&state)
     #expect(state.offer(next, from: source) == false)
     #expect(state.offer(event, from: fresh) == true)

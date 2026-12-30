@@ -10,7 +10,7 @@ struct LinkOffers: Sendable {
   }
 
   enum End: CaseIterable {
-    case dismissed, focusLost, paused, locked, disconnected, displayReplaced, switchedOff
+    case focusLost, paused, locked, disconnected, displayReplaced, switchedOff
   }
 
   let session: UUID
@@ -42,10 +42,15 @@ struct LinkOffers: Sendable {
     return true
   }
 
-  mutating func end(_ reason: End, from sender: Source) {
+  /// A dismissal can arrive after the next question appears on the same watch.
+  mutating func dismiss(seq: Int64, from sender: Source) {
+    _ = take(seq: seq, from: sender)
+  }
+
+  mutating func end(_: End, from sender: Source) {
     guard source == sender else { return }
     pending = nil
-    if reason != .dismissed { source = nil }
+    source = nil
   }
 
   /// Mac UI: when a new watch begins or this returns nil, close the old approval
