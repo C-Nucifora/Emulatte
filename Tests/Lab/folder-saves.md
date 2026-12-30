@@ -188,12 +188,34 @@ separately from the six Android checks above.
    swift test --filter 'anUnconfirmedSaveLeavesBothVersions|aFailedRecoveryDoesNotOfferAMissingPath|sameNamedSavesKeepTheirSharedPathsAfterDismissal|finderSkipsAMissingOrReusedLocation'
    ```
 
-   The new file stays in place and sharing ends. If recovery succeeds, the
-   previous contents must be at the temporary path shown in the warning.
-   If recovery fails, the warning must say so. For a recovered file, dismiss
-   **Android didn’t confirm a shared file save** and find the same paths in
-   **Sharing > Temporary save locations**. Verify **Show in Finder**, then
-   click **Hide** and check that the file is still there.
+   The tests check both versions, the end of sharing and what the warning
+   says when recovery fails. They simulate Finder and remove their temporary
+   files. They leave no warning open in the Mac app.
+
+### Check the warning in the Mac app
+
+Use a disposable development build and a fresh set of lab files. In that
+build only, add the following line inside the `.saved` case in
+[`GuestFolder.swift`](../../Shared/PlayerCore/GuestFolder.swift), immediately
+before `try send(Reply(receipt: receipt))`. This simulates a lost connection
+after the swap and before Android receives the reply.
+
+```swift
+if replacement.file.lastPathComponent == "held.txt" { throw GuestError.invalidReply }
+```
+
+1. Repeat [Set up](#set-up) with this build and a drive that supports atomic
+   swaps. Click **Hold a save**, then **Finish the save**. Android may report
+   a failure. Check that sharing ends and the Mac's `held.txt` contains
+   `half of it, and the rest`.
+2. In **Android didn’t confirm a shared file save**, note the temporary path.
+   If the warning reports that recovery failed, record that result and stop
+   the Finder check.
+3. Dismiss the warning. Open **Sharing > Temporary save locations** and
+   check both paths. Click **Show in Finder** and verify that the temporary
+   file contains `original`. Click **Hide** and verify that the file remains.
+4. Quit the test app. Remove the temporary test file and discard the modified
+   build before running the usual checks again.
 
 ## Prove that the first check needs the wait
 
