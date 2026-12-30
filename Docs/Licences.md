@@ -158,12 +158,13 @@ We used debug line tables to identify the sources in [build 17174557](https://ci
 
 The [repacker](../Android/Image/composer/apex.py) keeps the original `assets/NOTICE.html.gz` in the APEX. Both copies have SHA-256 `64d1123e7de44169ae2a92581abc4eff0b31f53b4ece7a2c98d1f09e68931a2e`. Its 52 texts include the project licences for Mesa and libyuv. They omit individual Mesa credits, [Intel’s notice for the generated Vulkan table](https://android.googlesource.com/platform/external/mesa3d/+/3881e3b53fbc3c8ffe3cc2e595f89014a8dca17d/src/vulkan/util/vk_dispatch_table_gen.py#1) and six libyuv credits dated after 2011.
 
-The [composer supplement](../ThirdParty/Android/Composer/NOTICE) preserves the original headers for 37 Mesa files, the generated table and those six libyuv files. The [offline export](../Android/Image/release/README.md#collect-supplemental-notices) also includes the [LLVM exception](../ThirdParty/Android/Terminal/LLVM/NOTICE) and [Rust library credits](../ThirdParty/Android/Terminal/Rust/COPYRIGHT-library.html).
+The [composer supplement](../ThirdParty/Android/Composer/NOTICE) preserves the original notices for 37 Mesa files, the generated table and those six libyuv files. It also covers four libdrm headers and two more Mesa headers. We checked the preprocessed sources against the rebuilt service. For example, the DRM headers supply the atomic commit flag and pixel format, and Mesa's `MAX2` macro advances the debug options parser. The [offline export](../Android/Image/release/README.md#collect-supplemental-notices) also includes the [LLVM exception](../ThirdParty/Android/Terminal/LLVM/NOTICE) and [Rust library credits](../ThirdParty/Android/Terminal/Rust/COPYRIGHT-library.html).
 
 | Tree | Pin | Licence file | Licence | Distributor must |
 | --- | --- | --- | --- | --- |
 | `device/generic/goldfish` | `6d6774dfaa9a` | None for `hals/hwc3`. File headers. | Apache-2.0. `EdidInfo.cpp` has no header. | Text, Notice, Mark |
-| `external/mesa3d` | `3881e3b53fbc` | `LICENSE` | MIT in all 37 contributing files | Notice, Text |
+| `external/mesa3d` | `3881e3b53fbc` | `LICENSE` | MIT in the 37 files and two additional headers | Notice, Text |
+| `external/libdrm` | `ee004b62132e` | `drm.h`, `drm_mode.h`, `drm_fourcc.h`, `xf86drmMode.h` | MIT | Notice, Text |
 | `external/libyuv` | `bfa87b7dff1c` | `LICENSE`, `PATENTS` | BSD-3-Clause | Notice, Text |
 | `external/jsoncpp` | `97cca484243e` | `LICENSE` | Public domain or MIT | Notice, Text under MIT |
 | `bionic` | `1e1721d77f01` | `libc/NOTICE` | BSD in all 7 contributing files | Notice, Text |
@@ -180,7 +181,7 @@ The [composer supplement](../ThirdParty/Android/Composer/NOTICE) preserves the o
 | Crates `bitflags` and `cfg-if` | `c364c9c79ebd` | `LICENSE` in each | MIT or Apache-2.0. Linked, with no instruction traced. | Notice, Text |
 
 - Android's metadata lists GPL among the licences of the whole Mesa tree. None of the contributing files has a GPL header.
-- A macro counts towards the file that uses it, so a tree that supplies only macros, such as `system/logging`, cannot show up.
+- Line tables can attribute a macro to the file that uses it. The separate header check covers the six files above. Other headers and generated code still need review.
 - Our patch is Apache-2.0.
 - The other libraries in the composer's APEX module are Google's unchanged binaries.
 

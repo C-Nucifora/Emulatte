@@ -180,6 +180,7 @@ class NoticeTests(unittest.TestCase):
         for prefix, count, digest in (
             (b"src/", 37, "8fd680e93f23975ede8f5db3e9d4fa75cae3de1de9d788ade9517c5bf1edb990"),
             (b"source/", 6, "d4f1b3242e2dc3e3b6da547810abebcb4a9f6cb141818b121e07d62a1b2b76d3"),
+            (b"external/", 6, "0b6206fd28f8ce85e9a885ac9804b39425a83c3235cb4110b98cf7322934c196"),
         ):
             with self.subTest(prefix=prefix):
                 rows = []

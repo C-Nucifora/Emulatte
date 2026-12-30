@@ -877,7 +877,9 @@ Binder and 35 Rust dependencies of the Linux guest manager. Check the exact
 before distributing the media.
 
 The [composer supplement](../../../ThirdParty/Android/Composer/NOTICE)
-preserves Mesa and libyuv credits missing from the stock APEX notice.
+preserves Mesa, libdrm and libyuv credits missing from the stock APEX notice.
+It includes six header notices traced through the preprocessed sources of the
+[patched service](../../../Docs/Licences.md#code-in-the-patched-composer).
 It refers to the Terminal LLVM and Rust notices and the guest service
 licence.
 
