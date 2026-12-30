@@ -158,7 +158,7 @@ public struct GuestFiles: Sendable {
   }
 
   func sendExpansion(
-    package: String, name: String, size: Int64,
+    package: String, name: String, size: Int64, versionCode: Int64?, updated: Int64?,
     write: @escaping @Sendable (GuestSocket) throws -> Void
   ) async throws {
     try await withSocket { socket in
@@ -166,7 +166,10 @@ public struct GuestFiles: Sendable {
         // With an empty entry the header alone can publish the file.
         if size == 0 { try write(socket) }
         try socket.connect(route)
-        try Request(op: "obb.import", package: package, name: name, size: size).write(to: socket)
+        try Request(
+          op: "obb.import", package: package, name: name, size: size,
+          versionCode: versionCode, updated: updated
+        ).write(to: socket)
       }
       let reply = try await Self.upload(socket) {
         if size > 0 { try write(socket) }
@@ -415,6 +418,8 @@ public struct GuestFiles: Sendable {
     var package: String?
     var name: String?
     var size: Int64?
+    var versionCode: Int64?
+    var updated: Int64?
     var modified: Int64?
     var limit: Int64?
 

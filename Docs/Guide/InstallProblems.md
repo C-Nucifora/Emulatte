@@ -15,6 +15,7 @@ Read the detail under the message in **Installer**. You can review files while A
 | **Android couldn’t store this app.** | Check **Settings > Storage** in Android. Free up space there before you retry. |
 | **Android rejected this package as invalid.** | Get a fresh copy from the publisher. If you selected several APKs, check that they all belong to the same release. |
 | **Android found a conflict with an installed app.** | Check which version is installed and get the update from the same publisher. Removing the installed app can erase its data. |
+| **The app changed before the game data finished copying.** | Check the installed version in Android Settings. Open the XAPK for that version. Files already copied stay in Android. |
 | **Android blocked the installation.** | Open **Android System** and check for a message about the block. |
 | **The installation timed out in Android.** | Click **Refresh Applications** and check the installed version before trying again. |
 | **No launcher listed for this package.** | The package has no entry in the app list. Check Android Settings before trying another installation. |

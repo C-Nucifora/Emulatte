@@ -20,7 +20,8 @@ extension GuestClient {
     progress(0)
     do {
       try Task.checkCancellation()
-      let (existing, free) = try await expansions(package: package)
+      let (existing, free, version, updated) = try await expansions(package: package)
+      if let version, version != summary.versionCode { throw GuestError.gameDataChanged }
       // Another archive can have left a file with this name and size and different contents.
       let present = Set(existing.filter { earlier?.copied.contains($0.name) == true })
       let pending = summary.obbFiles.filter { file in
@@ -35,7 +36,7 @@ extension GuestClient {
         current = file.name
         try Task.checkCancellation()
         try await importObb(
-          package: package, name: file.name, size: file.size,
+          package: package, name: file.name, size: file.size, versionCode: version, updated: updated,
           progress: { [completed] sent in progress(completed + sent) }
         ) { write in
           try archive.stream(file, write)
@@ -44,6 +45,9 @@ extension GuestClient {
         confirmed += 1
         copied.insert(file.name)
       }
+    } catch GuestError.gameDataChanged {
+      throw GameDataFailure(
+        reason: .appChanged, confirmed: 0, total: summary.obbFiles.count, file: nil, copied: [])
     } catch {
       let reason: GameDataFailure.Reason
       if error is CancellationError || Task.isCancelled {
@@ -91,13 +95,15 @@ extension GuestClient {
     try await expansions(package: package).files
   }
 
-  /// Older guests do not say how much space is free.
-  private func expansions(package: String) async throws -> (files: [GuestObbFile], free: UInt64?) {
+  /// Older guests can omit free space or the details of the installed app.
+  private func expansions(package: String) async throws
+    -> (files: [GuestObbFile], free: UInt64?, versionCode: Int64?, updated: Int64?)
+  {
     let reply = try await call(Request(op: "obb.list", package: package))
     guard let files = reply.files,
       files.allSatisfy({ !$0.name.isEmpty && $0.size <= Int64.max })
     else { throw GuestError.invalidReply }
-    return (files, reply.free)
+    return (files, reply.free, reply.versionCode, reply.updated)
   }
 
   public func removeObb(package: String, name: String) async throws {
@@ -111,11 +117,23 @@ extension GuestClient {
     progress: @escaping @Sendable (UInt64) -> Void = { _ in },
     stream: @escaping @Sendable ((Data) throws -> Void) throws -> Void
   ) async throws {
+    try await importObb(
+      package: package, name: name, size: size, versionCode: nil, updated: nil,
+      progress: progress, stream: stream)
+  }
+
+  private func importObb(
+    package: String, name: String, size: UInt64, versionCode: Int64?, updated: Int64?,
+    progress: @escaping @Sendable (UInt64) -> Void,
+    stream: @escaping @Sendable ((Data) throws -> Void) throws -> Void
+  ) async throws {
     guard let length = Int64(exactly: size) else {
       throw PlayerError("The expansion size does not fit an Android file length.")
     }
     let files = GuestFiles(route: route)
-    try await files.sendExpansion(package: package, name: name, size: length) { socket in
+    try await files.sendExpansion(
+      package: package, name: name, size: length, versionCode: versionCode, updated: updated
+    ) { socket in
       var sent: UInt64 = 0
       var last: Data?
       try stream { data in

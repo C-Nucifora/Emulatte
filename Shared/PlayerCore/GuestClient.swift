@@ -14,6 +14,7 @@ public enum GuestError: LocalizedError, Sendable {
   case gameDataRefused
   /// The guest service is allowed, but started before it was.
   case gameDataNeedsRestart
+  case gameDataChanged
   case installAborted
   case logCooldown
   case rejected(String)
@@ -33,6 +34,7 @@ public enum GuestError: LocalizedError, Sendable {
     case .gameDataRefused:
       "Allow Emulatte Guest Service to install unknown apps, then restart Android."
     case .gameDataNeedsRestart: "Restart Android so that it can copy game data."
+    case .gameDataChanged: "The app changed while Emulatte was checking its game data."
     case .installAborted: "Installation was cancelled in Android."
     case .logCooldown:
       "If the last Android log request finished, wait one minute before trying again. If it was interrupted, wait six minutes."
@@ -45,6 +47,7 @@ public enum GuestError: LocalizedError, Sendable {
     switch code {
     case "refused": .gameDataRefused
     case "unavailable": .gameDataNeedsRestart
+    case "app_changed": .gameDataChanged
     case "aborted": .installAborted
     case "log_cooldown": .logCooldown
     default: .rejected(reason)
@@ -317,6 +320,8 @@ public struct GuestClient: Sendable {
     let event: String?
     let apps: [GuestApp]?
     let image: GuestImageInfo?
+    let versionCode: Int64?
+    let updated: Int64?
     let files: [GuestObbFile]?
     let free: UInt64?
     let displays: [GuestDisplay]?

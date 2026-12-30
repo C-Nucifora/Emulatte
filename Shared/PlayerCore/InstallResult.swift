@@ -48,6 +48,7 @@ public enum InstallResult: Sendable {
   public var needsCheck: Bool {
     switch self {
     case .cancelled, .unconfirmed, .interrupted, .gameDataInterrupted: true
+    case .incomplete(let failure): failure.reason == .appChanged
     default: false
     }
   }
@@ -90,7 +91,7 @@ public enum InstallResult: Sendable {
     if installing { return copyingGameData ? .gameDataInterrupted : .interrupted }
     switch self {
     case .installed: return .ready
-    case .incomplete: return .gameDataInterrupted
+    case .incomplete(let failure): return failure.reason == .appChanged ? self : .gameDataInterrupted
     default: return self
     }
   }
@@ -102,6 +103,7 @@ public struct GameDataFailure: LocalizedError, Sendable {
     case unsupported
     case needsPermission
     case needsRestart
+    case appChanged
     case cancelled
     case insufficientSpace(free: UInt64, needed: UInt64)
     case failed
@@ -117,6 +119,8 @@ public struct GameDataFailure: LocalizedError, Sendable {
   public var errorDescription: String? {
     let detail: String
     switch reason {
+    case .appChanged:
+      return "The app changed before the game data finished copying. Check the installed version and open the matching XAPK."
     case .unsupported:
       detail = "This Android image cannot copy game data. Update the image."
     case .needsPermission:

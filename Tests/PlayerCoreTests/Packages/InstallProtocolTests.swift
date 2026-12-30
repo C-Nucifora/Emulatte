@@ -242,6 +242,53 @@
       }
     }
 
+    @Test(arguments: [true, false])
+    func anUpdateStopsTheRetryAndForgetsOldGameData(beforeListing: Bool) async throws {
+      // A changed version takes precedence over the space check and any earlier receipt.
+      let version = beforeListing ? 8 : 7
+      let listing = """
+        {"v":1,"ok":true,"versionCode":\(version),"updated":1800000000123,"free":\(beforeListing ? 0 : 1),
+         "files":[{"name":"main.obb","size":1}]}
+        """
+      try await withGame(
+        files: [
+          ZipFile("Android/obb/\(playerPackage)/main.obb", Data([1])),
+          ZipFile("Android/obb/\(playerPackage)/patch.obb", Data([2])),
+        ],
+        listing: listing,
+        imports: beforeListing ? [] : [
+          { guest in
+            try guest.expectRequest([
+              "v": 1, "op": "obb.import", "package": playerPackage, "versionCode": 7,
+              "updated": 1_800_000_000_123, "name": "patch.obb", "size": 1,
+            ])
+            _ = try guest.read(1)
+            try guest.reply(#"{"v":1,"ok":false,"code":"app_changed","error":"App changed."}"#)
+          }
+        ]
+      ) { client, archive in
+        do {
+          try await client.install(archive, resuming: earlier(copied: ["main.obb"]))
+          Issue.record("The app changed while the copy was pending.")
+        } catch let failure as GameDataFailure {
+          #expect(failure.reason == .appChanged)
+          #expect(failure.confirmed == 0)
+          #expect(failure.copied.isEmpty)
+          var items = [
+            PackageItem(url: archive.url, inspection: .success(archive), sdk: PackageArchive.guestSDK)
+          ]
+          items.recordInstall(.incomplete(failure), for: items[0].id)
+          let lookups = items.reconcileReceipts(with: [])
+          #expect(lookups.isEmpty)
+          #expect(items[0].lastCopy == nil)
+          #expect(items[0].result.needsCheck)
+          let stopped = items[0].result.disconnected(installing: false, copyingGameData: false)
+          #expect(items[0].result.message?.contains("version") == true)
+          #expect(stopped.message == items[0].result.message)
+        }
+      }
+    }
+
     /// The files in Android can come from another archive, so a matching size proves nothing.
     @Test func aNewInstallReplacesGameDataOfTheSameSize() async throws {
       try await withGame(

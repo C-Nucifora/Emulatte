@@ -114,7 +114,8 @@ extension Array where Element == PackageItem {
     self[index].result = result
     // Android has confirmed the APKs even if the game data copy stopped.
     guard result.complete || result.gameDataFailure != nil else { return nil }
-    self[index].lastCopy = result.gameDataFailure
+    // A different app version invalidates every file receipt. Keep the warning on refresh.
+    self[index].lastCopy = result.gameDataFailure?.reason == .appChanged ? nil : result.gameDataFailure
     return confirmAPKs(for: self[index])
   }
 
