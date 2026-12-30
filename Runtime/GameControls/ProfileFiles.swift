@@ -14,6 +14,7 @@ package struct ProfileFiles: Sendable {
   package protocol DraftRecovery: Sendable {
     func save(_ data: Data, for package: String) throws
     func copies(for package: String) -> [RecoveredDraft]
+    func checkExport(to url: URL) throws
   }
 
   package init(
@@ -147,6 +148,7 @@ package struct ProfileFiles: Sendable {
   package func export(_ profile: ControlProfile, to url: URL) async throws {
     try await Self.perform {
       try ProfileStore.checkExport(to: url, outside: [profiles.folder, drafts.folder])
+      try recovery?.checkExport(to: url)
       try ProfileStore.write(profile, to: url)
     }
   }

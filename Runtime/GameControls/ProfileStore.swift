@@ -22,7 +22,7 @@ public enum ProfileStoreError: Error, Equatable, LocalizedError {
     case .missing(let package): "There is no game controls profile for \(package)."
     case .alreadyExists(let package): "\(package) already has a game controls profile."
     case .exportToProfile:
-      "Choose another folder. This file is reserved for game controls or a draft."
+      "Choose another folder. Emulatte reserves this filename for game controls or recovery."
     case .changed:
       "The saved controls changed. Export your edits to keep them, then close and reopen the editor."
     }
@@ -242,6 +242,10 @@ public struct ProfileStore: Sendable {
   package static func checkExport(to url: URL, outside folders: [URL]) throws {
     let name = url.lastPathComponent.drop(while: { $0 == "~" }).lowercased()
     guard name.hasSuffix(".json"), Self.isPackageName(String(name.dropLast(5))) else { return }
+    try checkExportFolder(of: url, outside: folders)
+  }
+
+  package static func checkExportFolder(of url: URL, outside folders: [URL]) throws {
     var destination = stat()
     guard stat(url.deletingLastPathComponent().path, &destination) == 0 else {
       throw Self.systemError()

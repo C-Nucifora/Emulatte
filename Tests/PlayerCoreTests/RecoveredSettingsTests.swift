@@ -481,6 +481,38 @@ struct RecoveredSettingsTests {
     #expect(!RecoveredSettings.owns(copy.url.deletingPathExtension().lastPathComponent + ".plist"))
   }
 
+  @Test(arguments: ["org.example.game", "org." + String(repeating: "a", count: 219)])
+  func exportLeavesOtherGamesRecoveredDraftsAlone(_ package: String) async throws {
+    let manager = FileManager.default
+    let root = manager.temporaryDirectory.appending(component: UUID().uuidString)
+    defer { try? manager.removeItem(at: root) }
+    let recovery = RecoveredSettings.ControlDrafts(in: root)
+    let files = ProfileFiles(
+      package: "org.example.other", title: "Other", profiles: ProfileStore(folder: root.appending(path: "Controls")),
+      drafts: ProfileStore(folder: root.appending(path: "Drafts")), recovery: recovery)
+    let original = try ControlProfile(name: "Original").fileData()
+    try recovery.save(original, for: package)
+    let copy = try #require(recovery.copies(for: package).first?.url)
+    let alias = root.appending(path: "Alias")
+    try manager.createSymbolicLink(at: alias, withDestinationURL: copy.deletingLastPathComponent())
+    let exported = ControlProfile(name: "Other")
+    let name = copy.lastPathComponent
+    let controls = name.replacingOccurrences(of: "Draft.", with: "Controls.")
+    for url in [copy, alias.appending(component: name), alias.appending(component: name.uppercased()),
+                alias.appending(component: controls)] {
+      await #expect(throws: ProfileStoreError.exportToProfile) {
+        try await files.export(exported, to: url)
+      }
+    }
+    #expect(try Data(contentsOf: copy) == original)
+    let backup = root.appending(component: copy.lastPathComponent)
+    try await files.export(exported, to: backup)
+    #expect(try ProfileStore.read(from: backup) == exported)
+    let ordinary = alias.appending(component: "My Backup.json")
+    try await files.export(exported, to: ordinary)
+    #expect(try ProfileStore.read(from: ordinary) == exported)
+  }
+
   @Test func recoveryMessagesExplainWhatToDo() {
     for (bytes, rounded) in [
       (1, "1 MB"), (1_000_001, "2 MB"), (999_000_000, "999 MB"),

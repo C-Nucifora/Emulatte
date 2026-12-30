@@ -226,6 +226,13 @@ package enum RecoveredSettings {
       }
     }
 
+    package func checkExport(to url: URL) throws {
+      // Reserve the recovery filename format in this folder, including
+      // case variants and copies belonging to other apps.
+      guard copyKey(url.lastPathComponent.lowercased()) != nil else { return }
+      try ProfileStore.checkExportFolder(of: url, outside: [folder(in: support)])
+    }
+
     package func failed(_ error: any Error, for package: String) {
       let reason = (error as? ProfileError)?.errorDescription ?? copyFailure(error)
       report("Emulatte couldn’t keep your unsaved game controls. " + reason,
@@ -267,15 +274,19 @@ package enum RecoveredSettings {
     return prefix + String(repeating: "0", count: 32 - hex.count) + hex
   }
 
-  static func owns(_ name: String) -> Bool {
-    if name.first == "." { return UUID(uuidString: String(name.dropFirst())) != nil }
-    guard name.hasSuffix(".json") || name.hasSuffix(".plist") else { return false }
+  private static func copyKey(_ name: String) -> String? {
+    guard name.hasSuffix(".json") || name.hasSuffix(".plist") else { return nil }
     let stem = (name as NSString).deletingPathExtension
-    guard let separator = stem.lastIndex(of: "-") else { return false }
+    guard let separator = stem.lastIndex(of: "-") else { return nil }
     let token = stem[stem.index(after: separator)...]
     guard token.utf8.count == tokenLength,
-      token.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return false }
-    let key = String(stem[..<separator])
+      token.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return nil }
+    return String(stem[..<separator])
+  }
+
+  static func owns(_ name: String) -> Bool {
+    if name.first == "." { return UUID(uuidString: String(name.dropFirst())) != nil }
+    guard let key = copyKey(name) else { return false }
     if key.hasPrefix("Draft.") && !name.hasSuffix(".json") { return false }
     if key.hasPrefix(compactControls) || key.hasPrefix(compactDraft) {
       let digest = key.dropFirst(key.hasPrefix(compactDraft) ? compactDraft.count : compactControls.count)
