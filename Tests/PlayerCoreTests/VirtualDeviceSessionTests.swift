@@ -453,6 +453,41 @@ struct VirtualDeviceSessionTests {
     #expect(control.disconnect() == [.disconnected])
   }
 
+  @Test func rejectedCloseReleasesHeldInputOnAnEmptyDisplay() throws {
+    var control = try opened()
+    _ = try control.send(.key(.down, keyCode: 29), to: id)
+    _ = try control.send(.touch(.down, pointer: 0, x: 12, y: 34), to: id)
+    for request: Int64 in 2...3 {
+      _ = try control.receive(.success(request: request, window: header))
+    }
+    let empty = try control.receive(.empty(header))
+    #expect(empty.events == [.empty(id)])
+    try #require(empty.frames.count == 1)
+    try checkFrame(
+      empty.frames[0], ["v": 1, "op": "vdm.close", "request": 4, "window": 42, "generation": 7])
+    let reply = try control.receive(.rejected(request: 4))
+    #expect(reply.events == [.rejected(id, .close)])
+    try #require(reply.frames.count == 2)
+    try checkFrame(
+      reply.frames[0],
+      [
+        "v": 1, "op": "vdm.key", "request": 5, "window": 42, "generation": 7,
+        "action": "up", "keyCode": 29,
+      ])
+    try checkFrame(
+      reply.frames[1],
+      [
+        "v": 1, "op": "vdm.touch", "request": 6, "window": 42, "generation": 7,
+        "action": "cancel", "pointer": 0, "x": 12, "y": 34,
+      ])
+    #expect(try control.send(.releaseInput, to: id).isEmpty)
+    for request: Int64 in 5...6 {
+      _ = try control.receive(.success(request: request, window: header))
+    }
+    #expect(try control.receive(.empty(header)).frames.isEmpty)
+    #expect(try control.send(.releaseInput, to: id).isEmpty)
+  }
+
   @Test func staleDismissalsAndDuplicateEmptyEventsDoNotRetryCommands() throws {
     var control = try opened()
     _ = try control.receive(.blocked(header, package: "app", activity: "A", ticket: "token"))

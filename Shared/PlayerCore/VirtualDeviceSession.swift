@@ -377,8 +377,14 @@ struct VirtualDeviceSession {
         windows[id.window] = window
       }
       if !success {
-        if operation == .close { windows[id.window]?.close = .rejected }
-        return Effects(events: [.rejected(id, operation)])
+        var effects = Effects(events: [.rejected(id, operation)])
+        if operation == .close {
+          // An empty display can still have held input if Android refuses to close it.
+          window.close = .rejected
+          effects.frames = try releaseInput(&window)
+          windows[id.window] = window
+        }
+        return effects
       }
       if operation == .close {
         windows.removeValue(forKey: id.window)
