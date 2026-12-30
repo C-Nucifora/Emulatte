@@ -47,7 +47,7 @@ are `org.local.emulatte` and `org.local.emulatte.launcher.h<key>`.
 | `~/Applications/Emulatte/<key>` | Move generated app bundles, icons and staging files to Trash. Keep unrelated files. macOS manages Launch Services registrations and Spotlight results. They may take time to disappear. |
 | Support, `ImageStore` and `TestImageStore` | Delete downloaded Android images, manifests, chunks and unfinished downloads. Keep images, keys, renderers and engines you selected elsewhere. |
 | Support, `Controls` and `Window-<domain>.json` | Move game control layouts and drafts to the Trash. Permanently delete window positions. |
-| Support, `Recovered Settings` | Delete recovered preferences and unfinished copies. Keep unrelated files. |
+| Support, `Recovered Settings` | Delete recovered preferences, extra game control drafts and unfinished copies. Keep unrelated files. |
 | Support, `Session.json`, its partial writes, `Displays`, `Manager.lock` and `Launchers.lock` | Delete session records, the accessibility grant and display and app lock files after shutdown. |
 | `~/Library/Preferences/<domain>.plist` and `~/Library/Saved Application State/<domain>.savedState` | Clear app and launcher defaults, including window settings, saved locations and the launcher list. Keep accessibility choices for remaining instances and marks for protected files. Delete saved window state. |
 | `~/Library/Caches/<domain>` | Delete app and launcher caches, including GPU files and GetApps installers. |
