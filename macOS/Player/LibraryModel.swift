@@ -76,7 +76,7 @@ final class LibraryModel: ObservableObject {
   @Published var icons: [String: CGImage] = [:]
   @Published private(set) var changingLogin = false
   @Published var error: LibraryFailure?
-  @Published private var fileWarnings: [LibraryFailure] = []
+  @Published private var fileWarnings: [(failure: LibraryFailure, sharedSave: Bool)] = []
   var bringForward: (() -> Void)?
   private var notificationWatch: AnyCancellable?
   weak var libraryWindow: NSWindow?
@@ -117,7 +117,7 @@ final class LibraryModel: ObservableObject {
       self?.reportFileWarning(
         LibraryFailure(
           "Android didn’t confirm a shared file save", save.localizedDescription,
-          recovery: save.original.map(LibraryFailure.Recovery.reveal)))
+          recovery: save.original.map(LibraryFailure.Recovery.reveal)), sharedSave: true)
     }
     session.hasSystemWindow = { [weak self] in self?.systemDisplay != nil }
     session.canPauseWhenIdle = { [weak self] in
@@ -249,22 +249,24 @@ final class LibraryModel: ObservableObject {
   // A cancelled transfer or share can finish after the next session starts.
   // Keep each path until the person has dismissed its warning.
   var failures: [LibraryFailure] {
-    [error, fileWarnings.first].compactMap { $0 }
+    [error, fileWarnings.first?.failure].compactMap { $0 }
   }
+
+  var hasUnconfirmedSave: Bool { fileWarnings.contains { $0.sharedSave } }
 
   func reportUnfinishedFile(_ message: String) {
     reportFileWarning(LibraryFailure("Emulatte couldn’t delete an unfinished file", message))
   }
 
-  private func reportFileWarning(_ failure: LibraryFailure) {
-    fileWarnings.append(failure)
+  private func reportFileWarning(_ failure: LibraryFailure, sharedSave: Bool = false) {
+    fileWarnings.append((failure, sharedSave))
     bringForward?()
   }
 
   func dismissFailure(_ failure: LibraryFailure) {
     if error == failure {
       error = nil
-    } else if fileWarnings.first == failure {
+    } else if fileWarnings.first?.failure == failure {
       fileWarnings.removeFirst()
     }
   }

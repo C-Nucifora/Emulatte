@@ -314,7 +314,24 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
     session.quitPending = true
     Task {
       await model.retryLauncherCleanup(within: Self.cleanupLimit)
+      await model.fileTasks.waitForQuit(within: Self.systemQuitLimit)
       confirmedDownload = nil
+      // A cancelled share may have just recovered a file. Let the person see
+      // its location and dismiss the warning before accepting another quit.
+      guard !model.fileTasks.busy, !model.hasUnconfirmedSave else {
+        session.quitPending = false
+        if repliesToSystem {
+          repliesToSystem = false
+          sender.reply(toApplicationShouldTerminate: false)
+        }
+        if !model.hasUnconfirmedSave, model.error == nil {
+          model.error = LibraryFailure(
+            "Emulatte is still finishing a file operation",
+            "Wait for it to finish, then quit again.", recovery: .page(.sharing))
+        }
+        model.bringForward?()
+        return
+      }
       if repliesToSystem { return sender.reply(toApplicationShouldTerminate: true) }
       isReadyToQuit = true
       sender.terminate(nil)
@@ -336,6 +353,10 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
       finishQuit(sender, replies: true)
       return .terminateLater
     }
+    if model.hasUnconfirmedSave {
+      model.bringForward?()
+      return .terminateCancel
+    }
     let download = GetApps.shared.downloadID
     if AndroidLifecycle.needsQuitConfirmation(
       phase: session.phase, installingImage: session.imageSetup?.installing == true,
@@ -352,7 +373,7 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
     }
     if session.phase == .stopped {
       session.dropSwitch()
-      guard model.mayHaveLauncherCleanup else { return .terminateNow }
+      guard model.fileTasks.busy || model.mayHaveLauncherCleanup else { return .terminateNow }
       // A normal quit is asked for again afterwards. It can come from inside a
       // task, and waiting in here would then hold up the main queue.
       finishQuit(sender, replies: isSystemQuit)

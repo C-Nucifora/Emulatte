@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import TestSupport
 import Testing
@@ -16,11 +17,13 @@ struct SharedFolderTests {
     folder.disconnect()
     _ = try #require(folder.begin())
     model.reportUnfinishedFile("Unfinished download")
+    #expect(!model.hasUnconfirmedSave)
     let first = try #require(model.failures.first)
     let file = URL(filePath: "/Shared/notes.txt")
     let previous = URL(filePath: "/Temporary/notes.txt")
     let save = GuestClient.UnconfirmedSave(file: file, original: previous)
     folder.onUnconfirmedSave?(save)
+    #expect(model.hasUnconfirmedSave)
     #expect(!folder.finish(old, status: save.localizedDescription))
     #expect(folder.status == nil)
     #expect(folder.state == .choosing)
@@ -33,6 +36,7 @@ struct SharedFolderTests {
     #expect(warning.message.contains(file.path))
     #expect(presented == 2)
     model.dismissFailure(warning)
+    #expect(!model.hasUnconfirmedSave)
     #expect(model.failures.isEmpty)
   }
 
@@ -40,6 +44,7 @@ struct SharedFolderTests {
     let model = LibraryModel(lock: nil)
     let file = URL(filePath: "/Shared/notes.txt")
     model.sharedFolder.onUnconfirmedSave?(.init(file: file, original: nil))
+    #expect(model.hasUnconfirmedSave)
     let warning = try #require(model.failures.first)
     #expect(warning.recovery == nil)
     #expect(warning.message.contains(file.path))
@@ -60,6 +65,51 @@ struct SharedFolderTests {
     release.finish()
     try await bounded { await previous.value }
     #expect(!tasks.busy)
+  }
+
+  @Test func quitKeepsTheLibraryOpenForALateSaveWarning() async throws {
+    let delegate = LibraryDelegate(lock: nil)
+    let model = delegate.model
+    var presented = 0
+    model.bringForward = { presented += 1 }
+    let (stream, release) = AsyncStream<Void>.makeStream()
+    defer { release.finish() }
+    let copy = Task { for await _ in stream {} }
+    let worker = model.fileTasks.start {
+      await copy.value
+      model.sharedFolder.onUnconfirmedSave?(
+        .init(file: URL(filePath: "/Shared/save"), original: URL(filePath: "/Temporary/save")))
+    }
+    worker.cancel()
+    #expect(model.session.phase == .stopped)
+    #expect(delegate.applicationShouldTerminate(.shared) == .terminateCancel)
+    #expect(model.session.quitPending)
+    release.finish()
+    try await bounded { await worker.value }
+    try await bounded { @MainActor in
+      while model.session.quitPending { await Task.yield() }
+    }
+    let warning = try #require(model.failures.first)
+    #expect(warning.recovery == .reveal(URL(filePath: "/Temporary/save")))
+    #expect(presented > 0)
+    #expect(delegate.applicationShouldTerminate(.shared) == .terminateCancel)
+    model.dismissFailure(warning)
+    #expect(delegate.applicationShouldTerminate(.shared) == .terminateNow)
+  }
+
+  @Test func aQuitDeadlineLeavesTheWorkerRunningAndAllowsAnotherWait() async throws {
+    let tasks = FileTasks()
+    let (stream, release) = AsyncStream<Void>.makeStream()
+    defer { release.finish() }
+    let worker = tasks.start { for await _ in stream {} }
+    try await bounded { await tasks.waitForQuit(within: .zero) }
+    #expect(!worker.isCancelled)
+    #expect(tasks.busy)
+    let second = tasks.start { release.finish() }
+    try await bounded { await tasks.waitForQuit(within: .seconds(60)) }
+    #expect(!tasks.busy)
+    await worker.value
+    await second.value
   }
 
   @Test func disconnectLetsTheNextSessionChooseBeforeTheOldShareFinishes() throws {
