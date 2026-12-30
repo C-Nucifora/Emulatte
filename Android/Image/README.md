@@ -258,10 +258,41 @@ The default service has no virtual window operations or extra permissions. For a
 
 ## Build and record the inputs
 
-For a build you plan to sign, choose a unique numeric `BUILD_NUMBER`
+For each build, choose a unique numeric `BUILD_NUMBER`
 and export it before `lunch`. Replace the example below. Keep the same
 number through `m dist`. [Soong](https://android.googlesource.com/platform/build/soong/+/dd2b84ae971545ef09410d658e19cc83722e4c9a/ui/build/config.go#767)
 otherwise uses `eng`, which the release tools cannot use as a build number.
+Keep this function in the same Bash session for either product. It asks
+Soong where the files went and checks both build stamps before selecting
+the two archives. Stop on any error.
+
+```bash
+player_archives() {
+  local out number tag targets images_zip
+  unset archive images
+  if [[ $# != 1 || ! ${BUILD_NUMBER-} =~ ^[0-9]+$ || ${TARGET_PRODUCT-} != "$1" ]]; then
+    echo "Check BUILD_NUMBER and the product selected by lunch" >&2
+    return 1
+  fi
+  out=$(build/soong/soong_ui.bash --dumpvar-mode --abs OUT_DIR) || return 1
+  dist=$(build/soong/soong_ui.bash --dumpvar-mode --abs DIST_DIR) || return 1
+  [[ $out == /* && $dist == /* ]] || return 1
+  number=$(<"$out/soong/build_number.txt") || return 1
+  tag=$(<"$out/file_name_tag.txt") || return 1
+  if [[ $number != "$BUILD_NUMBER" || $tag != "$number" ]]; then
+    echo "Build stamps disagree with BUILD_NUMBER in $out" >&2
+    return 1
+  fi
+  targets="$dist/$1-target_files-$tag.zip"
+  images_zip="$dist/$1-img-$tag.zip"
+  if [[ ! -f $targets || ! -s $targets || ! -f $images_zip || ! -s $images_zip ]]; then
+    echo "Missing or empty archives for $1 build $tag in $dist" >&2
+    return 1
+  fi
+  archive=$targets
+  images=$images_zip
+}
+```
 
 ```bash
 export BUILD_NUMBER=10001
@@ -275,9 +306,10 @@ Check that `lunch` reports `TARGET_BUILD_VARIANT=user` and `TARGET_PRODUCT=aosp_
 ```bash
 m selinux_policy EmulatteGuestService EmulatteLogReader
 m dist
-repo manifest -r -o out/dist/manifest-pinned.xml
-git -C "$PLAYER" rev-parse HEAD > out/dist/player-revision.txt
-printf '%s\n' "$BUILD_NUMBER" > out/dist/player-build-number.txt
+player_archives aosp_player_cf_arm64
+repo manifest -r -o "$dist/manifest-pinned-$BUILD_NUMBER.xml"
+git -C "$PLAYER" rev-parse HEAD > "$dist/player-revision-$BUILD_NUMBER.txt"
+printf '%s\n' "$BUILD_NUMBER" > "$dist/player-build-number-$BUILD_NUMBER.txt"
 ```
 
 The build stamps [the composer it installs](composer/README.md#which-composer-an-image-carries) into `ro.emulatte.composer_sha256`.
@@ -285,12 +317,11 @@ The build stamps [the composer it installs](composer/README.md#which-composer-an
 Soong chooses build parallelism. Keep both patches with the recorded revisions. A repo manifest omits working tree edits and the copied product.
 
 For the default product, [check the archive before signing](release/README.md#check-a-source-build-before-signing).
-Use the archive from this build even if older ZIPs remain in `out/dist`.
+Use the paths selected by `player_archives` even if older ZIPs remain in the same directory.
 
 ```bash
-archive="out/dist/aosp_player_cf_arm64-target_files-${BUILD_NUMBER}.zip"
 python3 -B "$PLAYER/Android/Image/release/source_target.py" "$archive" \
-  --build-number "$BUILD_NUMBER" --tools "$ANDROID_HOST_OUT/bin" > "out/dist/player-target-${BUILD_NUMBER}.json"
+  --build-number "$BUILD_NUMBER" --tools "$ANDROID_HOST_OUT/bin" > "$dist/player-target-$BUILD_NUMBER.json"
 ```
 
 Read the report even on exit 1. Keep it beside the pinned manifest.
@@ -309,28 +340,30 @@ The [second product](microg/aosp_player_cf_arm64_microg.mk) inherits the player 
 
 Registration, push and sign-in contact Google. Map and location providers can receive requests too. The image gives GmsCore [privileged access](microg/privapp-permissions-microg.xml) for push and location. The [revocable defaults](microg/default-permissions-microg.xml) cover notifications, account access and location, including in the background. These are a subset of [microG's self-checks](https://github.com/microg/GmsCore/blob/998388eba3cc2e09deae4a5387c962e3fc6770e4/play-services-core/src/main/java/org/microg/gms/ui/SelfCheckFragment.java). Companion cannot silently install or delete apps.
 
-Use a fresh AOSP checkout and follow the instructions through `player_patches apply`. Use the following build commands in place of the default build above. Put `curl`, `sha256sum`, `unzip`, Java and Android SDK Build Tools' `apksigner` on `PATH`.
+Use a fresh AOSP checkout and follow the instructions through `player_patches apply`. Define [`player_archives`](#build-and-record-the-inputs) and choose a new build number in place of the example below. Use the following commands in place of the default build. Put `curl`, `sha256sum`, `unzip`, Java and Android SDK Build Tools' `apksigner` on `PATH`.
 
 [microG builds with Gradle](https://github.com/microg/GmsCore/wiki/Building). The pinned Cuttlefish product ignores Android.mk, and microG has no Soong build for the two apps. [fetch.sh](microg/fetch.sh) downloads the standard APKs from [v0.3.19.252432](https://github.com/microg/GmsCore/releases/tag/v0.3.19.252432). It checks each SHA-256 digest, verifies the APK signature and pins the signing certificate before installing either file under `vendor/emulatte/Image/microg/prebuilts` in AOSP. Keep this directory out of the Emulatte repository. See the [licence notes](../../ThirdParty/microG/README.md).
 
 ```bash
 player_patches apply microg
 vendor/emulatte/Image/microg/fetch.sh
+export BUILD_NUMBER=10002
 source build/envsetup.sh
 lunch aosp_player_cf_arm64_microg-cp4a-user
 build/soong/soong_ui.bash --dumpvar-mode TARGET_DEVICE
 m selinux_policy EmulatteGuestService EmulatteLogReader EmulatteGmsCore EmulatteMicroGCompanion
 m dist
-repo manifest -r -o out/dist/manifest-pinned.xml
-git -C "$PLAYER" rev-parse HEAD > out/dist/player-revision.txt
+player_archives aosp_player_cf_arm64_microg
+repo manifest -r -o "$dist/manifest-pinned-$BUILD_NUMBER.xml"
+git -C "$PLAYER" rev-parse HEAD > "$dist/player-revision-$BUILD_NUMBER.txt"
+printf '%s\n' "$BUILD_NUMBER" > "$dist/player-build-number-$BUILD_NUMBER.txt"
 ```
 
-Expect `player_arm64`. Use `aosp_player_cf_arm64_microg` for both archive prefixes below. The verifier hard-codes the default product name. Run its checks with the variant name in memory.
+Expect `player_arm64`. Stage this build's images as described [below](#check-the-output-before-boot). The verifier hard-codes the default product name. Replace only its final invocation with this command.
 
 ```bash
 sed 's/^PRODUCT = "aosp_player_cf_arm64"$/PRODUCT = "aosp_player_cf_arm64_microg"/' \
-  vendor/emulatte/Image/verify-images.sh | bash -s -- player-images \
-  out/dist/aosp_player_cf_arm64_microg-target_files-*.zip
+  vendor/emulatte/Image/verify-images.sh | bash -s -- player-images "$archive"
 ```
 
 Check both APKs in `SYSTEM_EXT/priv-app` against the downloaded files after release signing. Both have compressed dex. Soong copies them intact and skips its compression check. Android skips native library extraction for bundled apps, so the fetch step also extracts GmsCore's ARM64 libraries. Check that `EmulatteGmsCore/lib/arm64` resolves to `/system_ext/lib/EmulatteGmsCore` on the guest.
@@ -339,7 +372,7 @@ To undo the patches, run `player_patches remove microg` before `player_patches r
 
 ## Check the output before boot
 
-Expect the product output in `out/target/product/player_arm64/` and the image and target-files archives in `out/dist/`. Keep one build's outputs together. The Mac engine requires these nine regular files in one folder.
+By default the product output is in `out/target/product/player_arm64/` and both archives are in `out/dist/`. Use `$archive` and `$images` from the same build session. The Mac engine requires these nine regular files in one folder.
 
 ```text
 boot.img          init_boot.img            vendor_boot.img
@@ -347,15 +380,14 @@ super.img         userdata.img             vbmeta.img
 vbmeta_system.img vbmeta_system_dlkm.img   vbmeta_vendor_dlkm.img
 ```
 
-Use a fresh staging directory. Check that each archive glob matches exactly one archive from this build. [Cuttlefish's image list](https://android.googlesource.com/device/google/cuttlefish/+/2258630a0f683a875b0d84c387e9c4cddd69c406/required_images) includes all nine. Expect the original target-files archive to include the same files under `IMAGES/` except for `super.img`. The distribution tools assemble that image from the partition inputs. Check that both super properties below are `true`.
+Use a fresh staging directory. [Cuttlefish's image list](https://android.googlesource.com/device/google/cuttlefish/+/2258630a0f683a875b0d84c387e9c4cddd69c406/required_images) includes all nine. Expect the original target-files archive to include the same files under `IMAGES/` except for `super.img`. The distribution tools assemble that image from the partition inputs. Check that both super properties below are `true`.
 
 ```bash
-unzip -p out/dist/aosp_player_cf_arm64-target_files-*.zip META/misc_info.txt |
+unzip -p "$archive" META/misc_info.txt |
   grep -E '^(build_super_partition|super_image_in_update_package)='
 mkdir player-images &&
-  unzip out/dist/aosp_player_cf_arm64-img-*.zip -d player-images
-vendor/emulatte/Image/verify-images.sh player-images \
-  out/dist/aosp_player_cf_arm64-target_files-*.zip
+  unzip "$images" -d player-images &&
+  vendor/emulatte/Image/verify-images.sh player-images "$archive"
 ```
 
 Read all warnings and gaps in [the verification report](verify-images.md). With the matching archive, check for `ro.debuggable=0`, `ro.adb.secure=1`, no automatic adb startup, a platform guest APK and JNI library, its privileged permission allowlist, the SELinux mapping and 16 touchscreen ports. Inspect the built framework overlay and verify SELinux enforcement on a running image separately.
