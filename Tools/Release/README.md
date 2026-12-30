@@ -280,6 +280,7 @@ Launchers copy the app's own program, which breaks once Sparkle is linked into i
 - Libraries and search paths stay inside the bundle or the system. Links are relative and stay inside.
 - No path into the builder's home folder in any file, and no `LSFileQuarantineEnabled`.
 - If there is an update feed, it uses HTTPS and comes with the update key and Sparkle's two signature settings.
+- The app's `LICENSE`, `NOTICE` and three `AvoPackages` files match the checkout. If the app includes Sparkle, the framework version and its licence must match a [reviewed release](updates.md#licence-check).
 - The engine notices include the Rust compiler record in `rust/rustc.txt`. Each crate and source in the two licence indexes has its licence texts, as does the third-party code inside gfxstream and cereal. The renderer's pins match [renderer.sources](../Engine/renderer.sources).
 - The engine's `LICENSE`, `NOTICE`, `LICENSE-BSD-3-Clause` and `README.md` match [ThirdParty/AvoEngine](../../ThirdParty/AvoEngine) byte for byte. Rebuild the engine if its notices have changed.
 - Gatekeeper's verdict.

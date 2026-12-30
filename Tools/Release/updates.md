@@ -19,6 +19,18 @@ The plan is [Sparkle 2.11.1](https://github.com/sparkle-project/Sparkle/releases
 
 With Developer ID the hardened app loads the framework because both carry your team. An ad hoc build needs library validation off for the app, and `package.sh` adds that only for ad hoc.
 
+## Licence check
+
+The [Sparkle 2.11.1 release](https://github.com/sparkle-project/Sparkle/releases/tag/2.11.1)
+and its SwiftPM archive include the same [licence](https://github.com/sparkle-project/Sparkle/blob/7653e0fd5fedeac1951de8059ca891396f8b808c/LICENSE).
+Both packaging routes copy it to `Contents/Resources/Licenses/Sparkle/LICENSE`.
+Keep the original bytes, including whitespace, when using `--sparkle-license`.
+
+Packaging and verification read the framework version and compare the installed
+licence with its recorded SHA-256. Before upgrading Sparkle, compare both
+archives with the new tag and update [the recorded versions](check-licenses.py).
+This checks the licence text. Verify the framework download separately.
+
 ## Add it to the app
 
 Do the launcher split in [launchers.md](launchers.md) first. Without it, linking Sparkle stops every launcher from starting.

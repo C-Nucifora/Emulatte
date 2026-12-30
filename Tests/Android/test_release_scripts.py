@@ -236,7 +236,7 @@ def make_licences(folder):
     write(folder / "Engine/INDEX.txt", "\n".join([
         "crates/ covers the Cargo dependencies", "libc-0.2.1    MIT    crates.io", "",
         "These notices cover installed target libraries", "COPYRIGHT.html", "addr2line-0.1.0", ""]))
-    holders = b"test copyright holders\n"
+    holders = b"gfxstream/common/\nCopyright 2026 Example\n"
     write(folder / "Renderer/copyright-holders.txt", holders)
     index = ["copyright-holders.txt SHA-256 " + hashlib.sha256(holders).hexdigest(), "",
              "Licence directory and source revision"]
@@ -312,7 +312,8 @@ class ScriptCase(unittest.TestCase):
             up = "../" * (3 + folder.count("/"))
             (view / folder / (name + ".dylib")).symlink_to("%sFrameworks/%s.dylib" % (up, name))
         for name in ("LICENSE", "NOTICE", "AvoPackages/LICENSE", "AvoPackages/NOTICE", "AvoPackages/README.md"):
-            write(contents / "Resources" / name)
+            source = ROOT / "ThirdParty" / name if name.startswith("AvoPackages/") else ROOT / name
+            write(contents / "Resources" / name, source.read_bytes())
         make_licences(contents / "Resources/Licenses")
         write(contents / avb_key.BUNDLED, KEY)
         self.seal()
