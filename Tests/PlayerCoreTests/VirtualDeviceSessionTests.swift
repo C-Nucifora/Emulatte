@@ -337,6 +337,34 @@ struct VirtualDeviceSessionTests {
     #expect(try control.send(.releaseInput, to: id).isEmpty)
   }
 
+  @Test(arguments: [false, true])
+  func rejectedFocusReleasesNeitherLoopNorLiftNewPresses(reuse: Bool) throws {
+    var control = try opened()
+    let key = VirtualWindowCommand.key(.down, keyCode: 29)
+    let touch = VirtualWindowCommand.touch(.down, pointer: 2, x: 13, y: 17)
+    _ = try control.send(key, to: id)
+    _ = try control.send(touch, to: id)
+    #expect(try control.send(.releaseInput, to: id).count == 2)
+    if reuse {
+      _ = try control.send(key, to: id)
+      _ = try control.send(touch, to: id)
+    }
+    for request: Int64 in 2...3 {
+      _ = try control.receive(.success(request: request, window: header))
+    }
+    for request: Int64 in 4...5 {
+      let rejected = try control.receive(.rejected(request: request))
+      try #require(rejected.frames.count == (reuse ? 0 : 1))
+    }
+    // The guest accepts the new presses or refuses both retries.
+    for request: Int64 in 6...7 {
+      let result = try control.receive(
+        reuse ? .success(request: request, window: header) : .rejected(request: request))
+      #expect(result.frames.isEmpty)
+    }
+    #expect(try control.send(.releaseInput, to: id).count == 2)
+  }
+
   @Test func inputRejectionsOnlyAffectTheMatchingPress() throws {
     var control = try opened()
     let down = VirtualWindowCommand.touch(.down, pointer: 3, x: 11, y: 12)
@@ -461,6 +489,21 @@ struct VirtualDeviceSessionTests {
     }
     #expect(try control.send(.bound, to: id).isEmpty)
     #expect(try control.send(.launch(activity: "A"), to: id).count == 1)
+  }
+
+  @Test func aRefusedReleaseAtFrameLossDoesNotBlockTheNextClick() throws {
+    var control = try opened()
+    let down = VirtualWindowCommand.touch(.down, pointer: 0, x: 2, y: 1)
+    _ = try control.send(down, to: id)
+    _ = try control.receive(.success(request: 2, window: header))
+    #expect(try control.send(.unbound, to: id).count == 1)
+    let retry = try control.receive(.rejected(request: 3))
+    try #require(retry.frames.count == 1)
+    _ = try control.send(.bound, to: id)
+    #expect(try control.send(down, to: id).count == 1)
+    _ = try control.receive(.success(request: 4, window: header))
+    _ = try control.receive(.success(request: 5, window: header))
+    #expect(try control.send(.releaseInput, to: id).count == 1)
   }
 
   @Test func blockedTargetsNeverLaunchOrLeakTickets() throws {

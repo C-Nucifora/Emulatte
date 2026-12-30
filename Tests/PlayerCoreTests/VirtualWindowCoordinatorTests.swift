@@ -611,6 +611,57 @@ struct VirtualWindowCoordinatorTests {
     try await lab.control.expect("ime")
   }
 
+  @Test(arguments: [false, true])
+  func focusLossRetriesRejectedReleasesOnTheirOwnDisplay(upsPending: Bool) async throws {
+    let lab = Lab()
+    let task = lab.start()
+    defer { task.cancel() }
+    try await lab.place()
+    let windows = lab.coordinator
+    let a = lab.first
+    let b = try await lab.placeOther()
+    try windows.setFocused(false, for: b)
+    try windows.send(key, to: a)
+    try windows.send(touch, to: a)
+    if upsPending {
+      try windows.send(.key(.up, keyCode: 29), to: a)
+      try windows.send(.touch(.up, pointer: 0, x: 0, y: 0), to: a)
+    }
+    try windows.setFocused(false, for: a)
+    try windows.setFocused(true, for: b)
+    try windows.send(key, to: b)
+    try windows.send(.touch(.down, pointer: 0, x: 0, y: 1), to: b)
+    for op in ["key", "touch", "key", "touch", "key", "touch"] {
+      try await lab.control.expect(op)
+    }
+    lab.reply(5)
+    lab.reply(6)
+    lab.reject(7)
+    lab.reject(8)
+    try await lab.expect(.rejected(a, .key))
+    try await lab.expect(.rejected(a, .touch))
+
+    // The same key and pointer are down on B. Its releases must follow A's retries.
+    try windows.setFocused(false, for: b)
+    try windows.setFocused(true, for: a)
+    try #require(windows.acceptsInput(for: a))
+    try windows.send(touch, to: a)
+    for id in [a, b] {
+      let up = try await lab.control.expect("key")
+      let cancel = try await lab.control.expect("touch")
+      for message in [up, cancel] {
+        #expect(message["window"] as? Int64 == id.window)
+        #expect(message["generation"] as? Int64 == id.generation)
+      }
+      #expect(up["action"] as? String == "up" && up["keyCode"] as? Int == 29)
+      #expect(cancel["action"] as? String == "cancel" && cancel["pointer"] as? Int == 0)
+      #expect(cancel["x"] as? Int == (id == a ? 1 : 0))
+      #expect(cancel["y"] as? Int == (id == a ? 0 : 1))
+    }
+    let next = try await lab.control.expect("touch")
+    #expect(next["window"] as? Int64 == a.window && next["action"] as? String == "down")
+  }
+
   @Test func switchingBackDuringResizeRequiresAFreshClickAndPress() async throws {
     let lab = Lab()
     let task = lab.start()

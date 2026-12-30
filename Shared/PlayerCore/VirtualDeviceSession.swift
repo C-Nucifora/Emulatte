@@ -79,6 +79,7 @@ struct VirtualDeviceSession {
     private var pendingPoint: (request: Int64, point: Point)?
 
     var held: Bool { pendingChange?.held ?? confirmedHeld }
+    var canRetryRelease: Bool { confirmedHeld && pendingChange == nil }
     var point: Point? { pendingPoint?.point ?? confirmedPoint }
 
     mutating func send(_ input: Input, request: Int64) {
@@ -112,6 +113,7 @@ struct VirtualDeviceSession {
     var close = Close.open
     var keys: [Int: Press] = [:]
     var contacts: [Int: Press] = [:]
+    var retryReleasesBefore: Int64 = 0
 
     // A close during resize skips the replacement's bind altogether.
     var retirement: [VirtualDeviceEvent] { binding == .skipped ? [] : [.retire(id)] }
@@ -173,9 +175,14 @@ struct VirtualDeviceSession {
       if window.resizing == nil { frames.append(try issue(.close, for: id)) }
     case .bound:
       window.binding = .bound
-    case .unbound:
-      window.binding = .waiting
-      if window.resizing == nil { frames = try releaseInput(&window) }
+    case .unbound, .releaseInput:
+      if window.resizing == nil {
+        frames = try releaseInput(&window)
+        // A key or pointer up can already be in flight when focus or frames go away.
+        // Retry through this batch only. Resize handles its own replacement binding.
+        if window.binding == .bound { window.retryReleasesBefore = nextRequest }
+      }
+      if command == .unbound { window.binding = .waiting }
     case .launch(let activity):
       guard !activity.isEmpty else { throw VirtualDeviceError.invalidArgument }
       frames.append(try issue(.launch, for: id) { $0.activity = activity })
@@ -202,8 +209,6 @@ struct VirtualDeviceSession {
       frames.append(try touch(action, pointer: pointer, at: (x, y), in: &window))
     case .ime(let policy):
       frames.append(try issue(.ime, for: id) { $0.ime = policy })
-    case .releaseInput:
-      frames = try releaseInput(&window)
     }
     windows[id.window] = window
     return frames
@@ -248,12 +253,18 @@ struct VirtualDeviceSession {
       guard let contact = window.contacts[pointer], contact.held, let point = contact.point else {
         continue
       }
-      // A surviving contact can lie outside the display after a shrink.
-      let x = min(point.x, window.geometry.width - 1)
-      let y = min(point.y, window.geometry.height - 1)
-      frames.append(try touch(.cancel, pointer: pointer, at: (x, y), in: &window))
+      frames.append(try cancel(pointer, at: point, in: &window))
     }
     return frames
+  }
+
+  private mutating func cancel(_ pointer: Int, at point: Point, in window: inout Window) throws
+    -> Data
+  {
+    // A surviving contact can lie outside the display after a shrink.
+    let x = min(point.x, window.geometry.width - 1)
+    let y = min(point.y, window.geometry.height - 1)
+    return try touch(.cancel, pointer: pointer, at: (x, y), in: &window)
   }
 
   private mutating func issue(
@@ -400,7 +411,20 @@ struct VirtualDeviceSession {
       }
       if !success {
         var effects = Effects(events: [.rejected(id, operation)])
-        if operation == .close {
+        if let input, input.action == .release, request < window.retryReleasesBefore,
+          window.resizing == nil, window.close != .requested
+        {
+          // A newer press may already own this ID. Leave it and all other inputs alone.
+          let index = input.index
+          if operation == .key, window.keys[index]?.canRetryRelease == true {
+            effects.frames = [try key(.up, code: index, in: &window)]
+          } else if operation == .touch, let contact = window.contacts[index], contact.canRetryRelease,
+            let point = contact.point
+          {
+            effects.frames = [try cancel(index, at: point, in: &window)]
+          }
+          windows[id.window] = window
+        } else if operation == .close {
           // An empty display can still have held input if Android refuses to close it.
           window.close = .rejected
           effects.frames = try releaseInput(&window)
