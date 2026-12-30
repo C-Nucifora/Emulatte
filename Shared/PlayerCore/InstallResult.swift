@@ -175,6 +175,12 @@ package struct InstallWait: Sendable {
 
   package init() {}
 
+  package func acceptsProgress(
+    _ bytes: UInt64, after previous: UInt64?, from attempt: UUID, task: Task<Void, Never>?
+  ) -> Bool {
+    id == attempt && task?.isCancelled == false && bytes >= (previous ?? 0)
+  }
+
   package enum Action { case raise, notify, none }
 
   package mutating func begin(confirmedPrompt: Bool, active: Bool) -> Action {

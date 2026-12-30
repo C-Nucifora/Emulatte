@@ -55,6 +55,24 @@ struct InstallResultTests {
     #expect(stale == .none)
   }
 
+  @Test @MainActor func cancelledInstallIgnoresQueuedGameDataProgress() async {
+    let attempt = InstallWait()
+    let task = Task { @MainActor in }
+    #expect(attempt.acceptsProgress(0, after: nil, from: attempt.id, task: task))
+    #expect(attempt.acceptsProgress(4, after: 0, from: attempt.id, task: task))
+    #expect(!attempt.acceptsProgress(3, after: 4, from: attempt.id, task: task))
+    #expect(!attempt.acceptsProgress(4, after: 4, from: attempt.id, task: nil))
+    #expect(!InstallWait().acceptsProgress(10, after: nil, from: attempt.id, task: task))
+
+    // Cancel on the main actor before it can process either queued update.
+    let queued = Task { @MainActor in
+      #expect(!attempt.acceptsProgress(0, after: nil, from: attempt.id, task: task))
+      #expect(!attempt.acceptsProgress(10, after: 4, from: attempt.id, task: task))
+    }
+    task.cancel()
+    await queued.value
+  }
+
   @Test func distinguishesRefusalFromAnUncertainOutcome() {
     #expect(InstallResult.locked.message?.hasPrefix("Unlock Android") == true)
     #expect(InstallResult.locked.message?.contains("transfer will start over") == true)
@@ -170,6 +188,42 @@ struct InstallResultTests {
       let changed = item.reinspected(forSDK: 31)
       #expect(changed.archive == nil)
       #expect(changed.failure?.contains("changed after inspection") == true)
+    }
+  }
+
+  @Test(arguments: [InstallResult.incompatible, .cancelled, .rejected, .unconfirmed])
+  func anotherSplitSetKeepsItsFailureDuringAndAfterAnInstall(_ failure: InstallResult) throws {
+    let update = try zip([
+      ZipFile("base.apk", try makeAPK(version: 8)),
+      ZipFile("de.apk", try makeAPK(split: "config.de", version: 8)),
+      ZipFile("Android/obb/\(playerPackage)/main.obb", Data(count: 10)),
+    ])
+    try withFiles([
+      ("fr.apk", try makeAPK(split: "config.fr")),
+      ("orphan.apk", try makeAPK("com.example.other", split: "config.fr")),
+      ("update.xapk", update), ("base.apk", try makeAPK()),
+    ]) { urls in
+      var items = PackageArchive.inspectBatch(urls).map {
+        PackageItem(url: $0.url, inspection: $0.result, sdk: PackageArchive.guestSDK)
+      }
+      try #require(items.map(\.url) == [urls[3], urls[1], urls[2]])
+      #expect(items[0].archive?.summary.parts.map(\.splitName) == [nil, "config.fr"])
+      let active = items[2]
+      #expect(active.archive?.summary.parts.map(\.splitName) == [nil, "config.de"])
+      #expect(active.archive?.summary.obbBytes == 10)
+      items.recordInstall(failure, for: items[0].id)
+
+      items.confirmAPKs(for: active)
+      #expect(items[0].result.message == failure.message)
+      #expect(items[0].result.needsCheck == failure.needsCheck)
+      #expect(items[1].failure == PackageError.noBaseAPK.localizedDescription)
+      #expect(!items[2].result.complete)
+
+      items.recordInstall(.installed, for: active.id)
+      #expect(items[0].result.message == failure.message)
+      #expect(items[0].result.needsCheck == failure.needsCheck)
+      #expect(items[1].failure == PackageError.noBaseAPK.localizedDescription)
+      #expect(items[2].result.complete)
     }
   }
 

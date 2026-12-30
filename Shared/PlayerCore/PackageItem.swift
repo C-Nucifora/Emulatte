@@ -123,10 +123,13 @@ extension Array where Element == PackageItem {
   @discardableResult
   package mutating func confirmAPKs(for item: PackageItem) -> String? {
     // A replacement can change splits or overwrite an OBB with the same name
-    // and size, even when the version code hasn't changed.
+    // and size, even when the version code hasn't changed. A failed attempt
+    // without a receipt still has its own error to show.
     guard let package = item.archive?.summary.packageName else { return nil }
     for other in indices
-    where self[other].id != item.id && self[other].archive?.summary.packageName == package {
+    where self[other].id != item.id && self[other].hasReceipt
+      && self[other].archive?.summary.packageName == package
+    {
       self[other].result = .ready
       self[other].lastCopy = nil
     }

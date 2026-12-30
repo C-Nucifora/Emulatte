@@ -451,7 +451,8 @@ final class LibraryModel: ObservableObject {
           archive, guestSDK: sdk, resuming: item.lastCopy, prompt: prompt
         ) { bytes in
           Task { @MainActor in
-            guard self.installWait?.id == attempt.id, bytes >= (self.gameDataBytes ?? 0)
+            guard self.installWait?.acceptsProgress(
+              bytes, after: self.gameDataBytes, from: attempt.id, task: self.installTask) == true
             else { return }
             if self.gameDataBytes == nil {
               self.packages.confirmAPKs(for: item)
