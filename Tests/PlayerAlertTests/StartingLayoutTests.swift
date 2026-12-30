@@ -15,7 +15,8 @@ struct StartingLayoutTests {
     let document = ProfileDocument(
       files: files,
       contents: .init(
-        saved: ResolvedProfile(profile: profile, origin: .user), draft: nil, problem: nil))
+        saved: ResolvedProfile(profile: profile, origin: .user), savedFile: .saved(profile),
+        draft: nil, problem: nil))
     return ControlsEditorModel(
       document: document, displaySize: CGSize(width: 360, height: 800), toggleKey: 50,
       availability: PlacementAvailability(),

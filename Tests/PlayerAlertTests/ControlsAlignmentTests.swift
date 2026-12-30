@@ -25,7 +25,8 @@ struct ControlsAlignmentTests {
     let document = ProfileDocument(
       files: files,
       contents: .init(
-        saved: ResolvedProfile(profile: profile, origin: .user), draft: nil, problem: nil))
+        saved: ResolvedProfile(profile: profile, origin: .user), savedFile: .saved(profile),
+        draft: nil, problem: nil))
     return ControlsEditorModel(
       document: document, displaySize: size, toggleKey: 50, availability: PlacementAvailability(),
       snapping: snapping, onSaved: { _, _ in Issue.record("Alignment saved the draft") })

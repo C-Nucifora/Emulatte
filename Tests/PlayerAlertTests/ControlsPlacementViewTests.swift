@@ -27,7 +27,8 @@ struct ControlsPlacementViewTests {
     let document = ProfileDocument(
       files: files,
       contents: .init(
-        saved: ResolvedProfile(profile: profile, origin: .user), draft: nil, problem: nil))
+        saved: ResolvedProfile(profile: profile, origin: .user), savedFile: .saved(profile),
+        draft: nil, problem: nil))
     let model = ControlsEditorModel(
       document: document, displaySize: content.bounds.size, toggleKey: 50,
       availability: PlacementAvailability(),
