@@ -43,8 +43,9 @@ def hold(trace, instance):
         if not checks or any(events != ["waiting", "cancelled"] or alive(pid) for pid, events in checks.items()):
             raise RuntimeError(f"Quit did not cancel and reap every state helper: {checks}")
         # A second helper may still be starting Python, before it writes its PID.
-        remaining = subprocess.run(["pgrep", "-f", f"avo-vmm state --instance .*/{instance.name}"],
-                                   text=True, capture_output=True, timeout=5)
+        # A set-aside copy starts with the same UUID and has its own helpers.
+        command = f"avo-vmm state --instance .*/{instance.name}/?[[:space:]]*$"
+        remaining = subprocess.run(["pgrep", "-f", command], text=True, capture_output=True, timeout=5)
         if remaining.returncode != 1:
             raise RuntimeError(f"Unexpected state helpers after Quit: {remaining.stdout} {remaining.stderr}")
 

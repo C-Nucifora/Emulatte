@@ -24,9 +24,9 @@ class QuitWalkTests(unittest.TestCase):
         self.instance = self.trace.with_name(str(uuid4()).upper())
         self.instance.mkdir(mode=0o700)
 
-    def start(self, instance):
+    def start(self, instance, trace=None):
         child = subprocess.Popen([sys.executable, "-B", SMOKE / "avo-vmm", "state", "--instance", instance],
-                                 env=dict(os.environ, SMOKE_TRACE=str(self.trace), SMOKE_CLONE="yes"),
+                                 env=dict(os.environ, SMOKE_TRACE=str(trace or self.trace), SMOKE_CLONE="yes"),
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.addCleanup(child.communicate, timeout=5)
         return child
@@ -61,6 +61,24 @@ class QuitWalkTests(unittest.TestCase):
         self.assertFalse(Path(f"{self.trace}.hold-quit").exists())
         events = [json.loads(line) for line in Path(f"{self.trace}.quit").read_text().splitlines()]
         self.assertCountEqual([e["pid"] for e in events if e["event"] == "cancelled"], [c.pid for c in children])
+
+    def test_a_set_aside_copy_is_a_separate_instance(self):
+        other = self.instance.with_name(f"{self.instance.name} set aside {uuid4()}")
+        other.mkdir(mode=0o700)
+        trace = self.trace.with_name("other.jsonl")
+
+        def stop(helper):
+            helper.terminate()
+            self.assertEqual(helper.wait(timeout=5), 0)
+
+        with quit_walk.hold(trace, other) as check_other:
+            sibling = self.start(other, trace)
+            self.wait("set-aside helper ready", lambda: Path(f"{trace}.quit").exists())
+            with quit_walk.hold(self.trace, self.instance) as check_quit:
+                selected = self.start(self.instance)
+                check_quit(os.getpid(), self.wait, lambda: stop(selected))
+                self.assertIsNone(sibling.poll())
+            check_other(os.getpid(), self.wait, lambda: stop(sibling))
 
     def test_the_state_timeout_cannot_pass_for_cancellation(self):
         with quit_walk.hold(self.trace, self.instance) as check_quit:
