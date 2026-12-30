@@ -193,7 +193,7 @@ struct AppInfoSheet: View {
   }
 
   private var gameRunning: Bool {
-    model.opening.contains { $0.hasPrefix(app.package + "/") }
+    model.opening.contains { $0.package == app.package }
       || session.runningApps.contains { process in
         guard let url = process.bundleURL else { return false }
         return Bundle(url: url)?.infoDictionary?["PlayerPackage"] as? String == app.package

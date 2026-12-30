@@ -9,7 +9,7 @@ struct LibraryView: View {
   @State private var dropping = false
   @State private var search = ""
   @FocusState private var searchFocused: Bool
-  @FocusState private var focusedApp: String?
+  @FocusState private var focusedApp: GuestApp.ID?
   @Environment(\.layoutDirection) private var layoutDirection
   @State private var columns = 1
   @AppStorage("groupLibraryByCategory") private var grouped = true
@@ -250,7 +250,7 @@ struct LibraryView: View {
       switch $0.label.localizedStandardCompare($1.label) {
       case .orderedAscending: true
       case .orderedDescending: false
-      case .orderedSame: $0.id < $1.id
+      case .orderedSame: $0.id.text.utf8.lexicographicallyPrecedes($1.id.text.utf8)
       }
     }
   }
@@ -297,7 +297,7 @@ struct LibraryView: View {
         .padding(24)
         .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow]) { key in
           guard let id = model.appManagement.selectedID else { return .ignored }
-          let step: AppGridNavigation.Direction
+          let step: AppGridNavigation<GuestApp.ID>.Direction
           switch key.key {
           case .leftArrow: step = layoutDirection == .leftToRight ? .left : .right
           case .rightArrow: step = layoutDirection == .leftToRight ? .right : .left
@@ -343,7 +343,7 @@ struct LibraryView: View {
   }
 
   // The next key can arrive before SwiftUI has moved focus to the new tile.
-  private func selectApp(_ id: String) {
+  private func selectApp(_ id: GuestApp.ID) {
     model.appManagement.selectedID = id
     focusedApp = id
   }

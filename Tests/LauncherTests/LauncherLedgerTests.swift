@@ -139,6 +139,33 @@ struct LauncherLedgerTests {
     #expect(ledger.update([], instance: instance) == ["notes/notes.Main"])
   }
 
+  @Test func reloadingKeepsBothSpellingsAndExpandsOldActivityNames() throws {
+    let old = Data(
+      #"{"apps":{"/instances/a":["notes/.Caf\u00E9","notes/Cafe\u0301","notes/notes.Caf\u00E9"]}}"#.utf8)
+    var ledger = try JSONDecoder().decode(LauncherLedger.self, from: old)
+    let saved = try JSONEncoder().encode(ledger)
+    let records = try JSONDecoder().decode([String: [String: [String]]].self, from: saved)
+    let names = try #require(records["apps"]?[instance])
+    let expected = ["notes/notes.Caf\u{E9}", "notes/notes.Cafe\u{301}"]
+    #expect(names.count == 2)
+    #expect(Set(names.map { Array($0.utf8) }) == Set(expected.map { Array($0.utf8) }))
+    ledger = try JSONDecoder().decode(LauncherLedger.self, from: saved)
+    let missing = ledger.update(["notes/.Cafe\u{301}"], instance: instance)
+    var removed: [String] = []
+    ledger.forget(missing, instance: instance) { removed.append($0) }
+    #expect(removed.map { Array($0.utf8) } == [Array("notes/notes.Caf\u{E9}".utf8)])
+  }
+
+  @Test func aDifferentSpellingCannotConfirmAnUninstall() {
+    var ledger = LauncherLedger()
+    _ = ledger.record(["notes/K"], instance: instance)
+    let first = ledger.record(["notes/.\u{212A}"], instance: instance)
+    #expect(first == .recheck(["notes/notes.K"]))
+    let second = ledger.record(["notes/.K"], instance: instance, confirming: ["notes/notes.K"])
+    #expect(second == .done)
+    #expect(ledger.record(["notes/K"], instance: instance) == .recheck(["notes/notes.\u{212A}"]))
+  }
+
   @Test func onlyAppsMissingFromBothListsCanBeRemoved() {
     var ledger = LauncherLedger()
     _ = ledger.update(["notes", "maps", "chess"], instance: instance)

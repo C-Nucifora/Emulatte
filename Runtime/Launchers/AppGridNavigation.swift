@@ -1,9 +1,9 @@
 /// Each category starts a new row, even when the preceding row has room.
-public struct AppGridNavigation {
+public struct AppGridNavigation<ID: Equatable> {
   public enum Direction { case left, right, up, down }
-  private let rows: [[String]]
+  private let rows: [[ID]]
 
-  public init(sections: [[String]], columns: Int) {
+  public init(sections: [[ID]], columns: Int) {
     rows = sections.flatMap { section in
       stride(from: 0, to: section.count, by: columns).map {
         Array(section[$0...].prefix(columns))
@@ -11,7 +11,7 @@ public struct AppGridNavigation {
     }
   }
 
-  public func neighbor(of id: String, toward direction: Direction) -> String? {
+  public func neighbor(of id: ID, toward direction: Direction) -> ID? {
     guard let row = rows.firstIndex(where: { $0.contains(id) }),
       let column = rows[row].firstIndex(of: id)
     else { return nil }

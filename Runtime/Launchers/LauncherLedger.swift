@@ -7,7 +7,7 @@
 /// anything.
 public struct LauncherLedger: Codable, Equatable, Sendable {
   private static let attached = "attached"
-  private var apps: [String: Set<String>] = [:]
+  private var apps: [String: IDs] = [:]
 
   private var rebuilding: Bool?
 
@@ -22,33 +22,40 @@ public struct LauncherLedger: Codable, Equatable, Sendable {
     rebuilding != true || apps[instance] != nil
   }
 
-  /// Lists from before every spelling of an activity counted as one app.
-  public init(from decoder: any Decoder) throws {
-    let values = try decoder.container(keyedBy: CodingKeys.self)
-    rebuilding = try values.decodeIfPresent(Bool.self, forKey: .rebuilding)
-    apps = try values.decode([String: Set<String>].self, forKey: .apps).mapValues(Self.canonical)
-  }
+  public typealias IDs = Set<ID>
 
-  private static func canonical(_ ids: Set<String>) -> Set<String> {
-    Set(
-      ids.map { id in
-        guard let slash = id.firstIndex(of: "/") else { return id }
-        let package = String(id[..<slash])
-        let activity = String(id[id.index(after: slash)...])
-        return package + "/" + LauncherApp.fullActivity(activity, package: package)
-      })
+  /// Keep the ledger's existing string format. Expand shorthand before inserting
+  /// into a set, including when reading a list from an earlier release.
+  public struct ID: Hashable, Codable, Sendable, ExpressibleByStringLiteral {
+    let text: String
+
+    public init(_ component: LauncherComponent) { text = component.text }
+
+    public init(_ id: String) { text = LauncherComponent(id: id)?.text ?? id }
+
+    public init(stringLiteral value: String) { self.init(value) }
+
+    public init(from decoder: any Decoder) throws { self.init(try String(from: decoder)) }
+
+    public func encode(to encoder: any Encoder) throws { try text.encode(to: encoder) }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+      lhs.text.utf8.elementsEqual(rhs.text.utf8)
+    }
+
+    public func hash(into hasher: inout Hasher) { hasher.combine(Array(text.utf8)) }
   }
 
   public enum Step: Equatable, Sendable {
     case done
-    case recheck(Set<String>)
-    case remove(Set<String>, instance: String)
+    case recheck(IDs)
+    case remove(IDs, instance: String)
   }
 
   /// Record every list, even if the work to make its launchers never starts.
   /// The follow-up can confirm an absence but cannot request another list.
   public mutating func record(
-    _ listed: Set<String>, instance: String?, confirming missing: Set<String>? = nil
+    _ listed: IDs, instance: String?, confirming missing: IDs? = nil
   ) -> Step {
     guard let instance else {
       replaceAttached(listed)
@@ -56,13 +63,12 @@ public struct LauncherLedger: Codable, Equatable, Sendable {
     }
     let absent = update(listed, instance: instance)
     guard let missing else { return absent.isEmpty ? .done : .recheck(absent) }
-    let confirmed = absent.intersection(Self.canonical(missing))
+    let confirmed = absent.intersection(missing)
     return confirmed.isEmpty ? .done : .remove(confirmed, instance: instance)
   }
 
   /// Returns the apps to check again in this instance.
-  public mutating func update(_ listed: Set<String>, instance: String) -> Set<String> {
-    let listed = Self.canonical(listed)
+  public mutating func update(_ listed: IDs, instance: String) -> IDs {
     let gone = apps[instance, default: []].subtracting(listed)
     apps[instance] = listed.union(gone)
     return gone
@@ -70,19 +76,19 @@ public struct LauncherLedger: Codable, Equatable, Sendable {
 
   /// Records a list from an external engine. It could be a different Android
   /// each time, so a missing app says nothing.
-  public mutating func replaceAttached(_ listed: Set<String>) {
-    apps[Self.attached] = Self.canonical(listed)
+  public mutating func replaceAttached(_ listed: IDs) {
+    apps[Self.attached] = listed
   }
 
   /// Forgets confirmed uninstalls and removes their launchers. Keep the claim
   /// if removal fails so the next sync checks again.
   public mutating func forget(
-    _ removed: Set<String>, instance: String, removeLauncher: (String) throws -> Void
+    _ removed: IDs, instance: String, removeLauncher: (String) throws -> Void
   ) {
     guard canCleanUp(instance) else { return }
-    for id in apps[instance, default: []].intersection(Self.canonical(removed)) {
+    for id in apps[instance, default: []].intersection(removed) {
       do {
-        try removeLauncher(id)
+        try removeLauncher(id.text)
         apps[instance]?.remove(id)
       } catch {}
     }

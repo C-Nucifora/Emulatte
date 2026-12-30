@@ -65,7 +65,7 @@ struct LauncherCleanupTests {
     return task
   }
 
-  private func ledger(_ apps: Set<String> = ["a/A", "b/B"]) -> LauncherLedger {
+  private func ledger(_ apps: LauncherLedger.IDs = ["a/A", "b/B"]) -> LauncherLedger {
     var ledger = LauncherLedger()
     _ = ledger.update(apps, instance: "/gone")
     _ = ledger.update(["c/C"], instance: "/kept")

@@ -12,7 +12,7 @@ struct AppManagement {
     let id = UUID()
   }
 
-  var selectedID: String?
+  var selectedID: GuestApp.ID?
   var sheet: Selection?
   var supported = true
   var refreshOnResume = false
@@ -187,7 +187,7 @@ extension LibraryDelegate {
       model.page == .apps, model.session.ready,
       let id = model.appManagement.selectedID, !model.opening.contains(id)
     else { return nil }
-    return model.session.library.first { $0.id == id }
+    return id.listed(in: model.session.library)
   }
 
   func addAppCommands(to menu: NSMenu) {

@@ -89,7 +89,7 @@ public struct AlertResponses {
 
   /// The alerts to open now that this app has a window. Each click counts once.
   public mutating func windowReady(
-    for app: String, now: ContinuousClock.Instant = .now
+    for app: GuestApp.ID, now: ContinuousClock.Instant = .now
   ) -> [(id: String, app: GuestApp)] {
     let found = clicks.filter { $0.value.app.id == app }
     for id in found.keys { clicks[id] = nil }

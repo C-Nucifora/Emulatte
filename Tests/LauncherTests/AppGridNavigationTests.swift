@@ -3,6 +3,17 @@ import Testing
 
 @Suite("Application grid navigation")
 struct AppGridNavigationTests {
+  @Test(arguments: [("K", "\u{212A}"), ("Café", "Cafe\u{301}")])
+  func movesBetweenActivitiesWithEquivalentSpellings(first: String, second: String) {
+    let left = LauncherComponent(package: "org.notes", activity: first)
+    let right = LauncherComponent(package: "org.notes", activity: second)
+    let grid = AppGridNavigation(sections: [[left, right]], columns: 2)
+    #expect(grid.neighbor(of: left, toward: .right) == right)
+    #expect(grid.neighbor(of: right, toward: .left) == left)
+    #expect(grid.neighbor(of: right, toward: .right) == nil)
+    #expect(grid.neighbor(of: left, toward: .left) == nil)
+  }
+
   @Test func movesAcrossColumnsAndShortRowsWithoutWrapping() {
     let grid = AppGridNavigation(sections: [["a", "b", "c", "d"], ["e", "f"]], columns: 3)
     #expect(grid.neighbor(of: "b", toward: .left) == "a")

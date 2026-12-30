@@ -5,12 +5,12 @@ import Foundation
 @MainActor
 public final class LauncherRecheck {
   private let session: UUID
-  private let missing: Set<String>
+  private let missing: LauncherLedger.IDs
   private var remaining: Duration = .seconds(15)
   private var timer: (id: UUID, deadline: SuspendingClock.Instant, task: Task<Void, Never>)?
   public private(set) var confirming = false
 
-  public init(session: UUID, missing: Set<String>) {
+  public init(session: UUID, missing: LauncherLedger.IDs) {
     self.session = session
     self.missing = missing
   }
@@ -18,7 +18,7 @@ public final class LauncherRecheck {
   /// The second list arrived, but a pause made it stale before removal finished.
   /// The safety delay has elapsed. Ask again only about apps missing from both lists.
   public static func interruptRemoval(
-    _ task: Task<Void, Never>, session: UUID, missing: Set<String>
+    _ task: Task<Void, Never>, session: UUID, missing: LauncherLedger.IDs
   ) -> LauncherRecheck {
     task.cancel()
     let check = LauncherRecheck(session: session, missing: missing)
@@ -46,7 +46,7 @@ public final class LauncherRecheck {
     sleep: @escaping @MainActor (SuspendingClock.Instant) async throws -> Void = {
       try await Task.sleep(until: $0, clock: .suspending)
     },
-    confirm: @escaping @MainActor (Set<String>) -> Void
+    confirm: @escaping @MainActor (LauncherLedger.IDs) -> Void
   ) -> Task<Void, Never>? {
     guard timer == nil, !confirming, runningSession() == session else { return nil }
     let deadline = now + remaining

@@ -1,4 +1,5 @@
 import AppKit
+import AppLaunchers
 import SwiftUI
 import Testing
 
@@ -62,6 +63,16 @@ struct LibraryLayoutTests {
     #expect(model.refreshTask == nil)
   }
 
+  @Test(arguments: [("K", "\u{212A}"), ("Caf\u{E9}", "Cafe\u{301}")])
+  func aDockLauncherRequiresItsExactActivity(original: String, other: String) {
+    let saved = GuestApp(package: "test.app", activity: "." + original, label: "Old")
+    let launcher = LauncherApp(saved, owner: .attached)
+    let replacement = GuestApp(package: "test.app", activity: other, label: "Old")
+    #expect(launcher.component.listed(in: [replacement]) == nil)
+    let renamed = GuestApp(package: "test.app", activity: "test.app." + original, label: "New")
+    #expect(saved.id.listed(in: [replacement, renamed])?.label == "New")
+  }
+
   @Test func anInterruptedLauncherRemovalAlsoRetriesThePackageLookup() async throws {
     _ = NSApplication.shared
     let model = LibraryModel(lock: nil)
@@ -80,7 +91,7 @@ struct LibraryLayoutTests {
     #expect(model.pendingLauncherRemoval == nil)
     let check = try #require(model.launcherRecheck)
     let now = SuspendingClock.now
-    var confirmed: Set<String>?
+    var confirmed: LauncherLedger.IDs?
     let timer = check.resume(
       runningSession: { session }, now: now,
       sleep: { deadline in #expect(deadline == now) },
@@ -96,7 +107,8 @@ struct LibraryLayoutTests {
     let app = GuestApp(package: "test.app", activity: "Main", label: "Notes")
     model.session.setLibraryForLayoutTest(phase: .running, apps: [app])
     for failure in [GuestError.replyTooLarge, .invalidReply] {
-      model.refresh(reportsFailure: true, confirming: [app.id]) { _ in throw failure }
+      let missing = LauncherLedger.ID(app.id)
+      model.refresh(reportsFailure: true, confirming: [missing]) { _ in throw failure }
       await model.refreshTask?.value
       #expect(model.refreshState == .failed)
       #expect(model.session.library == [app])

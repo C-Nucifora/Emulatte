@@ -175,7 +175,7 @@ final class WindowHost: NSWindow, NSWindowRestoration, NSMenuDelegate {
     let info = Bundle.main.infoDictionary
     guard let package = info?["PlayerPackage"] as? String,
       let activity = info?["PlayerActivity"] as? String,
-      identifier.rawValue == WindowStateKeys.placement(for: package + "/" + activity),
+      identifier.rawValue.utf8.elementsEqual(WindowStateKeys.placement(for: package + "/" + activity).utf8),
       pendingRestore == nil
     else {
       completionHandler(nil, nil)

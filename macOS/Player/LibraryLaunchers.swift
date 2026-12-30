@@ -160,7 +160,7 @@ extension LibraryModel {
   /// Makes launchers for Spotlight within the automatic allowance and removes
   /// the launchers of uninstalled apps.
   /// The first list of a session checks them all, and later ones only changes.
-  func syncLaunchers(confirming previous: Set<String>? = nil) {
+  func syncLaunchers(confirming previous: LauncherLedger.IDs? = nil) {
     guard let record = session.record else { return }
     let apps = session.library
     let owner = session.launcherOwner
@@ -172,9 +172,8 @@ extension LibraryModel {
     case .valid(let saved): ledger = saved
     case .damaged: ledger = LauncherLedger(rebuilding: true)
     }
-    var step = ledger.record(
-      Set(apps.map(\.id)), instance: session.instance?.path, confirming: previous
-    )
+    let listed = Set(apps.lazy.map { LauncherLedger.ID($0.id) })
+    var step = ledger.record(listed, instance: session.instance?.path, confirming: previous)
     let saved = previousLedger.canReplace && saveLedger(ledger)
     if !saved { step = .done }
     let deleted = saved ? ledger.deleted(where: Self.isGone) : []
@@ -398,7 +397,7 @@ extension LibraryModel {
   }
 
   private func removeUninstalled(
-    _ removed: Set<String>, instance: String, ledger: LauncherLedger, record: SessionRecord
+    _ removed: LauncherLedger.IDs, instance: String, ledger: LauncherLedger, record: SessionRecord
   ) async {
     guard let task = syncTask, Self.launcherLedger.value == ledger else { return }
     let updated = try? await Self.offPool {
@@ -454,6 +453,13 @@ extension LibraryModel {
         bringForward?()
       }
     }
+  }
+}
+
+extension LauncherComponent {
+  /// A launcher can outlive its label and version, but never its component.
+  func listed(in apps: [GuestApp]) -> GuestApp? {
+    apps.first { $0.id == self }
   }
 }
 

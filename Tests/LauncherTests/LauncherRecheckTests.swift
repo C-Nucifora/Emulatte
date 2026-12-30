@@ -89,6 +89,32 @@ struct LauncherRecheckTests {
       check.resume(runningSession: { id }, confirm: { _ in Issue.record("Polled again") }) == nil)
   }
 
+  @Test func recheckRemovesOnlyTheExactActivityStillMissing() async throws {
+    var ledger = LauncherLedger()
+    let listed = ["K", ".\u{212A}"].map { LauncherComponent(package: "notes", activity: $0) }
+    _ = ledger.record(Set(listed.map(LauncherLedger.ID.init)), instance: "a")
+    guard case .recheck(let absent) = ledger.record([], instance: "a") else {
+      Issue.record("Expected both activities to be checked")
+      return
+    }
+    let check = LauncherRecheck(session: id, missing: absent)
+    var removed: [String] = []
+    let timer = check.resume(
+      runningSession: { id }, sleep: { _ in },
+      confirm: { missing in
+        #expect(missing.count == 2)
+        let step = ledger.record(["notes/notes.K"], instance: "a", confirming: missing)
+        guard case .remove(let gone, let instance) = step else {
+          Issue.record("Only the Kelvin sign activity is still missing")
+          return
+        }
+        ledger.forget(gone, instance: instance) { removed.append($0) }
+      })
+    try await finish(timer)
+    #expect(removed.map { Array($0.utf8) } == [Array("notes/notes.\u{212A}".utf8)])
+    #expect(ledger.record(["notes/K"], instance: "a") == .done)
+  }
+
   @Test(arguments: [false, true])
   func aQueuedWakeupCannotQueryAPausedOrSwitchedGuest(switched: Bool) async throws {
     let check = LauncherRecheck(session: id, missing: ["notes"])
@@ -155,7 +181,7 @@ struct LauncherRecheckTests {
 
   @Test func anInterruptedRequestIsDueOnResume() async throws {
     let check = LauncherRecheck(session: id, missing: ["maps"])
-    var requests: [Set<String>] = []
+    var requests: [LauncherLedger.IDs] = []
     let first = check.resume(runningSession: { id }, sleep: { _ in }, confirm: { requests.append($0) })
     try await finish(first)
     #expect(check.confirming)

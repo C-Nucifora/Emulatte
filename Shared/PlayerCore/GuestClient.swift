@@ -1,6 +1,5 @@
 import APKInspector
 import Darwin
-import AppLaunchers
 import EngineClient
 import Foundation
 
@@ -52,47 +51,6 @@ public enum GuestError: LocalizedError, Sendable {
     case "log_cooldown": .logCooldown
     default: .rejected(reason)
     }
-  }
-}
-
-public struct GuestApp: Codable, Hashable, Identifiable, Sendable {
-  public let package: String
-  /// The full class name, however Android spells it.
-  public let activity: String
-  public let label: String
-  /// Android's `ApplicationInfo.category`, or -1 if the app declares none.
-  public let category: Int
-  /// Empty if the package has no version name.
-  public let versionName: String
-  /// Zero if an older guest did not send one.
-  public let versionCode: Int64
-  /// Older guests do not distinguish built-in apps.
-  public let system: Bool?
-  public var id: String { package + "/" + activity }
-
-  public init(
-    package: String, activity: String, label: String, category: Int = -1,
-    versionName: String = "", versionCode: Int64 = 0, system: Bool? = nil
-  ) {
-    self.package = package
-    self.activity = LauncherApp.fullActivity(activity, package: package)
-    self.label = label
-    self.category = category
-    self.versionName = versionName
-    self.versionCode = versionCode
-    self.system = system
-  }
-
-  public init(from decoder: any Decoder) throws {
-    let values = try decoder.container(keyedBy: CodingKeys.self)
-    self.init(
-      package: try values.decode(String.self, forKey: .package),
-      activity: try values.decode(String.self, forKey: .activity),
-      label: try values.decode(String.self, forKey: .label),
-      category: try values.decodeIfPresent(Int.self, forKey: .category) ?? -1,
-      versionName: try values.decodeIfPresent(String.self, forKey: .versionName) ?? "",
-      versionCode: try values.decodeIfPresent(Int64.self, forKey: .versionCode) ?? 0,
-      system: try values.decodeIfPresent(Bool.self, forKey: .system))
   }
 }
 

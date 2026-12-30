@@ -220,6 +220,21 @@
       #expect(removed.isEmpty)
     }
 
+    @Test(arguments: [
+      "org.\u{212A}elvin/org.Kelvin.Café",
+      "org.Kelvin/org.\u{212A}elvin.Café",
+      "org.Kelvin/org.Kelvin.Cafe\u{301}",
+    ])
+    func aClickWaitsForTheExactPackageAndActivity(otherID: String) throws {
+      let app = GuestApp(package: "org.Kelvin", activity: ".Café", label: "Café")
+      var responses = AlertResponses()
+      _ = responses.click("a", app: app)
+      let other = responses.windowReady(for: try #require(GuestApp.ID(id: otherID)))
+      #expect(other.isEmpty)
+      let opened = responses.windowReady(for: app.id)
+      #expect(opened.map { $0.id } == ["a"])
+    }
+
     @Test func aClickWhoseWindowNeverOpenedDoesNotFireLater() {
       let app = GuestApp(package: "com.example.notes", activity: ".Notes", label: "Notes")
       var responses = AlertResponses()

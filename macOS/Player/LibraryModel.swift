@@ -72,7 +72,7 @@ final class LibraryModel: ObservableObject {
   @Published private(set) var installWait: InstallWait?
   private var installPresentation: UUID?
   private var installActivation: AnyCancellable?
-  @Published private(set) var opening: Set<String> = []
+  @Published private(set) var opening: Set<GuestApp.ID> = []
   @Published var icons: [String: CGImage] = [:]
   @Published private(set) var changingLogin = false
   @Published var error: LibraryFailure?
@@ -90,7 +90,7 @@ final class LibraryModel: ObservableObject {
   // LibraryLaunchers.swift looks after these.
   var syncTask: Task<Void, Never>?
   var launcherRecheck: LauncherRecheck?
-  var pendingLauncherRemoval: Set<String>?
+  var pendingLauncherRemoval: LauncherLedger.IDs?
   let launcherWork = LatestTask()
   let iconResults = NewestResults<String, LauncherIconCache.Rendered>()
   /// Launchers rebuilt after a failed check, until one there passes.
@@ -541,7 +541,7 @@ final class LibraryModel: ObservableObject {
   }
 
   func refresh(
-    reportsFailure: Bool, confirming missing: Set<String>? = nil,
+    reportsFailure: Bool, confirming missing: LauncherLedger.IDs? = nil,
     read: @escaping @MainActor (RuntimeManager) async throws -> Void = { try await $0.refresh() }
   ) {
     refreshTask?.cancel()
@@ -646,7 +646,7 @@ final class LibraryModel: ObservableObject {
   func launch(_ selection: GuestApp) {
     // An open Info sheet can outlive a change to the app's name or version.
     guard let record = session.record, session.ready,
-      let app = session.library.first(where: { $0.id == selection.id }),
+      let app = selection.id.listed(in: session.library),
       opening.insert(app.id).inserted
     else { return }
     launchTasks[app] = Task {

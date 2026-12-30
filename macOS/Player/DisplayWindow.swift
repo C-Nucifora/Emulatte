@@ -338,7 +338,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     guard lease != nil, !requestedDisplay else { return }
     ClipboardSyncMonitor.shared.attachLauncher()
     window.canRotateDisplay = { [weak self] in self?.canRotate == true }
-    window.prepare(for: app.id)
+    window.prepare(for: app.id.text)
     show()
     controls.start(package: app.package, title: window.title)
     status.restore()

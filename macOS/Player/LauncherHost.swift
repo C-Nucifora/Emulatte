@@ -266,8 +266,7 @@ final class LauncherHost: Sendable {
     case .freePanels:
       if watch.isStalled { throw LinkRefusal.engineStalled }
       let apps = try await guest.list().apps
-      guard apps.contains(where: { $0.package == app.package && $0.activity == app.activity })
-      else { throw LinkRefusal.notInstalled }
+      guard app.component.listed(in: apps) != nil else { throw LinkRefusal.notInstalled }
       // One whose last window hasn't settled looks free to Android.
       let used = Set(try await guest.displays().map(\.port))
       reply(.panels(used.union(await panels.unavailable)))

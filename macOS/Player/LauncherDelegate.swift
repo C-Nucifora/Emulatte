@@ -156,7 +156,7 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
           lease = try await openPanel(through: service, of: record)
         } else {
           let apps = try await record.guest.list().apps
-          guard apps.contains(where: { $0.id == app.id }) else {
+          guard app.id.listed(in: apps) != nil else {
             throw PlayerError("\(app.label) is no longer installed in this Android image.")
           }
           lease = try await Self.takeLease(of: record) {

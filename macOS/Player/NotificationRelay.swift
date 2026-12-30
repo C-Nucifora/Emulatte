@@ -467,11 +467,11 @@ final class NotificationRelay: NSObject, ObservableObject, UNUserNotificationCen
     if responses.click(id, app: app) { model.launch(app) }
   }
 
-  private static func launcherID(_ process: NSRunningApplication) -> String? {
+  private static func launcherID(_ process: NSRunningApplication) -> GuestApp.ID? {
     guard let url = process.bundleURL, let info = Bundle(url: url)?.infoDictionary,
       let package = info["PlayerPackage"] as? String, let activity = info["PlayerActivity"] as? String
     else { return nil }
-    return package + "/" + activity
+    return GuestApp.ID(package: package, activity: activity)
   }
 
   /// Called in the launcher process. Never broadcast the notification ID or its content.
