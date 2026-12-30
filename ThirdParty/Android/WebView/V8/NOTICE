@@ -1,0 +1,61 @@
+V8 tables in Android WebView 149.0.7827.5
+Android CI build 17174557, /product/app/webview/webview.apk
+
+Keep these notices and both licence files with the WebView credits.
+They cover the tables below. Source and relinking requirements for
+the glibc code still need separate review.
+
+AOSP ARM64 prebuilt
+https://android.googlesource.com/platform/external/chromium-webview/+/d623e7b66d22b878a13763e88c9b154bab22438f/149.0.7827.5/arm64/webview.apk
+SHA-256 61017c2a3ca20fb7018ae72a5a9303d31bc9c151848bda9d09bc132617049b95
+
+Chromium's DEPS pins the V8 revision. All paths below refer to its
+third_party directory. The two LICENSE files are verbatim copies.
+https://chromium.googlesource.com/chromium/src/+/e11828fd7b797af0ed52d4c775057d590240f2d5/DEPS
+https://chromium.googlesource.com/v8/v8/+/5a0cd8bf1802ad5130b3e21808a947bfe595c254/third_party/
+
+DFA UTF-8 Decoder
+
+See utf8-decoder/LICENSE for Bjoern Hoehrmann's copyright and MIT terms.
+V8 remapped the decoder's states and transitions. The generalized
+decoder also accepts surrogates. See utf8-decoder/README.v8.
+
+GNU C Library
+
+See glibc/LICENSE for the GNU Lesser General Public License, version 2.1.
+Both table files in V8's glibc fork carry this notice.
+
+/*
+ * IBM Accurate Mathematical Library
+ * Copyright (C) 2001-2022 Free Software Foundation, Inc.
+ *
+ * This program is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU Lesser General Public License as published by
+ * the Free Software Foundation; either version 2.1 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public License
+ * along with this program; if not, see <https://www.gnu.org/licenses/>.
+ */
+
+Table locations
+
+Each array occurs once in lib/<ABI>/libwebviewchromium.so in the AOSP
+prebuilt. The last two columns give zero-based decimal byte offsets in
+the uncompressed library. Compare the full initializers without comments.
+Use unsigned bytes for the decoder arrays, 880 little-endian 32-bit words
+from the LITTLE_ENDI branch for __sincostab and 75 little-endian IEEE 754
+doubles for toverp.
+
+Source                                         Array         Bytes  arm64-v8a  armeabi-v7a
+utf8-decoder/utf8-decoder.h                    transitions     256    7668220      8788072
+utf8-decoder/utf8-decoder.h                    states          108    7668476      8788328
+utf8-decoder/generalized-utf8-decoder.h        transitions     256    4630680      7165883
+utf8-decoder/generalized-utf8-decoder.h        states           88    4630936      7166139
+glibc/src/sysdeps/ieee754/dbl-64/sincostab.c   __sincostab    3520    7307264      8594824
+glibc/src/sysdeps/ieee754/dbl-64/branred.h     toverp          600    7306664      8594224
