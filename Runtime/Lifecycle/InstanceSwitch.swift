@@ -129,21 +129,37 @@ public struct InstanceSwitch<Owner: Hashable & Sendable>: Sendable {
   }
 }
 
-/// A launcher's request for the Android System window, from before that window
-/// can open. The Android that connects may not be the one it asked for.
+/// Several launchers can ask for Android System before its window can open.
 public struct SystemRequest<Owner: Hashable & Sendable>: Sendable {
-  private var pending: (pid: Int32, owner: Owner)?
+  private var pending: [Int32: (owner: Owner, isRunning: @Sendable () -> Bool)] = [:]
 
   public init() {}
 
-  public mutating func ask(_ pid: Int32, owner: Owner) { pending = (pid, owner) }
+  public mutating func ask(_ pid: Int32, owner: Owner) { ask(pid, owner: owner) { true } }
 
-  /// Hands it over once. A request for another Android is dropped.
-  public mutating func take(for owner: Owner) -> Int32? {
-    defer { pending = nil }
-    return pending?.owner == owner ? pending?.pid : nil
+  package mutating func ask(_ pid: Int32, owner: Owner, isRunning: @escaping @Sendable () -> Bool) {
+    pending[pid] = (owner, isRunning)
   }
 
-  public mutating func forget(_ pid: Int32) { if pending?.pid == pid { pending = nil } }
-  public mutating func forget() { pending = nil }
+  public mutating func take(for owner: Owner) -> Int32? {
+    take(for: owner, switchingTo: nil)
+  }
+
+  /// Open once for any live requester. The old Android can connect while
+  /// the manager is still checking the one it will switch to.
+  package mutating func take(
+    for owner: Owner, switchingTo target: Owner?, accepts: (Int32) -> Bool = { _ in true }
+  ) -> Int32? {
+    defer { keepOnly(target == owner ? nil : target) }
+    return pending.first { pid, request in
+      request.owner == owner && request.isRunning() && accepts(pid)
+    }?.key
+  }
+
+  package mutating func keepOnly(_ owner: Owner?) {
+    pending = pending.filter { $0.value.owner == owner }
+  }
+
+  public mutating func forget(_ pid: Int32) { pending[pid] = nil }
+  public mutating func forget() { pending = [:] }
 }

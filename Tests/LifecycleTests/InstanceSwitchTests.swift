@@ -1,5 +1,6 @@
 import Foundation
 import Lifecycle
+import Synchronization
 import Testing
 
 @Suite("Switching between Android instances")
@@ -141,6 +142,59 @@ struct InstanceSwitchTests {
     #expect(state.active?.id == next && state.active?.stage == .checking)
     #expect(state.checked(next, running: nil) == .start)
     #expect(state.checked(next, running: nil) == .abandon)
+  }
+
+  @Test func twoLaunchersNeedOnlyOneSystemWindow() {
+    var request = SystemRequest<String>()
+    request.ask(7, owner: "work")
+    request.ask(8, owner: "work")
+    var both = request
+    #expect(both.take(for: "work") != nil)
+    #expect(both.take(for: "work") == nil)
+
+    request.forget(8)
+    #expect(request.take(for: "work") == 7)
+    #expect(request.take(for: "work") == nil)
+  }
+
+  @Test func aRejectedLauncherDoesNotHideAnotherRequest() {
+    var request = SystemRequest<String>()
+    request.ask(7, owner: "work")
+    request.ask(8, owner: "work")
+    var seen: [Int32] = []
+    let shown = request.take(for: "work", switchingTo: nil) { pid in
+      seen.append(pid)
+      return seen.count == 2
+    }
+    #expect(seen.count == 2 && shown == seen.last)
+    #expect(request.take(for: "work") == nil)
+  }
+
+  @Test func aLauncherCanExitBeforeItsQuitNotificationArrives() {
+    var request = SystemRequest<String>()
+    let running = Mutex(true)
+    request.ask(7, owner: "work") { running.withLock { $0 } }
+    running.withLock { $0 = false }
+    #expect(request.take(for: "work") == nil)
+  }
+
+  @Test func connectingHomeDuringASwitchKeepsTheRequestForWork() {
+    var request = SystemRequest<String>()
+    request.ask(7, owner: "home")
+    request.ask(8, owner: "work")
+    #expect(request.take(for: "home", switchingTo: "work") == 7)
+    #expect(request.take(for: "work", switchingTo: "work") == 8)
+    #expect(request.take(for: "work") == nil)
+  }
+
+  @Test func cancellingASwitchKeepsOnlyTheOriginalRequest() {
+    var request = SystemRequest<String>()
+    request.ask(7, owner: "home")
+    request.ask(8, owner: "work")
+    request.keepOnly("home")
+    var other = request
+    #expect(request.take(for: "home") == 7)
+    #expect(other.take(for: "work") == nil)
   }
 
   @Test func aRequestForTheSystemWindowOnlyReachesItsOwnAndroid() {

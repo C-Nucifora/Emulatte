@@ -489,6 +489,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     if let previous = launchers[request.pid], previous != source {
       // The old process exited and its termination notice is still queued.
       waiting[request.pid] = nil
+      systemRequest.forget(request.pid)
       failed.forget(request.pid)
       launcherSessions[request.pid] = nil
     }
@@ -521,7 +522,7 @@ final class RuntimeManager: NSObject, ObservableObject {
       return
     }
     if held.name == Self.requestSystem {
-      showSystem(for: owner, pid: request.pid)
+      showSystem(for: owner, from: held)
       return
     }
     guard opensNow(request, for: owner) else { return }
@@ -566,14 +567,14 @@ final class RuntimeManager: NSObject, ObservableObject {
 
   /// Only ever shows the launcher's own Android. If that one isn't connected
   /// yet, the request waits with its owner, and `connect` compares them again.
-  private func showSystem(for owner: LauncherOwner, pid: pid_t) {
+  private func showSystem(for owner: LauncherOwner, from held: HeldRequest) {
     if hasControl, currentOwner == owner {
       onShowSystem?()
       if phase == .waitingForAndroid && !ownsEngine { togglePause() }
     } else if switcher.active.map({ $0.target == owner })
       ?? (phase == .starting ? currentOwner == owner : phase == .stopped && selectedOwner == owner)
     {
-      systemRequest.ask(pid, owner: owner)
+      systemRequest.ask(held.request.pid, owner: owner) { held.isRunning }
     }
   }
 
@@ -772,7 +773,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     _ = switcher.end()
     prepared?.plan.cleanUp()
     prepared = nil
-    systemRequest.forget()
+    systemRequest.keepOnly(phase == .starting ? currentOwner : nil)
     let requests = switchRequests.values
     switchRequests = [:]
     if tellsLaunchers { for request in requests { answer(request, success: false) } }
@@ -1319,8 +1320,8 @@ final class RuntimeManager: NSObject, ObservableObject {
     }
     phase = .waitingForAndroid
     let owner = Self.owner(of: plan)
-    let systemFor = systemRequest.take(for: owner).flatMap { pid in
-      owners[pid] == owner && launchers[pid]?.isTerminated == false ? pid : nil
+    let systemFor = systemRequest.take(for: owner, switchingTo: switcher.active?.target) { pid in
+      owners[pid] == owner && launchers[pid]?.isTerminated == false
     }
     let isAwaited = waiting.values.contains { owners[$0.request.pid] == owner }
     if !ownsEngine && (isAwaited || systemFor != nil) { togglePause() }
