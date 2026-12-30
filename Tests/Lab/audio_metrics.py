@@ -9,6 +9,8 @@ import wave
 
 RATE = 48000
 PEAK = 4096
+CROSSING = 128
+QUIET = 64
 RECORDS = 8192
 DATA = 60 + 16 * RECORDS
 LIMIT = 24 * 1024 * 1024
@@ -76,22 +78,40 @@ def frequency(samples):
     crossings = []
     armed = False
     for i, sample in enumerate(samples):
-        if sample < -128:
+        if sample < -CROSSING:
             armed = True
-        if armed and sample > 128:
+        if armed and sample > CROSSING:
             crossings.append(i)
             armed = False
     check(len(crossings) >= 2, "No measurable tone")
     return RATE * (len(crossings) - 1) / (crossings[-1] - crossings[0])
 
 
+def opening_gap(samples):
+    """Return the first frame of silence and the start of the sweep."""
+    ms = RATE // 1000
+    # Skipping 29 periods of 1024 frames leaves 1381 ms of tone.
+    # Allow for 8 ms of marker loss and round up to a whole 5 ms window.
+    quiet = [i for i in range(1300, len(samples) // ms, 5)
+             if max(map(abs, samples[i * ms:(i + 5) * ms])) < QUIET]
+    check(quiet and 1375 <= quiet[0] <= 2010, "Missing or interrupted half-second gap")
+    check(len(quiet) * 5 == quiet[-1] + 5 - quiet[0], "Interrupted gap or unexpected silence after restart")
+    # The windows depend on each channel's onset. Find the last audible
+    # tone sample and the first audible sweep sample on either side.
+    last = next(i for i in range(quiet[0] * ms - 1, -1, -1) if abs(samples[i]) >= QUIET)
+    first = next((i for i in range((quiet[-1] + 5) * ms, len(samples)) if abs(samples[i]) >= QUIET), None)
+    check(first is not None, "No sweep after opening gap")
+    # The sweep starts with a zero before its first audible sample.
+    gap, sweep = last + 1, first - 1
+    check(485 * ms <= sweep - gap <= 510 * ms, f"Opening gap lasted {(sweep - gap) / ms:.3f} ms")
+    return gap, sweep
+
+
 def opening_continuity(samples, edge, gap):
     """A missing or repeated period shifts a 1 kHz tone relative to its preceding cycle."""
     cycle = RATE // 1000
-    # The first quiet window can start several milliseconds into the silence.
-    end = next(i for i in range(gap * cycle - 1, 0, -1) if abs(samples[i]) > 256)
     recovery = None
-    for i in range(cycle, end + 1):
+    for i in range(cycle, gap):
         if abs(samples[i] - samples[i - cycle]) <= PEAK * 0.08:
             continue
         # A cycle straddling the marker has two different amplitudes.
@@ -110,9 +130,12 @@ def opening(capture, request):
     first = capture.index(request)
     ms = RATE // 1000
     starts, gaps, cuts = [], [], []
+    markers, pitches, durations = [], [], []
     delay = 0
     for channel in capture.channels:
-        onset = next((i for i in range(capture.frames[first], len(channel)) if abs(channel[i]) > 256), None)
+        # Use the same crossing threshold as frequency(). A valid marker's
+        # first sample above zero can round to 256 or less at reduced gain.
+        onset = next((i for i in range(capture.frames[first], len(channel)) if abs(channel[i]) > CROSSING), None)
         check(onset is not None, "No opening tone")
         starts.append(onset)
         packet = bisect_left(capture.frames, onset + 1) - 1
@@ -125,7 +148,7 @@ def opening(capture, request):
         high = next((i for i, n in enumerate(data) if abs(n) > 3000), None)
         check(high is not None and high >= ms, "Opening marker cut or repeated")
         edge = next((i for i in range(max(ms, high - ms // 2), high + 1)
-                     if abs(data[i] - data[i - ms]) > 256), high)
+                     if abs(data[i] - data[i - ms]) > CROSSING), high)
         check(abs(edge - 100 * ms) <= 8 * ms, "Opening marker cut or repeated")
         level(data[25 * ms:85 * ms], 0.5, "opening marker")
         level(data[200 * ms:1200 * ms], 1, "opening")
@@ -134,28 +157,29 @@ def opening(capture, request):
         last = bisect_left(capture.frames, onset + 1200 * ms) - 1
         check(all(capture.times[i + 1] - capture.times[i] <= SECOND // 10 for i in range(packet, last)),
               "More than 100 ms between opening tone submissions")
-        # Skipping 29 periods of 1024 frames leaves 1381 ms of tone.
-        # Allow for 8 ms of marker loss and round up to a whole 5 ms window.
-        quiet = [i for i in range(1300, 2700, 5)
-                 if max(map(abs, data[i * ms:(i + 5) * ms])) < 64]
-        check(quiet and 1375 <= quiet[0] <= 2010
-              and 485 <= quiet[-1] + 5 - quiet[0] <= 510
-              and len(quiet) * 5 == quiet[-1] + 5 - quiet[0], "Missing or interrupted half-second gap")
-        gaps.append(onset + quiet[0] * ms)
-        cut = opening_continuity(data, edge, quiet[0])
+        gap, sweep = opening_gap(data)
+        gaps.append(onset + gap)
+        markers.append(edge / ms)
+        pitches.append(hz)
+        durations.append((sweep - gap) / ms)
+        cut = opening_continuity(data, edge, gap)
         if cut is not None:
             cuts.append(onset + cut)
-        sweep = quiet[-1] + 5
         for at in (50, 250, 450):
-            band = data[(sweep + at - 20) * ms:(sweep + at + 20) * ms]
+            band = data[sweep + (at - 20) * ms:sweep + (at + 20) * ms]
             measured = frequency(band)
             check(abs(measured - (500 + 4 * at)) < 40, f"Bad sweep at {at} ms: {measured:.1f} Hz")
     check(abs(starts[0] - starts[1]) <= 8 * ms, "Opening markers disagree between channels")
     check(abs(gaps[0] - gaps[1]) <= 5 * ms, "Opening gaps disagree between channels")
     check(not cuts or len(cuts) == 2 and abs(cuts[0] - cuts[1]) <= ms,
           "Opening recovery differs between channels")
-    return dict(start_ms=round(delay, 3), marker_ms=round(edge / ms, 3), opening_hz=round(hz, 3),
-                gap_ms=len(quiet) * 5)
+
+    def worst(values, target):
+        # Break ties by value so swapping channels leaves the report unchanged.
+        return max(values, key=lambda value: (abs(value - target), value))
+
+    return dict(start_ms=round(delay, 3), marker_ms=round(worst(markers, 100), 3),
+                opening_hz=round(worst(pitches, 1000), 3), gap_ms=round(worst(durations, 500)))
 
 
 def continuous(samples):

@@ -20,8 +20,8 @@ from audio_metrics import Capture, DATA, RATE, SECOND, analyse, continuous, open
 from audio import AudioLab, check_mute, MuteGuard, media_volume, STEPS, STOP
 
 
-def tone(hz, peak=4096):
-    return array("h", (round(peak * sin(2 * pi * hz * i / RATE)) for i in range(RATE)))
+def tone(hz, peak=4096, frames=RATE):
+    return array("h", (round(peak * sin(2 * pi * hz * i / RATE)) for i in range(frames)))
 
 
 def recording(path):
@@ -334,6 +334,74 @@ class SpeakerTests(unittest.TestCase):
                 self.assertEqual(opening(capture, SECOND)["marker_ms"], 108)
             else:
                 with self.assertRaisesRegex(ValueError, "marker"):
+                    opening(capture, SECOND)
+
+    def test_worst_opening_measurements_in_either_channel_order(self):
+        capture = self.opening_capture()
+        left, right = capture.channels
+        ms = RATE // 1000
+        # At this gain the first nonzero marker sample rounds to exactly 256.
+        left[RATE:RATE + 8 * ms] = array("h", [0]) * (8 * ms)
+        left[:] = array("h", (round(0.96 * n) for n in left))
+        right[RATE:3 * RATE] = tone(999.5, frames=2 * RATE)
+        right[RATE:RATE + 100 * ms] = tone(999.5, 2048, 100 * ms)
+        del right[3 * RATE:3 * RATE + 4 * ms]
+        for channels in ((left, right), (right, left)):
+            capture.channels = channels
+            self.assertEqual(opening(capture, SECOND),
+                             dict(start_ms=1002.667, marker_ms=92, opening_hz=999.5, gap_ms=496))
+
+    def test_equidistant_markers_give_the_same_report_after_a_swap(self):
+        capture = self.opening_capture()
+        left, right = capture.channels
+        ms = RATE // 1000
+        left[RATE:RATE + 8 * ms] = array("h", [0]) * (8 * ms)
+        right[RATE + 100 * ms:RATE + 108 * ms] = right[RATE:RATE + 8 * ms]
+        result = opening(capture, SECOND)
+        self.assertEqual(result["marker_ms"], 108)
+        capture.channels = right, left
+        self.assertEqual(opening(capture, SECOND), result)
+
+    def test_gap_alignment_uses_the_last_audible_samples(self):
+        ms = RATE // 1000
+        # With staggered starts the first complete quiet windows are 6 ms
+        # apart for the 2 ms case, but only 5 ms apart for the 8 ms case.
+        cases = ((2 * ms, 3, 4), (5 * ms, 0, 0), (5 * ms + 1, 0, 0), (8 * ms, 0, 0))
+        for skew, left_clip, right_clip in cases:
+            with self.subTest(skew=skew):
+                capture = self.opening_capture()
+                left, right = capture.channels
+                for channel, clip in ((left, left_clip), (right, right_clip)):
+                    channel[RATE:RATE + clip * ms] = array("h", [0]) * (clip * ms)
+                del left[3 * RATE - skew:3 * RATE]
+                if skew <= 5 * ms:
+                    self.assertEqual(opening(capture, SECOND)["gap_ms"], 500)
+                else:
+                    with self.assertRaisesRegex(ValueError, "gaps disagree"):
+                        opening(capture, SECOND)
+
+    def test_gap_duration_through_the_sweep_restart(self):
+        ms = RATE // 1000
+        for frames in (485 * ms - 1, 485 * ms, 510 * ms, 510 * ms + 1):
+            with self.subTest(frames=frames):
+                capture = self.opening_capture()
+                for channel in capture.channels:
+                    channel[3 * RATE:7 * RATE // 2] = array("h", [0]) * frames
+                if 485 * ms <= frames <= 510 * ms:
+                    self.assertEqual(opening(capture, SECOND)["gap_ms"], frames // ms)
+                else:
+                    with self.assertRaisesRegex(ValueError, "gap"):
+                        opening(capture, SECOND)
+
+    def test_silent_periods_at_the_gap_and_end_of_the_sweep(self):
+        # The WAV has a second of lead-in before the opening tone.
+        for at, error in ((2989, "gap lasted 511"), (3989, "silence after restart")):
+            with self.subTest(at=at):
+                capture = self.opening_capture()
+                start = at * (RATE // 1000)
+                for channel in capture.channels:
+                    channel[start:start + 2 * 1024] = array("h", [0]) * (2 * 1024)
+                with self.assertRaisesRegex(ValueError, error):
                     opening(capture, SECOND)
 
     def test_lost_marker_on_either_channel(self):
