@@ -47,35 +47,58 @@ final class ObbFilesTest {
             } catch (IOException e) {
                 throw new AssertionError(e);
             }
-        });
+        }, ALLOW);
         checkPublished(target);
         System.out.println("ok   OBB replacement publishes only after the full stream");
 
-        expect(EOFException.class, () -> ObbFiles.receive(target, bytes(), 4, 0, ALLOW, ALLOW));
+        expect(EOFException.class, () ->
+                ObbFiles.receive(target, bytes(), 4, 0, ALLOW, ALLOW, ALLOW));
         checkPublished(target);
         InputStream broken = new InputStream() {
             @Override public int read() throws IOException {
                 throw new IOException("disconnected");
             }
         };
-        expect(IOException.class, () -> ObbFiles.receive(target, broken, 3, 0, ALLOW, ALLOW));
+        expect(IOException.class, () ->
+                ObbFiles.receive(target, broken, 3, 0, ALLOW, ALLOW, ALLOW));
         checkPublished(target);
         Wire.AccessCheck denied = () -> { throw new RequestException("locked"); };
-        expect(RequestException.class, () -> ObbFiles.receive(target, bytes(), 3, 0, ALLOW, denied));
+        expect(RequestException.class, () ->
+                ObbFiles.receive(target, bytes(), 3, 0, ALLOW, denied, ALLOW));
         checkPublished(target);
         System.out.println("ok   short, failed and cancelled streams preserve the old OBB");
 
+        // The sender can cancel after the last byte, while Android rechecks the package.
+        Files.writeString(target, "old");
+        boolean[] connected = {true};
+        Wire.AccessCheck connection = () -> {
+            if (!connected[0]) {
+                throw new RequestException("disconnected");
+            }
+        };
+        for (int size : new int[] {0, 3}) {
+            expect(RequestException.class, () -> ObbFiles.receive(target, bytes(), size, 0,
+                    ALLOW, () -> connected[0] = false, connection));
+            check(Files.readString(target).equals("old"));
+            check(directory.toFile().list().length == 1);
+            connected[0] = true;
+        }
+        ObbFiles.receive(target, bytes(), 3, 0, ALLOW, ALLOW, connection);
+        checkPublished(target);
+        System.out.println("ok   cancellation during the package check preserves the old OBB");
+
         InputStream unread = bytes();
         expect(RequestException.class, () ->
-                ObbFiles.receive(target, unread, Long.MAX_VALUE, 0, ALLOW, ALLOW));
-        expect(RequestException.class, () -> ObbFiles.receive(target, unread, -1, 0, ALLOW, ALLOW));
+                ObbFiles.receive(target, unread, Long.MAX_VALUE, 0, ALLOW, ALLOW, ALLOW));
+        expect(RequestException.class, () ->
+                ObbFiles.receive(target, unread, -1, 0, ALLOW, ALLOW, ALLOW));
         check(unread.available() == 3);
         checkPublished(target);
         System.out.println("ok   OBB space and size checks precede the first read");
 
         long usable = directory.toFile().getUsableSpace();
         expect(RequestException.class, () ->
-                ObbFiles.receive(target, unread, 3, usable * 2, ALLOW, ALLOW));
+                ObbFiles.receive(target, unread, 3, usable * 2, ALLOW, ALLOW, ALLOW));
         check(unread.available() == 3);
         check(ObbFiles.room(directory, usable * 2) == 0);
         check(ObbFiles.room(directory, 0) > 0);
@@ -84,7 +107,7 @@ final class ObbFilesTest {
 
         String abandoned = ".01234567-89ab-cdef-0123-456789abcdef.tmp";
         Files.writeString(directory.resolve(abandoned), "half");
-        ObbFiles.receive(target, bytes(), 3, 0, ALLOW, ALLOW);
+        ObbFiles.receive(target, bytes(), 3, 0, ALLOW, ALLOW, ALLOW);
         checkPublished(target);
         Files.writeString(directory.resolve(abandoned), "half");
         check(list(directory).equals(List.of(new Entry(NAME, 3))));
@@ -94,12 +117,12 @@ final class ObbFilesTest {
         Path second = ObbFiles.destination(directory, "patch.obb");
         ObbFiles.receive(target, bytes(), 3, 0, ALLOW, () -> {
             try {
-                ObbFiles.receive(second, bytes(), 3, 0, ALLOW, ALLOW);
+                ObbFiles.receive(second, bytes(), 3, 0, ALLOW, ALLOW, ALLOW);
                 list(directory);
             } catch (IOException e) {
                 throw new AssertionError(e);
             }
-        });
+        }, ALLOW);
         check(Files.readString(second).equals("new") && Files.readString(own).equals("own"));
         Files.delete(second);
         Files.delete(own);
@@ -111,7 +134,8 @@ final class ObbFilesTest {
         check(list(directory).equals(List.of(new Entry(NAME, 3))));
         expect(RequestException.class, () -> ObbFiles.remove(folder, ALLOW));
         expect(RequestException.class, () -> ObbFiles.remove(link, ALLOW));
-        expect(IOException.class, () -> ObbFiles.receive(folder, bytes(), 3, 0, ALLOW, ALLOW));
+        expect(IOException.class, () ->
+                ObbFiles.receive(folder, bytes(), 3, 0, ALLOW, ALLOW, ALLOW));
         Files.delete(folder);
         Files.delete(link);
         checkPublished(target);
@@ -124,13 +148,14 @@ final class ObbFilesTest {
             } catch (IOException e) {
                 throw new AssertionError(e);
             }
-        }));
+        }, ALLOW));
         check(list(elsewhere).isEmpty());
         checkPublished(moved.resolve(NAME));
         Files.writeString(elsewhere.resolve(NAME), "other");
         expect(IOException.class, () -> list(directory));
         expect(IOException.class, () -> ObbFiles.remove(target, ALLOW));
-        expect(IOException.class, () -> ObbFiles.receive(target, bytes(), 3, 0, ALLOW, ALLOW));
+        expect(IOException.class, () ->
+                ObbFiles.receive(target, bytes(), 3, 0, ALLOW, ALLOW, ALLOW));
         check(Files.readString(elsewhere.resolve(NAME)).equals("other"));
         Files.delete(directory);
         Files.move(moved, directory);
@@ -142,6 +167,8 @@ final class ObbFilesTest {
             } catch (IOException e) {
                 throw new AssertionError(e);
             }
+        }, () -> {
+            throw new AssertionError("Checked the connection before the staged file");
         }));
         checkPublished(target);
         check(list(directory.resolveSibling("missing")).isEmpty());
@@ -168,7 +195,7 @@ final class ObbFilesTest {
                 volume.requirePrimary(new File[] {elsewhere.toFile(), root.toFile()});
         expect(RequestException.class, () -> ObbFiles.remove(game, switched));
         expect(RequestException.class, () -> ObbFiles.receive(game,
-                new ByteArrayInputStream(new byte[] {4, 5, 6}), 3, 0, ALLOW, switched));
+                new ByteArrayInputStream(new byte[] {4, 5, 6}), 3, 0, ALLOW, switched, ALLOW));
         checkPublished(game);
         Files.move(root, root.resolveSibling("old-root"));
         expect(RequestException.class, () -> volume.requirePrimary(original));
@@ -191,7 +218,7 @@ final class ObbFilesTest {
             Wire.AccessCheck changed = () -> owner.requireSame(replacement);
             expectChange(() -> ObbFiles.remove(target, changed));
             expectChange(() -> ObbFiles.receive(target, new ByteArrayInputStream(new byte[] {4, 5, 6}),
-                    3, 0, ALLOW, changed));
+                    3, 0, ALLOW, changed, ALLOW));
             checkPublished(target);
         }
         System.out.println("ok   an app change cancels OBB removal and publication");
@@ -204,13 +231,13 @@ final class ObbFilesTest {
             if (++accessChecks[0] == 2) {
                 installed[0] = new ObbFiles.Owner(10020, 100, 7, 121);
             }
-        }, () -> owner.requireSame(installed[0])));
+        }, () -> owner.requireSame(installed[0]), ALLOW));
         checkPublished(target);
         System.out.println("ok   recheck the OBB owner after the final lock query");
 
         ObbFiles.remove(target, ALLOW);
         check(list(directory).isEmpty());
-        ObbFiles.receive(target, bytes(), 0, 0, ALLOW, ALLOW);
+        ObbFiles.receive(target, bytes(), 0, 0, ALLOW, ALLOW, ALLOW);
         check(Files.size(target) == 0);
         System.out.println("ok   list and remove skip links and directories and rename failures clean up");
     }

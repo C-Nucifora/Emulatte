@@ -143,10 +143,8 @@ final class Obb {
             throw new RequestException("Android could not check the expansion directory.");
         }
         ObbFiles.receive(target, in, size, reserve(context, directory),
-                () -> AppPackages.requireUnlocked(context), () -> {
-            DownloadImport.requireConnected(in);
-            expansion.verify(context);
-        });
+                () -> AppPackages.requireUnlocked(context), () -> expansion.verify(context),
+                () -> DownloadImport.requireConnected(in));
     }
 
     /** The free space below which Android considers itself low on storage. */

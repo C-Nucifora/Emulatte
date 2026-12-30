@@ -188,7 +188,7 @@ final class ObbFiles {
     }
 
     static void receive(Path target, InputStream in, long size, long reserve,
-            Wire.AccessCheck access, Wire.AccessCheck beforeRename)
+            Wire.AccessCheck access, Wire.AccessCheck verify, Wire.AccessCheck connected)
             throws IOException, RequestException {
         if (size < 0) {
             throw new RequestException("size must be non-negative");
@@ -205,7 +205,7 @@ final class ObbFiles {
             Path temp = Path.of("." + UUID.randomUUID() + ".tmp");
             RECEIVING.add(temp.toString());
             try {
-                write(dir, target, temp, in, size, access, beforeRename);
+                write(dir, target, temp, in, size, access, verify, connected);
             } finally {
                 RECEIVING.remove(temp.toString());
             }
@@ -213,8 +213,8 @@ final class ObbFiles {
     }
 
     private static void write(SecureDirectoryStream<Path> dir, Path target, Path temp,
-            InputStream in, long size, Wire.AccessCheck access, Wire.AccessCheck beforeRename)
-            throws IOException, RequestException {
+            InputStream in, long size, Wire.AccessCheck access, Wire.AccessCheck verify,
+            Wire.AccessCheck connected) throws IOException, RequestException {
         Path directory = target.getParent();
         // CREATE_NEW lets the file inherit vold's package ACL. A private 0600
         // temporary file would prevent the game from reading the result.
@@ -226,7 +226,7 @@ final class ObbFiles {
             Wire.copyExactly(in, Channels.newOutputStream(channel), size, access);
             ((FileChannel) channel).force(true);
             access.check();
-            beforeRename.check();
+            verify.check();
             BasicFileAttributes current = Files.readAttributes(directory,
                     BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
             Object opened = dir.getFileAttributeView(BasicFileAttributeView.class)
@@ -234,6 +234,8 @@ final class ObbFiles {
             if (!opened.equals(current.fileKey()) || !key.equals(attributes(dir, temp).fileKey())) {
                 throw new RequestException("The expansion changed during the transfer.");
             }
+            // The sender can cancel during the package or file checks.
+            connected.check();
             dir.move(temp, dir, target.getFileName());
             published = true;
         } finally {
