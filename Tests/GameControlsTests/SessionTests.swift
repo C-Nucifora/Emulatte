@@ -484,6 +484,55 @@ struct SessionTests {
     #expect(sink.sent == [[3: Spot(0.9, 0.8)]])
   }
 
+  @Test(arguments: [false, true])
+  func losingFocusDuringADragLiftsThePointerBeforeTheChord(controller: Bool) throws {
+    let session = try makeSession([
+      joystick(travelTime: 0),
+      tapButton("jump", 0.8, 0.5, .key(Keys.space), .controller(.a)),
+    ])
+    #expect(!pointer(session, .buttonDown(.left)))
+    #expect(session.reservePointerContact())
+    // The view includes its own finger in every set it sends to the engine.
+    sink.touchDown(contact: 1, x: 0.2, y: 0.5)
+    sink.touchMove(contact: 1, x: 0.4, y: 0.6)
+    session.onPointerCancel = { [weak session, sink] in
+      guard sink.down.removeValue(forKey: 1) != nil else { return }
+      session?.releasePointerContact()
+      sink.touchesDidChange()
+    }
+    if controller {
+      #expect(session.handle(ControllerState(buttons: [.a], leftX: 1, leftY: -1), at: 0))
+    } else {
+      #expect(press(session, Keys.w))
+      #expect(press(session, Keys.d))
+      #expect(press(session, Keys.space))
+    }
+    #expect(sink.down.count == 3)
+    let chord = sink.down.filter { $0.key != 1 }
+    sink.sent = []
+    session.focusLost()
+    session.focusLost()
+    session.tick(at: 1)
+    #expect(sink.sent == [chord, [:]])
+    #expect(sink.down.isEmpty)
+  }
+
+  @Test func losingFocusCancelsAClickStillWaitingForText() throws {
+    let session = try makeSession()
+    var gate = KeyGate()
+    gate.sent(1)
+    #expect(!pointer(session, .buttonDown(.left)))
+    gate.add(.touch(.down(TouchContact(id: 1, x: 0.4, y: 0.6))))
+    #expect(!pointer(session, .buttonUp(.left)))
+    gate.add(.touch(.up))
+    #expect(gate.hasTouches)
+    // Neither the button nor a reservation tells the session about this click.
+    session.onPointerCancel = { gate.discardTouches() }
+    session.focusLost()
+    gate.applied(through: 1)
+    #expect(!gate.hasTouches)
+  }
+
   @Test func liftingThePointerBeforeFocusLossDoesNotStartAMacroStep() throws {
     let body = MacroControl(
       bindings: [.key(Keys.r)], steps: [.wait(duration: 0), .tap(at: point(0, 0), duration: 1)])

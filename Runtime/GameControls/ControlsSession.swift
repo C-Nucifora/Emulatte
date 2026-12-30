@@ -83,6 +83,8 @@ public final class ControlsSession {
   public private(set) var isEnabled = true
   /// Called after anything that may have changed capture, ticking or enabling.
   public var onChange: (() -> Void)?
+  /// The monitor can lose focus while the view still holds a drag or waits to send it.
+  package var onPointerCancel: (() -> Void)?
   /// Recheck held buttons when the mapping forgets its presses. The trigger
   /// release threshold is nil while Android owns the controller.
   package var onControllerReset: ((_ mappedTriggerRelease: Double?) -> Void)? {
@@ -199,6 +201,7 @@ public final class ControlsSession {
     passedButtons = []
     takenKeys = []
     isPointerReserved = false
+    onPointerCancel?()
     run(.focusLost, at: 0)
     resetController()
   }
@@ -206,6 +209,7 @@ public final class ControlsSession {
   /// Called by the window before it disconnects the engine.
   public func close() {
     focusLost()
+    onPointerCancel = nil
     motionSink = nil
   }
 

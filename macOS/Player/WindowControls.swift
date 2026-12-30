@@ -132,7 +132,8 @@ final class WindowControls {
     guard let session, let events else { return }
     guard hasControls || hasShaken else { return events.stop() }
     events.start()
-    // Stopping the monitor closes the session, which lets go of this sink.
+    // Stopping the monitor closes the session and disconnects these handlers.
+    session.onPointerCancel = { [weak input] in input?.cancelPointerInput() }
     session.motionSink = self
   }
 

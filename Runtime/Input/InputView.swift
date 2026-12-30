@@ -235,7 +235,7 @@ public final class InputView: NSView, NSMenuItemValidation {
   public var sourceSize = CGSize.zero {
     didSet {
       // The same position now means another place in the guest.
-      if sourceSize != oldValue { liftAllTouches() }
+      if sourceSize != oldValue { cancelPointerInput() }
     }
   }
 
@@ -356,7 +356,7 @@ public final class InputView: NSView, NSMenuItemValidation {
     setCapsLock(false)
     // The releases above must not wait behind text that Android may never acknowledge.
     typing.releaseKeys()
-    liftAllTouches()
+    cancelPointerInput()
   }
 
   /// Presses and releases Android's back key.
@@ -755,7 +755,9 @@ public final class InputView: NSView, NSMenuItemValidation {
     onContentClick?()
   }
 
-  private func liftAllTouches() {
+  /// Cancel the current drag and any clicks waiting for Android to accept text.
+  /// The game controls release their own contacts separately.
+  package func cancelPointerInput() {
     isMouseDown = false
     liftPointer()
     typing.pointerLifted()

@@ -1850,15 +1850,33 @@
       ])
     }
 
-    @Test func aQueuedClickCannotLandOnTheNextPicture() async throws {
+    @Test func cancellingThePointerKeepsGameTouchesUntilTheirRelease() async throws {
+      view.sourceSize = view.frame.size
+      view.typing.post(.down(TouchContact(id: 1, x: 0.5, y: 0.5)))
+      view.setGameContacts([TouchContact(id: 2, x: 0.25, y: 0.5)])
+      view.cancelPointerInput()
+      view.cancelPointerInput()
+      view.setGameContacts([])
+      #expect(try await engine.lines(4) == [
+        "touch 3 1:16384:16384", "touch 3 2:8192:16384 1:16384:16384",
+        "touch 3 2:8192:16384", "touch 3",
+      ])
+    }
+
+    @Test(arguments: [false, true])
+    func aQueuedClickCannotLandAfterFocusOrLayoutChanges(lostFocus: Bool) async throws {
       view.sourceSize = CGSize(width: 100, height: 200)
       focusEditor()
       view.insertText("a", replacementRange: noRange)
       view.typing.post(.down(TouchContact(id: 1, x: 0.5, y: 0.5)))
       view.typing.post(.up)
-      // The window was covered and now has a new layout.
-      view.sourceSize = .zero
-      view.sourceSize = CGSize(width: 200, height: 100)
+      if lostFocus {
+        view.cancelPointerInput()
+      } else {
+        // The window was covered and now has a new layout.
+        view.sourceSize = .zero
+        view.sourceSize = CGSize(width: 200, height: 100)
+      }
       view.typing.post(KeyGate.Key(code: 1, isDown: true))
       view.textInputApplied(through: 1)
       let lines = try await engine.lines(1)
