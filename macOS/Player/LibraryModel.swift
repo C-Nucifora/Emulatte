@@ -473,6 +473,8 @@ final class LibraryModel: ObservableObject {
         result = .declined
       } catch GuestError.rejected(let reason) {
         result = .rejection(reason)
+      } catch is PackageError where !Task.isCancelled {
+        result = .unreadablePackage
       } catch {
         result = Task.isCancelled ? .cancelled : .unconfirmed
       }

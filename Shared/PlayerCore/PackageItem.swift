@@ -58,6 +58,14 @@ package struct PackageItem: Identifiable, Sendable {
       && !reviewed.summary.compatibility(forSDK: sdk).contains(where: \.isBlocking)
   }
 
+  /// The variant selector also holds the old files. A new guest cannot make them valid again.
+  fileprivate mutating func discardUnreadableArchive() {
+    archive = nil
+    selectVariant = nil
+    failure = result.message
+    lastCopy = nil
+  }
+
   /// A different version disproves a receipt. The same version can't confirm
   /// a new one because two installs can have different splits or game data.
   fileprivate mutating func checkReceipt(installedVersion: Int64?) {
@@ -112,6 +120,10 @@ extension Array where Element == PackageItem {
   package mutating func recordInstall(_ result: InstallResult, for id: UUID) -> String? {
     guard let index = firstIndex(where: { $0.id == id }) else { return nil }
     self[index].result = result
+    if case .unreadablePackage = result {
+      self[index].discardUnreadableArchive()
+      return nil
+    }
     // Android has confirmed the APKs even if the game data copy stopped.
     guard result.complete || result.gameDataFailure != nil else { return nil }
     // A different app version invalidates every file receipt. Keep the warning on refresh.

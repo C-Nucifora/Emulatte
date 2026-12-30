@@ -58,6 +58,8 @@ struct InstallerView: View {
               Label("Cannot read this package", systemImage: "exclamationmark.triangle")
             } description: {
               Text(failure)
+            } actions: {
+              Button("Choose Files…", action: model.choosePackages)
             }
           } else {
             Spacer()

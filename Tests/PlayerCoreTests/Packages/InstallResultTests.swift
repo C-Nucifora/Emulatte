@@ -133,6 +133,24 @@ struct InstallResultTests {
       .appending(path: "Fixtures/bundletool-1.18.3/control.apks")
   }
 
+  @Test func anUnreadableArchiveMustBeChosenAgainEvenAfterSwitchingGuests() throws {
+    var items = try inspectedItems([bundle])
+    let archive = try #require(items[0].archive)
+    let id = items[0].id
+    #expect(items[0].canInstall(archive, forSDK: PackageArchive.guestSDK))
+    let changed = items.recordInstall(.unreadablePackage, for: id)
+    #expect(changed == nil)
+    #expect(!items[0].result.needsCheck)
+    #expect(!items[0].canInstall(archive, forSDK: PackageArchive.guestSDK))
+    items.reconnectInstaller(from: UUID(), to: UUID())
+    #expect(!items[0].needsInspection(forSDK: 31))
+    #expect(items[0].reinspected(forSDK: 31).archive == nil)
+    #expect(items[0].failure?.contains("Choose the package") == true)
+    let reopened = try inspectedItems([bundle])[0]
+    #expect(reopened.id != id)
+    #expect(reopened.archive != nil)
+  }
+
   @Test func switchesBundleVariantBeforeAcceptingInstall() throws {
     let url = bundle
     let inspection = try #require(PackageArchive.inspectBatch([url]).first)
@@ -311,6 +329,24 @@ struct InstallResultTests {
         #expect(!refreshed[1].result.complete)
         #expect(refreshed[2].result.complete)
       }
+    }
+  }
+
+  @Test func anUnreadableUpdateDoesNotInvalidateEarlierGameData() throws {
+    let game = try zip([
+      ZipFile("base.apk", try makeAPK()),
+      ZipFile("Android/obb/\(playerPackage)/main.obb", Data([1])),
+      ZipFile("Android/obb/\(playerPackage)/patch.obb", Data([2])),
+    ])
+    try withFiles([("game.xapk", game), ("update.apk", try makeAPK())]) { urls in
+      var items = try inspectedItems(urls)
+      let partial = GameDataFailure(
+        reason: .cancelled, confirmed: 1, total: 2, file: "patch.obb", copied: ["main.obb"])
+      items.recordInstall(.incomplete(partial), for: items[0].id)
+      items.recordInstall(.unreadablePackage, for: items[1].id)
+      #expect(items[0].lastCopy?.copied == ["main.obb"])
+      #expect(items[0].result.gameDataFailure?.confirmed == 1)
+      #expect(items[1].archive == nil)
     }
   }
 

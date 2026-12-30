@@ -11,6 +11,7 @@ public enum InstallResult: Sendable {
   case incompatible
   case outOfStorage
   case invalidPackage
+  case unreadablePackage
   case conflict
   case blocked
   case timedOut
@@ -66,6 +67,8 @@ public enum InstallResult: Sendable {
       "Android couldn’t store this app. Free up space in Android and try again."
     case .invalidPackage:
       "Android rejected this package as invalid. Get a fresh copy from the publisher."
+    case .unreadablePackage:
+      "An APK changed or couldn’t be read. Choose the package and any matching splits again."
     case .conflict:
       "Android found a conflict with an installed app. Check the installed version and where the update came from."
     case .blocked:
