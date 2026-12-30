@@ -76,7 +76,8 @@ extension GuestClient {
     _ text: String, validate: @MainActor () throws -> Void,
     reply: @escaping @Sendable (GuestSocket) throws -> Void
   ) async throws {
-    let data = try sharingData(Request(op: "clipboard.set", text: text))
+    let data = try sharingData(
+      Request(op: "clipboard.set", text: text), formatting: .withoutEscapingSlashes)
     let socket = GuestSocket()
     let deadline = socket.expire(after: replyTimeout)
     defer { deadline?.cancel() }
@@ -115,8 +116,12 @@ extension GuestClient {
   }
 }
 
-private func sharingData(_ request: some Encodable) throws -> Data {
-  let data = try JSONEncoder().encode(request)
+private func sharingData(
+  _ request: some Encodable, formatting: JSONEncoder.OutputFormatting = []
+) throws -> Data {
+  let encoder = JSONEncoder()
+  encoder.outputFormatting = formatting
+  let data = try encoder.encode(request)
   guard data.count <= 1 << 20 else {
     throw PlayerError("The request exceeds the guest's 1 MiB limit.")
   }

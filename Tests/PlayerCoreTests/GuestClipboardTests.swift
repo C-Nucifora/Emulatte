@@ -324,6 +324,18 @@
       #expect(!GuestClipboardChanges.fits(limit + "!"))
     }
 
+    @Test func linkSlashesDoNotUseUpTheClipboardFrame() async throws {
+      // The frame takes 955,038 bytes, or 1,090,038 if each slash is escaped.
+      let link = "https://example.test/" + String(repeating: "東京/", count: 24) + "\n"
+      let text = String(repeating: link, count: 5_000)
+      try await withGuest(
+        script: { guest in
+          try guest.expectRequest(["v": 1, "op": "clipboard.set", "text": text])
+          try guest.reply(#"{"v":1,"ok":true}"#)
+        },
+        test: { client in try await client.setClipboardText(text) })
+    }
+
     @Test func encodedRequestLimitIncludesEscapes() async {
       let client = GuestClient(runtime: URL(fileURLWithPath: "/nonexistent"))
       let text = String(repeating: "\n", count: 1 << 19)
