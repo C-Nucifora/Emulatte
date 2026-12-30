@@ -91,6 +91,49 @@ struct WindowPlacementStoreTests {
     #expect(saved.restoredFrame(screens: [screen], main: screen, titleHeight: 28) == frame)
   }
 
+  @Test func twoLaunchersRestoreTheirOwnBoundsAfterAChangeOfDisplays() async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let suite = UUID().uuidString
+    let defaults = try #require(testDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    func launcher(_ name: String) -> WindowPlacementStore {
+      WindowPlacementStore(
+        appID: name + "/.Main", bundleID: "org.launcher." + name, support: folder, defaults: defaults)
+    }
+
+    let left = WindowScreen(id: "left", visible: CGRect(x: -1600, y: 0, width: 1600, height: 1200))
+    let above = WindowScreen(id: "above", visible: CGRect(x: 0, y: 900, width: 1440, height: 1000))
+    let plum = WindowPlacement(
+      frame: CGRect(x: -1540, y: 492, width: 360, height: 668), screen: left, lockedAspect: nil)
+    let lime = WindowPlacement(
+      frame: CGRect(x: 70, y: 910, width: 540, height: 988), screen: above,
+      lockedAspect: CGSize(width: 9, height: 16))
+    for (name, placement) in [("plum", plum), ("lime", lime)] {
+      let store = launcher(name)
+      store.save(placement)
+      let finished = store.finish()
+      try await bounded { await finished.value }
+    }
+    defaults.removePersistentDomain(forName: suite)
+    let scaled = WindowScreen(id: left.id, visible: CGRect(x: -1200, y: 20, width: 1200, height: 830))
+    let screens = [screen, scaled]
+    let first = try #require(launcher("plum").load())
+    let second = try #require(launcher("lime").load())
+    #expect(first == plum)
+    #expect(second == lime)
+    let restored = try #require(first.restoredFrame(screens: screens, main: screen, titleHeight: 28))
+    #expect(restored == CGRect(x: -1140, y: 142, width: 360, height: 668))
+    let content = CGSize(width: restored.width, height: restored.height - 28)
+    let standard = DisplayMode(points: content, scale: 1, rate: 60)
+    let retina = DisplayMode(points: content, scale: 2, rate: 60)
+    #expect(standard.width == 360 && standard.height == 640)
+    #expect(retina.width == 720 && retina.height == 1280)
+    let fallback = try #require(second.restoredFrame(screens: screens, main: screen, titleHeight: 28))
+    #expect(fallback == CGRect(x: 359, y: 0, width: 363, height: 674))
+  }
+
   @Test func removingAPlacementTrashesOnlyItsSnapshotAndClearsBothFallbacks() throws {
     let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)

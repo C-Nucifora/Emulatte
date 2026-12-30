@@ -31,6 +31,17 @@ struct WindowGeometryTests {
     #expect(WindowGeometry.fit(visible.size, in: bar, titleHeight: 30) == bar)
   }
 
+  @Test func zoomRespectsFractionalScreenEdges() {
+    let aspect = CGSize(width: 9, height: 16)
+    let scaled = CGRect(x: -400.5, y: 20, width: 400.5, height: 900)
+    let above = CGRect(x: -100, y: 900.5, width: 1200, height: 828)
+    for screen in [scaled, above] {
+      let result = WindowGeometry.fit(aspect, in: screen, titleHeight: 28)
+      #expect(screen.contains(result))
+      #expect(result.width == screen.width || result.height == screen.height)
+    }
+  }
+
   @Test func cascadeUsesBothAxesAndWrapsOnlyBeyondTheScreen() {
     let frame = CGRect(x: -428, y: 48, width: 400, height: 700)
     for neighbour in [frame.offsetBy(dx: 14, dy: 0), frame.offsetBy(dx: 0, dy: -14)] {
@@ -113,6 +124,35 @@ struct WindowPlacementTests {
       frame: CGRect(x: -1600, y: 300, width: 300, height: 430), screen: external, lockedAspect: nil)
     let result = small.restoredFrame(screens: [main], main: main, titleHeight: 30)
     #expect(result == CGRect(x: 350, y: 240, width: 300, height: 430))
+  }
+
+  @Test(arguments: [true, false])
+  func aScaledDisplayKeepsTheWholePortraitFrameVisible(_ connected: Bool) throws {
+    let frame = CGRect(x: -1500, y: 120, width: 540, height: 988)
+    let saved = WindowPlacement(
+      frame: frame, screen: external, lockedAspect: CGSize(width: 9, height: 16))
+    for (visible, expected) in [
+      (CGRect(x: 0, y: 40, width: 1000, height: 828.5), CGSize(width: 450, height: 828.5)),
+      (CGRect(x: -400.5, y: 20, width: 400.5, height: 900), CGSize(width: 400.5, height: 740)),
+    ] {
+      let target = WindowScreen(id: connected ? external.id : main.id, visible: visible)
+      let result = try #require(saved.restoredFrame(
+        screens: [target], main: target, titleHeight: 28))
+      #expect(visible.contains(result))
+      #expect(result.size == expected)
+      let reopened = WindowPlacement(frame: result, screen: target, lockedAspect: saved.lockedAspect)
+      #expect(reopened.restoredFrame(screens: [target], main: target, titleHeight: 28) == result)
+    }
+  }
+
+  @Test func centeringOnAnotherDisplayKeepsAnExactFitBelowTheMenuBar() throws {
+    let above = WindowScreen(
+      id: "above", visible: CGRect(x: -100, y: 900.5, width: 1200, height: 828))
+    let frame = CGRect(x: -1500, y: 120, width: 360, height: 828)
+    let saved = WindowPlacement(frame: frame, screen: external, lockedAspect: nil)
+    let result = try #require(saved.restoredFrame(
+      screens: [main, above], main: above, titleHeight: 28))
+    #expect(result == CGRect(x: 320, y: 900.5, width: 360, height: 828))
   }
 
   @Test func fittingOnAnotherScreenMustLeaveContentOnBothAxes() {

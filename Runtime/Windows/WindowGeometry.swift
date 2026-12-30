@@ -89,10 +89,12 @@ package enum WindowGeometry {
   ) -> CGRect? {
     guard pixels.isPositiveAndFinite, visible.hasContent(below: titleHeight) else { return nil }
     let scale = min(visible.width / pixels.width, (visible.height - titleHeight) / pixels.height)
+    guard scale.isFinite else { return nil }
+    // Screen edges can fall between whole points on a scaled display.
     let size = CGSize(
-      width: (pixels.width * scale).rounded(),
-      height: (pixels.height * scale).rounded() + titleHeight)
-    let result = centered(size, in: visible)
+      width: min((pixels.width * scale).rounded(), visible.width),
+      height: min((pixels.height * scale).rounded() + titleHeight, visible.height))
+    let result = position(centered(size, in: visible), in: visible)
     return result.hasContent(below: titleHeight) ? result : nil
   }
 
@@ -205,7 +207,9 @@ package struct WindowPlacement: Codable, Equatable {
       else { return nil }
       size = fitted.size
     }
-    guard match != nil else { return WindowGeometry.centered(size, in: visible) }
+    guard match != nil else {
+      return WindowGeometry.position(WindowGeometry.centered(size, in: visible), in: visible)
+    }
     // Keep the offset from the top left when the display arrangement changes.
     guard screen.visible.hasContent(below: 0) else { return nil }
     let moved = CGRect(
