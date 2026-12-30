@@ -37,6 +37,7 @@ final class A11yPlatformTest {
             replacement(42);
             replacement(-1);
             reconnect();
+            passwordLifetime();
             refresh();
             settleDuringRefresh();
             blockedChange();
@@ -736,6 +737,82 @@ final class A11yPlatformTest {
         } finally {
             fresh.onDestroy();
             BRIDGE.onServiceConnected();
+            A11yEditor.current().finish();
+        }
+    }
+
+    /** A delayed keyboard report can leave the ordinary field marked too. */
+    private static void passwordLifetime() throws Exception {
+        AccessibilityNodeInfo root = new AccessibilityNodeInfo(42, 730, "");
+        AccessibilityNodeInfo password = composeField(731, "private");
+        AccessibilityNodeInfo ordinary = composeField(732, "ordinary");
+        root.children.addAll(List.of(password, ordinary));
+        password.focused = true;
+        show(root);
+        A11yEditor.start(7, 0x81);
+        int[] turns = {0};
+        A11ySession.stop = () -> {
+            switch (++turns[0]) {
+                case 1 -> {}
+                case 2 -> {
+                    SystemClock.now += 100;
+                    password.focused = false;
+                    ordinary.focused = true;
+                    BRIDGE.onAccessibilityEvent(new AccessibilityEvent(7, 42,
+                            AccessibilityEvent.TYPE_WINDOWS_CHANGED, 0));
+                }
+                case 3 -> SystemClock.now += A11ySchedule.SETTLE_MS;
+                case 4 -> {
+                    SystemClock.now += 100;
+                    BRIDGE.windows.remove(7);
+                    BRIDGE.onAccessibilityEvent(new AccessibilityEvent(7, 42,
+                            AccessibilityEvent.TYPE_WINDOWS_CHANGED,
+                            AccessibilityEvent.WINDOWS_CHANGE_REMOVED));
+                }
+                default -> { return true; }
+            }
+            return false;
+        };
+        String wire = stream();
+        check(turns[0] == 5 && wire.contains("ordinary") && !wire.contains("private")
+                && wire.contains("\"nodes\":[]"));
+
+        // Removal can mean the same window was covered. Neither field has a signal now.
+        A11yEditor.start(7, 1);
+        show(root);
+        String back = once();
+        String mask = "\"password\":true";
+        check(back.indexOf(mask) >= 0 && back.lastIndexOf(mask) > back.indexOf(mask));
+        check(!back.contains("private") && !back.contains("ordinary"));
+
+        // Reuse the port with the same registration and view numbers. Only a new task is distinct.
+        android.view.Display old = BRIDGE.displays.panels[1];
+        BRIDGE.windows.remove(7);
+        try {
+            BRIDGE.displays.panels[1] = new android.view.Display(20, 3);
+            AccessibilityNodeInfo next = new AccessibilityNodeInfo(42, 730, "");
+            AccessibilityNodeInfo field = composeField(732, "new regular field");
+            field.focused = true;
+            next.children.add(field);
+            A11yEditor.start(20, 1);
+            GuestAccess access = GuestAccess.read(GuestAccess.WINDOW_PORT,
+                    new ByteArrayInputStream(new byte[] {3}));
+            for (int task : new int[] {42, 43}) {
+                BRIDGE.windows.put(20, List.of(new AccessibilityWindowInfo(42, 20, next, task)));
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                turns[0] = 0;
+                A11ySession.stop = () -> turns[0]++ > 0;
+                try (Displays window = new Displays(BRIDGE).forAccess(access)) {
+                    A11yWatch.stream(BRIDGE, window,
+                            new JSONObject(Map.of("display", 20, "grant", "test")), null, out);
+                }
+                String fresh = out.toString(StandardCharsets.UTF_8);
+                check(fresh.contains(mask) == (task == 42));
+                check(fresh.contains("\"value\":\"new regular field\"") == (task == 43));
+            }
+        } finally {
+            BRIDGE.windows.remove(20);
+            BRIDGE.displays.panels[1] = old;
             A11yEditor.current().finish();
         }
     }
