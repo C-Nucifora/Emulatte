@@ -77,7 +77,7 @@ final class ClipboardSyncMonitor: NSObject {
 
   func skipCurrentChange() {
     let count = NSPasteboard.general.changeCount
-    _ = reports.shouldReport(count)
+    _ = reports.shouldReport(count, fromAndroid: true)
     report?(Report(count: count, isFromAndroid: true))
   }
 
@@ -94,7 +94,9 @@ final class ClipboardSyncMonitor: NSObject {
       while !Task.isCancelled {
         guard NSApp.isActive, NSApp.keyWindow != nil else { return }
         let count = NSPasteboard.general.changeCount
-        if reports.shouldReport(count) { report(Report(count: count, isFromAndroid: false)) }
+        if reports.shouldReport(count) {
+          report(Report(count: count, isFromAndroid: reports.isFromAndroid))
+        }
         do { try await Task.sleep(for: Self.pollInterval) } catch { return }
       }
     }

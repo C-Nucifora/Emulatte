@@ -8,12 +8,15 @@ import Foundation
 public struct GuestClipboardReports: Sendable {
   private var last: Int?
   private var unconditional = 0
+  package private(set) var isFromAndroid = false
 
   public init() {}
 
   public mutating func becameKey() { unconditional = 2 }
 
-  public mutating func shouldReport(_ changeCount: Int) -> Bool {
+  public mutating func shouldReport(_ changeCount: Int, fromAndroid: Bool = false) -> Bool {
+    // A manual copy can finish while the automatic watch is reconnecting.
+    isFromAndroid = fromAndroid || (last == changeCount && isFromAndroid)
     defer {
       last = changeCount
       unconditional = max(0, unconditional - 1)
@@ -30,14 +33,35 @@ public struct GuestClipboardReports: Sendable {
 public struct GuestClipboardChanges: Sendable {
   public static let maxTextBytes = 1 << 20
   private var count: Int?
+  private var pending: Int?
 
   public init() {}
 
-  public mutating func reset(to changeCount: Int) { count = changeCount }
+  public mutating func reset(to changeCount: Int) {
+    count = changeCount
+    pending = nil
+  }
 
+  // Suppress duplicate reports while reading. A pause or a change of focus
+  // before the send must leave the copy available when the window returns.
   public mutating func shouldRead(_ changeCount: Int) -> Bool {
-    defer { count = changeCount }
-    return count != nil && count != changeCount
+    guard let count else {
+      self.count = changeCount
+      return false
+    }
+    guard changeCount != count, changeCount != pending else { return false }
+    pending = changeCount
+    return true
+  }
+
+  package mutating func cancelRead() { pending = nil }
+
+  @discardableResult
+  package mutating func finishRead(_ changeCount: Int, handled: Bool) -> Bool {
+    guard pending == changeCount else { return false }
+    pending = nil
+    if handled { count = changeCount }
+    return handled
   }
 
   public static func allowsText(types: [String]) -> Bool {

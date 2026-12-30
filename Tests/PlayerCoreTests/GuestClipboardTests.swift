@@ -87,6 +87,43 @@
       #expect(forwarded([6, 6]) == [])
     }
 
+    @Test func aPauseOnlyRetriesCopiesThatHaveNotBeenSent() {
+      var changes = GuestClipboardChanges()
+      changes.reset(to: 4)
+      let first = changes.shouldRead(5)
+      let duplicate = changes.shouldRead(5)
+      changes.cancelRead()
+      let resumed = changes.shouldRead(5)
+      let sent = changes.finishRead(5, handled: true)
+      changes.cancelRead()
+      let repeated = changes.shouldRead(5)
+      #expect(first && !duplicate)
+      #expect(resumed && sent && !repeated)
+    }
+
+    @Test func losingFocusDoesNotConsumeACopyOrUndoANewerChange() {
+      var changes = GuestClipboardChanges()
+      changes.reset(to: 4)
+      _ = changes.shouldRead(5)
+      changes.finishRead(5, handled: false)
+      let retry = changes.shouldRead(5)
+      changes.reset(to: 6)
+      let late = changes.finishRead(5, handled: true)
+      let echo = changes.shouldRead(6)
+      #expect(retry)
+      #expect(!late && !echo)
+    }
+
+    @Test func manualCopiesStillComeFromAndroidWhenMonitoringResumes() {
+      var reports = GuestClipboardReports()
+      _ = reports.shouldReport(5, fromAndroid: true)
+      reports.becameKey()
+      let origins = [5, 5, 6].compactMap { count in
+        reports.shouldReport(count) ? reports.isFromAndroid : nil
+      }
+      #expect(origins == [true, true, false])
+    }
+
     @Test func aWindowReportsTwiceInCaseTheFirstComesTooSoon() {
       var reports = GuestClipboardReports()
       reports.becameKey()

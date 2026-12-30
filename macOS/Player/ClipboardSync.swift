@@ -156,6 +156,7 @@ final class ClipboardSync: NSObject, ObservableObject {
     send = nil
     guard reads.isWatching, let record else { return }
     reads.stop()
+    changes.cancelRead()
     ClipboardSyncMonitor.shared.observe(nil)
     ClipboardSyncMonitor.announce(session: record.id, enabled: false)
   }
@@ -200,20 +201,26 @@ final class ClipboardSync: NSObject, ObservableObject {
     let text = reads.read {
       guard isFrontmost(pid) else { return nil }
       let board = NSPasteboard.general
-      guard board.changeCount == count, changes.shouldRead(count),
-        let items = board.pasteboardItems, items.count == 1,
+      guard board.changeCount == count, changes.shouldRead(count) else { return nil }
+      guard let items = board.pasteboardItems, items.count == 1,
         let item = items.first, GuestClipboardChanges.allowsText(types: item.types.map(\.rawValue)),
-        let text = item.string(forType: .string), GuestClipboardChanges.fits(text),
-        board.changeCount == count, isFrontmost(pid)
-      else { return nil }
+        let text = item.string(forType: .string), GuestClipboardChanges.fits(text)
+      else {
+        changes.finishRead(count, handled: true)
+        return nil
+      }
+      guard board.changeCount == count, isFrontmost(pid) else {
+        changes.finishRead(count, handled: false)
+        return nil
+      }
       return text
     }
     guard let text else { return }
     send?.cancel()
     send = Task {
-      guard !Task.isCancelled, isFrontmost(pid), NSPasteboard.general.changeCount == count else {
-        return
-      }
+      guard !Task.isCancelled else { return }
+      let current = isFrontmost(pid) && NSPasteboard.general.changeCount == count
+      guard changes.finishRead(count, handled: current) else { return }
       // setClipboardText checks the encoded frame, including JSON escapes.
       // Android marks the new clip sensitive, so the watch won't echo it.
       try? await record.guest.setClipboardText(text)
