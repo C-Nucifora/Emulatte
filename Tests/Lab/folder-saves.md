@@ -173,7 +173,7 @@ separately from the six Android checks above.
 1. **Drive without atomic swaps.** Run the following command.
 
    ```sh
-   swift test --filter 'aVolumeWithoutSwapsRefusesOnlyNonemptyReplacements|aRefusedSwapNeverFallsBackToRename|anUnavailableSwapReportsFailureAndKeepsSharing'
+   swift test --filter 'aVolumeWithoutSwapsRefusesOnlyNonemptyReplacements|aRefusedSwapNeverFallsBackToRename|aMacSaveDuringAnUnsupportedSwapWins|anUnavailableSwapReportsFailureAndKeepsSharing'
    ```
 
    Check that a refused `truncate`, `sync` or `close` leaves the original in
@@ -181,6 +181,13 @@ separately from the six Android checks above.
    came at close. On a drive without swap support, also try replacing a
    nonempty test file in an Android editor. Expect **Android couldn’t replace
    a shared file** on the Mac. Save under a new name and check both files.
+
+   For a real volume test, use a disposable Mac OS Extended (HFS+) volume
+   that reports no swap support. Check that a new text file appears, accepts
+   writes, edits and appends, then keeps its bytes after a refused replacement.
+   Repeat on an APFS volume with swaps and check that the replacement succeeds.
+   If macOS marks ordinary files executable, as it can on exFAT, Emulatte
+   excludes them before the replacement test.
 
 2. **Missing confirmation after a successful swap.** Run the following command.
 

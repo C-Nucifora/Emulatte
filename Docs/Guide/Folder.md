@@ -11,7 +11,9 @@ Android can read, change and add files in the folder and its subfolders. Changes
 
 When an Android app replaces a file, the original stays in place until the app syncs or closes the file. If a write fails before then, the original stays. Another Android app that tries to edit the file at the same time gets an error and can try again later.
 
-If the drive can't swap two files in one step, Emulatte refuses to replace a file that already contains data. The original stays in place. An Android app that saves only when it closes the file may still report success. If your Mac warns that Android couldn't replace the file, save under a new name in Android. You can still create files, write to empty files and edit files in place.
+If the drive can't swap two files in one step, Emulatte refuses to replace a file that already contains data. The original stays in place. An Android app that saves only when it closes the file may still report success. If your Mac warns that Android couldn't replace the file, save under a new name in Android. You can still create files, write to empty files, append and edit in place.
+
+On exFAT drives, macOS can mark even text files as executable. Emulatte excludes those files and may refuse to create new ones there. If a folder looks empty in Android, try sharing a folder on your Mac's internal drive or [send a copy](Files.md).
 
 If Android disconnects before confirming a replacement or doesn't confirm within a minute, Emulatte stops sharing that folder. Time while your Mac sleeps doesn't count. The new file stays on your Mac even if Android reports a failed save. Check it before saving again. Choose the folder again to resume sharing.
 
