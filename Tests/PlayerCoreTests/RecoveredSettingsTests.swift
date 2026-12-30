@@ -187,13 +187,15 @@ struct RecoveryNoticeTests {
     }
   }
 
-  @Test func recoveringControlsUsesTheProfileLimitAndRollsBackAFailedSave() throws {
+  @Test(arguments: [16, 176, 177, 223])
+  func recoveringControlsUsesTheProfileLimitAndRollsBackAFailedSave(_ length: Int) throws {
     let files = FileManager.default
     let root = files.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
     defer { try? files.removeItem(at: root) }
     try PlayerPaths.privateDirectory(root)
-    let source = root.appending(path: "org.example.game.json")
-    let record = "Controls.org.example.game"
+    let package = "org." + String(repeating: "a", count: length - 4)
+    let source = root.appending(path: package + ".json")
+    let record = "Controls." + package
     let original = Data(repeating: 32, count: (1 << 20) + 1)
     try original.dropLast().write(to: source)
     #expect(try !RecoveredSettings.moveLargeFile(source, record: record, support: root))
@@ -213,6 +215,51 @@ struct RecoveryNoticeTests {
     #expect(copies.count == 1)
     let copy = try #require(copies.first)
     #expect(try Data(contentsOf: copy) == original)
+    #expect(RecoveredSettings.managed(copy) != nil)
+    #expect(copy.lastPathComponent.utf8.count <= 255)
+    #expect(copy.lastPathComponent.hasPrefix(record + "-") == (length <= 176))
+    if length == 223 {
+      #expect(copy.lastPathComponent.hasPrefix("Controls.~885f0b042d7565a1acc26c405fa4f79c-"))
+    }
+  }
+
+  @Test(arguments: [176, 177, 223])
+  func longControlNamesKeepSeparateCopies(_ length: Int) throws {
+    let files = FileManager.default
+    let root = files.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+    defer { try? files.removeItem(at: root) }
+    let prefix = "Controls.org." + String(repeating: "a", count: length - 5)
+    func save(_ value: Any, as record: String) throws -> URL {
+      try #require(RecoveredSettings.preserve(value, record: record, message: "", support: root))
+    }
+    let first = try save(Data([0]), as: prefix + "a")
+    let other = try save(Data([0]), as: prefix + "b")
+    #expect(first.lastPathComponent != other.lastPathComponent)
+    let original = try #require(RecoveredSettings.managed(first))
+    let again = try save(Data([0]), as: prefix + "a")
+    let repeated = try #require(RecoveredSettings.managed(again))
+    #expect(again.lastPathComponent == first.lastPathComponent)
+    #expect(repeated.st_dev == original.st_dev && repeated.st_ino == original.st_ino)
+    #expect(try files.contentsOfDirectory(atPath: RecoveredSettings.folder(in: root).path).count == 2)
+    let plist = try save("damaged", as: prefix + "a")
+    #expect(RecoveredSettings.managed(plist) != nil)
+    for byte in UInt8(1)...3 { _ = try save(Data([byte]), as: prefix + "a") }
+    #expect(try files.contentsOfDirectory(atPath: RecoveredSettings.folder(in: root).path).count == 5)
+    #expect(try Data(contentsOf: other) == Data([0]))
+  }
+
+  @Test func compactControlNamesCannotBeSuppliedAsRecords() throws {
+    let files = FileManager.default
+    let root = files.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+    defer { try? files.removeItem(at: root) }
+    let key = "Controls.~" + String(repeating: "a", count: 32)
+    let tail = "-" + String(repeating: "B", count: 64) + ".json"
+    #expect(!RecoveredSettings.owns(key.dropLast() + tail))
+    #expect(!RecoveredSettings.owns(key.dropLast() + "g" + tail))
+    #expect(!RecoveredSettings.owns(key + "-" + String(repeating: "Ｂ", count: 64) + ".json"))
+    for invalid in [key, "Controls.bad.." + String(repeating: "a", count: 223)] {
+      #expect(RecoveredSettings.preserve(Data([1]), record: invalid, message: "", support: root) == nil)
+    }
   }
 
   @Test func instanceMoveFailuresAppearOnlyInTheSaveError() throws {

@@ -204,14 +204,40 @@ package enum RecoveredSettings {
     return "Check the folder’s permissions in Finder and try again."
   }
 
+  private static let compactControls = "Controls.~"
+  private static let tokenLength = 64
+
+  // A JSON name can fit when its plist counterpart doesn't. Both must rotate together.
+  private static func rotationKey(_ record: String) -> String {
+    guard record.hasPrefix("Controls."),
+      record.utf8.count + tokenLength + "-.plist".utf8.count > NAME_MAX else { return record }
+    // FNV-1a includes the full package and stays stable across launches.
+    var hash: UInt128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d
+    for byte in record.utf8 {
+      hash = (hash ^ UInt128(byte)) &* 0x0000_0000_0100_0000_0000_0000_0000_013b
+    }
+    let hex = String(hash, radix: 16)
+    return compactControls + String(repeating: "0", count: 32 - hex.count) + hex
+  }
+
   static func owns(_ name: String) -> Bool {
     if name.first == "." { return UUID(uuidString: String(name.dropFirst())) != nil }
     guard name.hasSuffix(".json") || name.hasSuffix(".plist") else { return false }
     let stem = (name as NSString).deletingPathExtension
     guard let separator = stem.lastIndex(of: "-") else { return false }
     let token = stem[stem.index(after: separator)...]
-    guard token.count == 64, token.allSatisfy(\.isHexDigit) else { return false }
+    guard token.utf8.count == tokenLength,
+      token.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return false }
     let key = String(stem[..<separator])
+    if key.hasPrefix(compactControls) {
+      let digest = key.dropFirst(compactControls.count)
+      return digest.utf8.count == 32
+        && digest.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+    return knownRecord(key)
+  }
+
+  private static func knownRecord(_ key: String) -> Bool {
     let known = ["runtimeConfiguration", "testRuntimeConfiguration", "launcherApps",
                  LocationChoiceStore.key, HostStateStore.key, InstancePreferences.clipboard,
                  InstancePreferences.notifications]
@@ -266,10 +292,7 @@ package enum RecoveredSettings {
       guard original.st_mode & S_IFMT == S_IFREG, original.st_uid == getuid(),
         original.st_nlink == 1 else { throw POSIXError(.EPERM) }
       let moved = try withFolder(in: support) { directory in
-        let target = destination(directory, record: record, suffix: "json")
-        guard !record.contains("/"), !record.utf8.contains(0), owns(target.lastPathComponent) else {
-          throw CocoaError(.fileWriteInvalidFileName)
-        }
+        let (target, key) = try destination(directory, record: record, suffix: "json")
         let previous = try copies(in: directory)
         let parent = file.deletingLastPathComponent()
         var folder = stat()
@@ -313,7 +336,7 @@ package enum RecoveredSettings {
           warning = " Emulatte couldn’t update the copy’s date or permissions. Check the copy in Finder."
         }
         let bytes = original.st_size > valueBytes ? 0 : Int(original.st_size)
-        prune(previous, record: record, adding: bytes)
+        prune(previous, record: key, adding: bytes)
         return target
       }
       report(moveMessage(for: file) + warning + keepCopy, at: moved, record: record, support: support)
@@ -419,7 +442,7 @@ package enum RecoveredSettings {
       let name = url.lastPathComponent
       guard !name.hasPrefix("."), let info = managed(url),
         let separator = name.lastIndex(of: "-") else { return nil }
-      return Copy(url: url, info: info, record: String(name[..<separator]))
+      return Copy(url: url, info: info, record: rotationKey(String(name[..<separator])))
     }
   }
 
@@ -533,9 +556,15 @@ package enum RecoveredSettings {
     return RemovalPlan(copies: planned, counts: counts, count: count, total: total)
   }
 
-  private static func destination(_ directory: URL, record: String, suffix: String) -> URL {
+  private static func destination(_ directory: URL, record: String, suffix: String) throws -> (URL, String) {
+    guard !record.contains("/"), !record.utf8.contains(0), knownRecord(record) else {
+      throw CocoaError(.fileWriteInvalidFileName)
+    }
     let token = (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "")
-    return directory.appending(component: record + "-" + token + "." + suffix)
+    let tail = "-" + token + "." + suffix
+    let key = rotationKey(record)
+    let stem = record.utf8.count + tail.utf8.count <= NAME_MAX ? record : key
+    return (directory.appending(component: stem + tail), key)
   }
 
   private static func matches(_ url: URL, data: Data) throws -> Bool {
@@ -559,13 +588,10 @@ package enum RecoveredSettings {
     _ data: Data, in directory: URL, record: String, suffix: String, available: (URL) throws -> Int,
     write: (FileHandle, Data) throws -> Void
   ) throws -> (URL, Bool) {
-    let url = destination(directory, record: record, suffix: suffix)
-    guard !record.contains("/"), !record.utf8.contains(0), owns(url.lastPathComponent) else {
-      throw CocoaError(.fileWriteInvalidFileName)
-    }
+    let (url, key) = try destination(directory, record: record, suffix: suffix)
     let previous = try copies(in: directory)
     let candidates = previous.filter {
-      $0.record == record && $0.url.pathExtension == suffix && $0.info.st_size == data.count
+      $0.record == key && $0.url.pathExtension == suffix && $0.info.st_size == data.count
     }
     for old in candidates.sorted(by: Copy.older) {
       if (try? matches(old.url, data: data)) == true { return (old.url, false) }
@@ -585,7 +611,7 @@ package enum RecoveredSettings {
     try handle.close()
     guard try matches(temporary, data: data) else { throw RecoveryError.verification }
     guard link(temporary.path, url.path) == 0 else { throw fileError() }
-    prune(previous, record: record, adding: data.count > valueBytes ? 0 : data.count)
+    prune(previous, record: key, adding: data.count > valueBytes ? 0 : data.count)
     return (url, true)
   }
 }
