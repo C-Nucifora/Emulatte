@@ -161,8 +161,8 @@ Do not half-close a connection during an operation. The guest treats it as a dis
 | `app.settings` | `package`, `display`, optional `page` | none |
 | `app.clear.request` | `package`, `display` | none. A person finishes it in Android. |
 | `settings.open` | `page`, `display` | none |
-| `obb.list` | `package` | `files` as `{name, size}`, `free` |
-| `obb.import` | `package`, `name`, `size`, then raw bytes | none |
+| `obb.list` | `package` | `files` as `{name, size}`, `free`, optional `versionCode` and `updated` |
+| `obb.import` | `package`, `name`, `size`, optional `versionCode` and `updated`, then raw bytes | none |
 | `obb.remove` | `package`, `name` | none |
 | `clipboard.get` | none | `text` |
 | `clipboard.set` | `text` | none |
@@ -512,6 +512,7 @@ If the service still has no access, `obb.list`, `obb.import` and `obb.remove` fa
 | `not_installed` | The package is not installed, or is hidden from the service. |
 | `refused` | The service is not allowed as an install source. Allow it, then restart Android. |
 | `unavailable` | The service is allowed, but its process started without the access. Restart Android. |
+| `app_changed` | The installed app changed during the request or its version differs from the one requested. |
 
 Android 17 makes these checks:
 
@@ -556,8 +557,8 @@ The inspector reads names and sizes only. It does not unpack game data. Loose `.
 
 `GuestClient.install` sends the APKs first. If Android refuses them or the user cancels, no game data is sent. After Android confirms the install, `GuestObb.swift` does this:
 
-1. It calls `obb.list`. If the files cannot all fit in `free`, it stops before the first one.
-2. It sends each file with `obb.import`, streamed from the archive. It holds back the last chunk until the size and checksum match, so a damaged file never replaces a good one.
+1. It calls `obb.list`. If Android reports a `versionCode` that differs from the reviewed APK, the Mac discards the copy receipt and stops. If the files cannot all fit in `free`, it stops before the first one.
+2. It streams each file with `obb.import`, echoing the 64-bit `versionCode` and last update time (`updated`, in milliseconds since the Unix epoch) when available. The guest checks both before writing and again before replacing the old file. A same-version replacement can change the update time. The Mac holds back the last chunk until the size and checksum match.
 3. If a transfer fails or is cancelled, the APKs and the files already copied stay in Android. The Installer page says which file failed and why.
 
 Click **Install Again…** to retry. The retry skips a file only if an earlier try in the same Installer entry copied it and Android still lists it with the same size. A new install replaces every file, because a file from another archive can have the same name and size.
@@ -1408,6 +1409,7 @@ The reply does not wait for provider updates. When a provider [observes the chan
 | `not_installed` | The package is not installed, or Android hides it from the service. It mainly hides apps without a launcher activity that the service did not install. |
 | `refused` | The guest or Android refused the operation. |
 | `aborted` | Android cancelled the installation. |
+| `app_changed` | The app changed during a game data request or no longer matches the requested version. |
 | `cancelled` | The user cancelled the uninstall in Android. |
 | `busy` | Another `clipboard.watch` or accessibility session is already open. From the Mac in a folder share, another handle is replacing the file. |
 | `unsupported` | No activity in the app accepts the offered content. |

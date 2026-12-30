@@ -150,13 +150,21 @@ final class ObbFilesTest {
                 ObbFiles.refuseSharedDirectory(root.resolve("missing"), "org.example.game"));
         System.out.println("ok   a directory spelled in another case belongs to another app");
 
-        ObbFiles.Owner owner = new ObbFiles.Owner(10020, 100);
-        owner.requireSame(new ObbFiles.Owner(10020, 100));
+        ObbFiles.Owner owner = new ObbFiles.Owner(10020, 100, 7, 120);
+        owner.requireSame(new ObbFiles.Owner(10020, 100, 7, 120));
+        owner.requireVersion(7);
+        owner.requireUpdate(120);
+        expectChange(() -> owner.requireVersion(8));
+        expectChange(() -> owner.requireVersion((1L << 32) | 7));
+        expectChange(() -> owner.requireUpdate(121));
         for (ObbFiles.Owner replacement : List.of(
-                new ObbFiles.Owner(10021, 100), new ObbFiles.Owner(10020, 200))) {
+                new ObbFiles.Owner(10021, 100, 7, 120), new ObbFiles.Owner(10020, 200, 7, 120),
+                new ObbFiles.Owner(10020, 100, 8, 120), new ObbFiles.Owner(10020, 100, 7, 121),
+                new ObbFiles.Owner(10020, 100, (1L << 32) | 7, 120))) {
             Wire.AccessCheck changed = () -> owner.requireSame(replacement);
-            expect(RequestException.class, () -> ObbFiles.remove(target, changed));
-            expect(RequestException.class, () -> ObbFiles.receive(target, bytes(), 3, 0, ALLOW, changed));
+            expectChange(() -> ObbFiles.remove(target, changed));
+            expectChange(() -> ObbFiles.receive(target, new ByteArrayInputStream(new byte[] {4, 5, 6}),
+                    3, 0, ALLOW, changed));
             checkPublished(target);
         }
         System.out.println("ok   an app change cancels OBB removal and publication");
@@ -193,6 +201,15 @@ final class ObbFilesTest {
 
     private interface Body {
         void run() throws Exception;
+    }
+
+    private static void expectChange(Body body) throws Exception {
+        try {
+            body.run();
+            throw new AssertionError("Accepted game data for a different app");
+        } catch (RequestException expected) {
+            check("app_changed".equals(expected.getCode()));
+        }
     }
 
     private static void expect(Class<? extends Exception> type, Body body) throws Exception {

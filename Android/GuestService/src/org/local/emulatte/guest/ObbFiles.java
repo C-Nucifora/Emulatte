@@ -30,12 +30,29 @@ final class ObbFiles {
     /** Temporary files that a transfer in this process still owns. */
     private static final Set<String> RECEIVING = ConcurrentHashMap.newKeySet();
 
-    // Android can reuse the UID after an uninstall and reinstall.
-    record Owner(int uid, long installed) {
+    // Reinstalls can reuse the UID. Updates keep both the UID and the first install time.
+    record Owner(int uid, long installed, long versionCode, long updated) {
         void requireSame(Owner current) throws RequestException {
             if (!equals(current)) {
-                throw new RequestException("The app changed during the request.");
+                throw changed();
             }
+        }
+
+        void requireVersion(long expected) throws RequestException {
+            if (versionCode != expected) {
+                throw changed();
+            }
+        }
+
+        // Android can replace an APK without changing the version code.
+        void requireUpdate(long expected) throws RequestException {
+            if (updated != expected) {
+                throw changed();
+            }
+        }
+
+        private static RequestException changed() {
+            return new RequestException("The app changed during the request.", "app_changed");
         }
     }
 

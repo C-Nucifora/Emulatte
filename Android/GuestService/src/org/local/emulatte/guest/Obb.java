@@ -71,6 +71,8 @@ final class Obb {
     static void list(Context context, JSONObject request, JsonWriter json)
             throws RequestException, IOException {
         Folder expansion = directory(context, request);
+        json.name("versionCode").value(expansion.owner().versionCode());
+        json.name("updated").value(expansion.owner().updated());
         json.name("files").beginArray();
         ObbFiles.list(expansion.path(), (name, size) -> json.beginObject()
                 .name("name").value(name).name("size").value(size).endObject());
@@ -91,6 +93,12 @@ final class Obb {
     static void receive(Context context, JSONObject request, FileInputStream in)
             throws RequestException, IOException {
         Folder expansion = directory(context, request);
+        if (request.has("versionCode")) {
+            expansion.owner().requireVersion(RequestHandler.requireInteger(request, "versionCode"));
+        }
+        if (request.has("updated")) {
+            expansion.owner().requireUpdate(RequestHandler.requireInteger(request, "updated"));
+        }
         Path directory = expansion.path();
         Path target = ObbFiles.destination(directory, RequestHandler.requireString(request, "name"));
         long size = RequestHandler.requireInteger(request, "size");
@@ -170,7 +178,8 @@ final class Obb {
         try {
             PackageInfo info = context.getPackageManager().getPackageInfo(packageName,
                     PackageManager.PackageInfoFlags.of(0));
-            return new ObbFiles.Owner(info.applicationInfo.uid, info.firstInstallTime);
+            return new ObbFiles.Owner(info.applicationInfo.uid, info.firstInstallTime,
+                    info.getLongVersionCode(), info.lastUpdateTime);
         } catch (PackageManager.NameNotFoundException ignored) {
             // Hidden packages are unavailable too.
         }
