@@ -85,36 +85,75 @@ def frequency(samples):
     return RATE * (len(crossings) - 1) / (crossings[-1] - crossings[0])
 
 
+def opening_continuity(samples, edge, gap):
+    """A missing or repeated period shifts a 1 kHz tone relative to its preceding cycle."""
+    cycle = RATE // 1000
+    # The first quiet window can start several milliseconds into the silence.
+    end = next(i for i in range(gap * cycle - 1, 0, -1) if abs(samples[i]) > 256)
+    recovery = None
+    for i in range(cycle, end + 1):
+        if abs(samples[i] - samples[i - cycle]) <= PEAK * 0.08:
+            continue
+        # A cycle straddling the marker has two different amplitudes.
+        if edge <= i < edge + cycle:
+            continue
+        if recovery is None:
+            # Measure the grace from the marker so a clipped onset cannot move it.
+            check(i + 1 >= edge + 1100 * cycle, "Opening tone discontinuity before recovery")
+            recovery = i
+        # One cut changes at most one cycle of adjacent-cycle comparisons.
+        check(i - recovery < cycle, "Repeated or extended opening tone discontinuity")
+    return recovery
+
+
 def opening(capture, request):
     first = capture.index(request)
-    left, right = capture.channels
-    # Locate the first signal above the silent lead-in, including a partial period.
-    onset = next((i for i in range(capture.frames[first], len(left)) if abs(left[i]) > 256), None)
-    check(onset is not None, "No opening tone")
-    packet = bisect_left(capture.frames, onset + 1) - 1
-    delay = (capture.times[packet] - request) / 1e6
-    check(delay <= 2000, f"First tone took {delay:.1f} ms")
     ms = RATE // 1000
-    for channel in (left, right):
+    starts, gaps, cuts = [], [], []
+    delay = 0
+    for channel in capture.channels:
+        onset = next((i for i in range(capture.frames[first], len(channel)) if abs(channel[i]) > 256), None)
+        check(onset is not None, "No opening tone")
+        starts.append(onset)
+        packet = bisect_left(capture.frames, onset + 1) - 1
+        delay = max(delay, (capture.times[packet] - request) / 1e6)
+        check(delay <= 2000, f"First tone took {delay:.1f} ms")
         data = channel[onset:onset + 3200 * ms]
         check(len(data) == 3200 * ms, "Incomplete opening")
-        edge = next((i for i, n in enumerate(data) if abs(n) > 3000), None)
-        check(edge is not None and abs(edge - 100 * ms) <= 8 * ms, "Opening marker cut or repeated")
+        # Find the gain change relative to the preceding cycle. Measuring
+        # the first peak alone can reject an exact 108 ms marker.
+        high = next((i for i, n in enumerate(data) if abs(n) > 3000), None)
+        check(high is not None and high >= ms, "Opening marker cut or repeated")
+        edge = next((i for i in range(max(ms, high - ms // 2), high + 1)
+                     if abs(data[i] - data[i - ms]) > 256), high)
+        check(abs(edge - 100 * ms) <= 8 * ms, "Opening marker cut or repeated")
         level(data[25 * ms:85 * ms], 0.5, "opening marker")
         level(data[200 * ms:1200 * ms], 1, "opening")
         hz = frequency(data[200 * ms:1200 * ms])
         check(abs(hz - 1000) <= 1, f"Opening frequency {hz:.2f} Hz")
-        # Startup recovery may skip part of the sustained note after 1.2 s.
+        last = bisect_left(capture.frames, onset + 1200 * ms) - 1
+        check(all(capture.times[i + 1] - capture.times[i] <= SECOND // 10 for i in range(packet, last)),
+              "More than 100 ms between opening tone submissions")
+        # Skipping 29 periods of 1024 frames leaves 1381 ms of tone.
+        # Allow for 8 ms of marker loss and round up to a whole 5 ms window.
         quiet = [i for i in range(1300, 2700, 5)
                  if max(map(abs, data[i * ms:(i + 5) * ms])) < 64]
-        check(quiet and 1390 <= quiet[0] <= 2010
+        check(quiet and 1375 <= quiet[0] <= 2010
               and 485 <= quiet[-1] + 5 - quiet[0] <= 510
               and len(quiet) * 5 == quiet[-1] + 5 - quiet[0], "Missing or interrupted half-second gap")
+        gaps.append(onset + quiet[0] * ms)
+        cut = opening_continuity(data, edge, quiet[0])
+        if cut is not None:
+            cuts.append(onset + cut)
         sweep = quiet[-1] + 5
         for at in (50, 250, 450):
             band = data[(sweep + at - 20) * ms:(sweep + at + 20) * ms]
             measured = frequency(band)
             check(abs(measured - (500 + 4 * at)) < 40, f"Bad sweep at {at} ms: {measured:.1f} Hz")
+    check(abs(starts[0] - starts[1]) <= 8 * ms, "Opening markers disagree between channels")
+    check(abs(gaps[0] - gaps[1]) <= 5 * ms, "Opening gaps disagree between channels")
+    check(not cuts or len(cuts) == 2 and abs(cuts[0] - cuts[1]) <= ms,
+          "Opening recovery differs between channels")
     return dict(start_ms=round(delay, 3), marker_ms=round(edge / ms, 3), opening_hz=round(hz, 3),
                 gap_ms=len(quiet) * 5)
 

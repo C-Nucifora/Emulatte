@@ -239,6 +239,89 @@ class SpeakerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "frequency"):
             opening(capture, SECOND)
 
+    def opening_capture(self):
+        capture = Capture(self.path)
+        # Limit copies to the fixture opening when trying several damaged periods.
+        capture.channels = tuple(c[:5 * RATE] for c in capture.channels)
+        return capture
+
+    def test_marker_at_the_late_boundary(self):
+        capture = self.opening_capture()
+        marker = tone(1000, 2048)
+        for elapsed in (108, 109):
+            end = elapsed * (RATE // 1000)
+            for channel in capture.channels:
+                channel[RATE:RATE + end] = marker[:end]
+            if elapsed == 108:
+                self.assertEqual(opening(capture, SECOND)["marker_ms"], 108)
+            else:
+                with self.assertRaisesRegex(ValueError, "marker"):
+                    opening(capture, SECOND)
+
+    def test_lost_marker_on_either_channel(self):
+        for side in (0, 1):
+            with self.subTest(side=side):
+                capture = self.opening_capture()
+                capture.channels[side][RATE:RATE + 1024] = array("h", [0]) * 1024
+                with self.assertRaisesRegex(ValueError, "marker"):
+                    opening(capture, SECOND)
+
+    def test_missing_repeated_and_silent_opening_periods(self):
+        for period in (2, 7, 53):
+            for fault in ("missing", "repeat", "silent"):
+                with self.subTest(period=period, fault=fault):
+                    capture = self.opening_capture()
+                    at = RATE + period * 1024
+                    for signal in capture.channels:
+                        if fault == "missing":
+                            del signal[at:at + 1024]
+                        elif fault == "repeat":
+                            signal[at:at + 1024] = signal[at - 1024:at]
+                        else:
+                            signal[at:at + 1024] = array("h", [0]) * 1024
+                    with self.assertRaises(ValueError):
+                        opening(capture, SECOND)
+
+    def test_opening_submission_interval(self):
+        capture = self.opening_capture()
+        # Keep the samples intact but delay every submission after the seventh.
+        packet = next(i for i, frame in enumerate(capture.frames) if frame >= RATE + 7 * 1024)
+        for i in range(packet, len(capture.times)):
+            capture.times[i] += 150_000_000
+        with self.assertRaisesRegex(ValueError, "100 ms"):
+            opening(capture, SECOND)
+
+    def test_one_recovery_cut_after_the_grace_period(self):
+        for periods, clipped in ((28, 0), (29, 0), (29, 384)):
+            with self.subTest(periods=periods, clipped=clipped):
+                capture = self.opening_capture()
+                for signal in capture.channels:
+                    signal[RATE:RATE + clipped] = array("h", [0]) * clipped
+                    del signal[RATE + 60 * 1024:RATE + (60 + periods) * 1024]
+                result = opening(capture, SECOND)
+                self.assertTrue(485 <= result["gap_ms"] <= 510)
+
+    def test_early_repeated_or_one_sided_recovery(self):
+        for fault in ("early", "twice", "right only", "too long", "staggered"):
+            with self.subTest(fault=fault):
+                capture = self.opening_capture()
+                for side, signal in enumerate(capture.channels):
+                    if fault == "early":
+                        del signal[RATE + 55 * 1024:RATE + 63 * 1024]
+                    elif fault == "twice":
+                        del signal[RATE + 78 * 1024:RATE + 86 * 1024]
+                        del signal[RATE + 60 * 1024:RATE + 68 * 1024]
+                    elif fault == "staggered":
+                        at = RATE + (60 + side) * 1024
+                        del signal[at:at + 8 * 1024]
+                    elif fault == "too long":
+                        del signal[RATE + 60 * 1024:RATE + 90 * 1024]
+                    elif side == 1:
+                        # A whole number of cycles hides the phase change.
+                        del signal[RATE + 60 * 1024:RATE + 87 * 1024]
+                with self.assertRaises(ValueError):
+                    opening(capture, SECOND)
+
     def test_wrong_gain_and_one_nonzero_muted_sample(self):
         for key, shifted in (("half", 8), ("mute", 12)):
             events = dict(self.events, **{key: (1 + shifted) * SECOND})

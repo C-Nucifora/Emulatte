@@ -280,6 +280,16 @@ The files may contain any guest audio played during this run.
 | Gain and mute | At 6, 8, 10, 12 and 14 seconds request half, quarter, mute, unmute and unity. Check a second on both channels starting 500 ms after each reply. Mute must yield all zeroes. Unmute must restore quarter level |
 | Steady tone | Starting two seconds after the final reply, compare 60 seconds of 997 Hz against one phase and amplitude fit per channel. A missing or repeated 1,024-frame period changes phase. Fail on a sample error above 8% of peak or over 100 ms between submissions |
 
+The opening check compares adjacent cycles of the 1 kHz note in each
+channel. It ignores the marker's change in level. The 8% peak error and
+100 ms submission limits also apply during the first 1.2 seconds. After
+that the engine can skip queued sound once to catch up. A cut of 29
+periods leaves about 1,381 ms of tone. With up to 8 ms of marker loss,
+the first complete 5 ms window of silence can start at 1,375 ms.
+The two channels must start within 8 ms of each other, reach the gap
+within 5 ms and show any detectable cut within one cycle of each other.
+A cut that removes whole cycles can leave the phase unchanged.
+
 Levels use RMS relative to a sine with peak 4,096. Expect 0, −6.02 and
 −12.04 dB at gains 1, 0.5 and 0.25. The ±0.5 dB allowance covers rounding
 and small mixer changes, well below the 6 dB steps. The pitch check allows
