@@ -218,22 +218,23 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
   private func openPanel(
     through service: String, of record: SessionRecord
   ) async throws -> DisplayLease {
-    try await links.start(
+    let (lease, link) = try await links.start(
       open: { try await openLink(to: service, of: record, id: $0) },
       panel: { link in
         let lease = try await Self.takeLease(of: record) { try await link.occupiedPanels() }
         // The manager finds the panel by the lock, so it has to come first.
         try await link.request(.panel)
-        return lease
+        return (lease, link)
       },
       canRetry: {
-        sessionRoute = nil
         // Android has stopped, and that is why. Then this quits as it always does.
         guard SessionRecord.current()?.id == record.id else {
           quit()
           throw CancellationError()
         }
       })
+    sessionRoute = SessionRoutes.Registration(.passed(link), for: record.id.uuidString)
+    return lease
   }
 
   /// Asks the manager for this launcher's own way to Android.
@@ -270,7 +271,6 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         self.quit()
       }
     }
-    sessionRoute = SessionRoutes.Registration(.passed(link), for: session.uuidString)
     return link
   }
 

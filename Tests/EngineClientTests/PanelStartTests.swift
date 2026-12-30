@@ -159,4 +159,118 @@ struct LauncherLinkHolderTests {
     #expect(closed == 0)
     #expect(links.link != nil)
   }
+
+  @Test func aLinkThatArrivesAfterCloseGetsNoPanel() async throws {
+    let panels = WindowPanels<UUID> { _ in }
+    var closed: [UUID] = []
+    let links = LauncherLinkHolder<Link> { closed.append($0.id) }
+    var asked: UUID?
+    await #expect(throws: CancellationError.self) {
+      _ = try await links.start(
+        open: { id in
+          asked = id
+          await panels.add(id)
+          // The launcher closes before it hears that the manager accepted its link.
+          links.close()
+          return Link(id)
+        },
+        panel: { try await panels.fix(4, for: $0.id) }, canRetry: {})
+    }
+    let id = try #require(asked)
+    #expect(await panels.lease(of: id) == nil)
+    #expect(links.link == nil)
+    #expect(closed == [id])
+  }
+
+  @Test(arguments: [
+    nil, EngineError.disconnected, .closed,
+    .connectionRefused(result: LinkRefusal.noPanel.rawValue),
+  ])
+  func aLatePanelAnswerCannotUndoAReopen(_ error: EngineError?) async throws {
+    var closed: [UUID] = []
+    let links = LauncherLinkHolder<Link> { closed.append($0.id) }
+    var old: UUID?
+    var replacement: Link?
+    await #expect(throws: CancellationError.self) {
+      try await links.start(
+        open: { Link($0) },
+        panel: { link in
+          old = link.id
+          links.close()
+          replacement = try await links.start(open: { Link($0) }, panel: { $0 }, canRetry: {})
+          if let error { throw error }
+        },
+        canRetry: {
+          Issue.record("Retried a closed link.")
+          throw CancellationError()
+        })
+    }
+    let current = try #require(replacement)
+    #expect(links.link === current)
+    #expect(links.endsLauncher(current.id))
+    let first = try #require(old)
+    #expect(closed == [first])
+  }
+
+  @Test func closingDuringRetryStopsTheSecondRequest() async {
+    var attempts = 0
+    let links = LauncherLinkHolder<Link> { _ in }
+    await #expect(throws: CancellationError.self) {
+      try await links.start(
+        open: { _ in
+          attempts += 1
+          throw EngineError.disconnected
+        }, panel: { _ in }, canRetry: { links.close() })
+    }
+    #expect(attempts == 1)
+  }
+
+  @Test(arguments: [true, false])
+  func reopeningWhileWaitingForTheFirstLink(disconnects: Bool) async throws {
+    var closed: [UUID] = []
+    let links = LauncherLinkHolder<Link> { closed.append($0.id) }
+    var old: UUID?
+    var replacement: Link?
+    await #expect(throws: CancellationError.self) {
+      try await links.start(
+        open: { id in
+          old = id
+          replacement = try await links.start(open: { Link($0) }, panel: { $0 }, canRetry: {})
+          if disconnects { throw EngineError.disconnected }
+          return Link(id)
+        },
+        panel: { _ in Issue.record("Requested a panel for the old link.") },
+        canRetry: { throw CancellationError() })
+    }
+    let current = try #require(replacement)
+    let first = try #require(old)
+    #expect(links.link === current)
+    #expect(links.endsLauncher(current.id))
+    #expect(closed == (disconnects ? [] : [first]))
+  }
+
+  @Test(arguments: [true, false])
+  func cancellationClosesOnlyThePendingLink(whileOpening: Bool) async {
+    var closed: [UUID] = []
+    var requested: [UUID] = []
+    var panels = 0
+    let links = LauncherLinkHolder<Link> { closed.append($0.id) }
+    let pending = Task {
+      try await links.start(
+        open: { id in
+          requested.append(id)
+          if whileOpening { withUnsafeCurrentTask { $0?.cancel() } }
+          return Link(id)
+        },
+        panel: { _ in
+          panels += 1
+          withUnsafeCurrentTask { $0?.cancel() }
+        }, canRetry: { Issue.record("Retried a cancelled start.") })
+    }
+    await #expect(throws: CancellationError.self) { try await pending.value }
+    #expect(requested.count == 1)
+    #expect(closed == requested)
+    #expect(panels == (whileOpening ? 0 : 1))
+    #expect(links.link == nil)
+  }
 }

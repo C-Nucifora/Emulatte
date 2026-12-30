@@ -43,20 +43,44 @@ public final class LauncherLinkHolder<Link: AnyObject> {
     panel: (Link) async throws -> Panel,
     canRetry: () throws -> Void
   ) async throws -> Panel {
-    defer { opensAgain = false }
-    return try await PanelStart.run(
-      open: { isLast in
-        opensAgain = !isLast
-        let new = UUID()
-        id = new
-        let opened = try await open(new)
-        link = opened
-        return opened
-      }, panel: panel,
-      reset: {
-        close()
-        try canRetry()
-      })
+    try Task.checkCancellation()
+    close()
+    var attempt = UUID()
+    id = attempt
+    // The launcher can close and reopen while either request is in flight.
+    func checkAttempt() throws {
+      guard id == attempt else { throw CancellationError() }
+      try Task.checkCancellation()
+    }
+    do {
+      let result = try await PanelStart.run(
+        open: { isLast in
+          try checkAttempt()
+          opensAgain = !isLast
+          let opened = try await open(attempt)
+          guard id == attempt, !Task.isCancelled else {
+            closeLink(opened)
+            throw CancellationError()
+          }
+          link = opened
+          return opened
+        }, panel: panel,
+        reset: {
+          try checkAttempt()
+          close()
+          attempt = UUID()
+          id = attempt
+          try canRetry()
+        })
+      try checkAttempt()
+      opensAgain = false
+      return result
+    } catch {
+      guard id == attempt else { throw CancellationError() }
+      close()
+      try Task.checkCancellation()
+      throw error
+    }
   }
 
   /// Whether the launcher has to quit because the manager has closed this link. Not for one
