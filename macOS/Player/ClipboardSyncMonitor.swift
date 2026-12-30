@@ -75,8 +75,8 @@ final class ClipboardSyncMonitor: NSObject {
     start()
   }
 
-  func skipCurrentChange() {
-    let count = NSPasteboard.general.changeCount
+  func skipChange(_ count: Int) {
+    guard NSPasteboard.general.changeCount == count else { return }
     _ = reports.shouldReport(count, fromAndroid: true)
     report?(Report(count: count, isFromAndroid: true))
   }

@@ -23,10 +23,20 @@ enum TextTransfer {
       && GuestClipboardChanges.allowsText(types: item.types.map(\.rawValue))
   }
 
+  // Another app can take ownership before writeObjects returns.
+  static func writeToMac(_ text: String, board: NSPasteboard) throws -> Int {
+    let item = try androidItem(text)
+    let count = board.prepareForNewContents(with: .currentHostOnly)
+    guard board.writeObjects([item]) else {
+      throw PlayerError("The Mac clipboard could not accept the text.")
+    }
+    return count
+  }
+
   static func copy(
     to destination: InputView.ClipboardDestination, using guest: GuestClient,
     board: NSPasteboard, isCurrent: @MainActor () -> Bool
-  ) async throws {
+  ) async throws -> Int? {
     guard !Task.isCancelled, isCurrent() else { throw CancellationError() }
     let original = board.changeCount
     switch destination {
@@ -46,15 +56,12 @@ enum TextTransfer {
       }
       try validate()
       try await guest.setClipboardText(text, validate: validate)
+      return nil
     case .mac:
       let text = try await guest.clipboardText()
       guard !Task.isCancelled, isCurrent() else { throw CancellationError() }
       guard board.changeCount == original else { throw changed }
-      let item = try androidItem(text)
-      board.prepareForNewContents(with: .currentHostOnly)
-      guard board.writeObjects([item]) else {
-        throw PlayerError("The Mac clipboard could not accept the text.")
-      }
+      return try writeToMac(text, board: board)
     }
   }
 

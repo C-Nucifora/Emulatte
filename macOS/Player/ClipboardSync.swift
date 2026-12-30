@@ -145,9 +145,7 @@ final class ClipboardSync: NSObject, ObservableObject {
     case .changed(_, let text):
       frontChanged()
       guard gate.accepts() else { return }
-      let board = NSPasteboard.general
-      board.prepareForNewContents(with: .currentHostOnly)
-      if board.setString(text, forType: .string) { fromAndroid(board.changeCount) }
+      if let count = try? TextTransfer.writeToMac(text, board: .general) { fromAndroid(count) }
     case .disconnected:
       stopMonitoring()
     }
@@ -182,15 +180,14 @@ final class ClipboardSync: NSObject, ObservableObject {
 
   private func handle(_ report: ClipboardSyncMonitor.Report, from pid: pid_t) {
     if report.isFromAndroid {
-      if reads.isWatching, NSPasteboard.general.changeCount == report.count {
-        fromAndroid(report.count)
-      }
+      fromAndroid(report.count)
     } else {
       forward(report.count, from: pid)
     }
   }
 
   private func fromAndroid(_ count: Int) {
+    guard reads.isWatching, NSPasteboard.general.changeCount == count else { return }
     nextReport = nil
     send?.cancel()
     changes.reset(to: count)

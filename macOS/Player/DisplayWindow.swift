@@ -740,11 +740,13 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     clipboardTask = Task { [weak self] in
       defer { self?.clipboardTask = nil }
       do {
-        try await TextTransfer.copy(to: destination, using: record.guest, board: .general) {
+        let count = try await TextTransfer.copy(
+          to: destination, using: record.guest, board: .general
+        ) {
           [weak self] in
           self?.input.isFocusedForTyping == true && SessionRecord.current()?.id == record.id
         }
-        if case .mac = destination { ClipboardSyncMonitor.shared.skipCurrentChange() }
+        if let count { ClipboardSyncMonitor.shared.skipChange(count) }
       } catch is CancellationError {
         return
       } catch {
