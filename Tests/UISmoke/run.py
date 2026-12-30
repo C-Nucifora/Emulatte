@@ -42,6 +42,13 @@ def check(condition, message):
         raise RuntimeError(message)
 
 
+def display_ready(shown):
+    # DisplayWindow.updateMessage can show a connection error over the last frame.
+    blocked = ("Waiting for", "Opening ", "Unlock Android", "Android is paused",
+               "Android hasn’t opened a display for ", "This window lost its connection to Android")
+    return not any(text.startswith(blocked) or "trying again" in text for text in shown)
+
+
 def window_history(events, reopening):
     """Show the current boot's events in engine.jsonl line order."""
     order = []
@@ -493,8 +500,7 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
         if not visible(label, row):
             return False
         shown = json.loads(tool("window-texts", row["pid"], label))
-        return not any(text.startswith(("Waiting for", "Opening ", "Unlock Android", "Android is paused"))
-                       or "trying again" in text for text in shown)
+        return display_ready(shown)
 
     def presented(label):
         # Hiding a ring-backed window clears the input size, even though its old
