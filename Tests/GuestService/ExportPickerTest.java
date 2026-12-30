@@ -8,6 +8,7 @@ import android.net.Uri;
 import android.os.Looper;
 
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 
 /** Hold the connection thread's callbacks while Android replaces the picker activity. */
@@ -107,12 +108,61 @@ final class ExportPickerTest {
         mainCallback(next.request::close).run();
     }
 
+    private void moveDenied() throws Exception {
+        task.moveDenied = true;
+        select(activity);
+        check(result.isDone());
+        try {
+            result.get();
+            throw new AssertionError("offered a file or reported cancellation");
+        } catch (ExecutionException e) {
+            check(e.getCause() instanceof RequestException);
+        }
+        mainCallback(request::close).run();
+        check(activity.isFinishing() && !task.moved);
+    }
+
+    private void childFinishFails() throws Exception {
+        task.childFinishFails = true;
+        mainCallback(request::close).run();
+        check(task.removed);
+    }
+
+    private void resumeAfterClose() throws Exception {
+        chooseFile();
+        activity.resume();
+        check(!task.removed && !activity.isFinishing());
+        task.finishDenied = true;
+        mainCallback(request::close).run();
+        Looper.drain();
+        check(!task.removed && task.finishCalls == 2);
+        task.finishDenied = false;
+        activity.resume();
+        check(task.removed && FILE.equals(result.get()));
+    }
+
+    private void recreateAfterClose() throws Exception {
+        activity.onDestroy();
+        task.finishDenied = true;
+        mainCallback(request::close).run();
+        Looper.drain();
+        create();
+        check(!activity.isFinishing());
+        task.finishDenied = false;
+        activity.resume();
+        check(task.removed && result.get() == null);
+    }
+
     public static void main(String[] args) throws Exception {
         new ExportPickerTest().dropped();
         new ExportPickerTest().lateResult();
         new ExportPickerTest().recreated(false);
         new ExportPickerTest().recreated(true);
         new ExportPickerTest().disconnectedSavePanel();
+        new ExportPickerTest().moveDenied();
+        new ExportPickerTest().childFinishFails();
+        new ExportPickerTest().resumeAfterClose();
+        new ExportPickerTest().recreateAfterClose();
         System.out.println("ok   export picker cancellation, recreation and save panel cleanup");
     }
 

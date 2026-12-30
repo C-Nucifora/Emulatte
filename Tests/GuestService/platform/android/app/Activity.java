@@ -13,6 +13,8 @@ public class Activity extends Context {
     private boolean finishing;
 
     protected void onCreate(Bundle state) {}
+    protected void onResume() {}
+    public void resume() { onResume(); }
     protected void onDestroy() {}
     protected void onActivityResult(int request, int result, Intent data) {}
     public Intent getIntent() { return intent; }
@@ -21,9 +23,18 @@ public class Activity extends Context {
     public boolean isChangingConfigurations() { return false; }
     public boolean isFinishing() { return finishing; }
     public void finish() { finishing = true; }
-    public void finishActivity(int request) {}
-    public void finishAndRemoveTask() { finish(); task.removed = true; }
-    public boolean moveTaskToBack(boolean nonRoot) { task.moved = true; return true; }
+    public void finishActivity(int request) {
+        if (task.childFinishFails) throw new IllegalStateException();
+    }
+    public void finishAndRemoveTask() {
+        if (ActivityClient.getInstance().finishActivity(task, RESULT_CANCELED, null,
+                FINISH_TASK_WITH_ROOT_ACTIVITY)) finish();
+    }
+    public boolean moveTaskToBack(boolean nonRoot) {
+        if (task.moveDenied) return false;
+        task.moved = true;
+        return true;
+    }
     public void startActivityForResult(Intent picker, int request, Bundle options) {
         if (task.requestCode != -1) throw new AssertionError("picker launched twice");
         task.requestCode = request;

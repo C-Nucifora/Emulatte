@@ -6,8 +6,9 @@ import android.os.IBinder;
 public class ActivityClient {
     /** Android keeps the token while replacing the activity instance. */
     public static class Task implements IBinder {
-        public int requestCode = -1;
+        public int requestCode = -1, finishCalls;
         public boolean removed, moved, unavailable;
+        public boolean moveDenied, childFinishFails, finishDenied;
     }
 
     private static final ActivityClient INSTANCE = new ActivityClient();
@@ -25,7 +26,10 @@ public class ActivityClient {
 
     public boolean finishActivity(IBinder token, int result, Intent data, int mode) {
         if (mode != Activity.FINISH_TASK_WITH_ROOT_ACTIVITY) throw new AssertionError();
-        task(token).removed = true;
+        Task target = task(token);
+        target.finishCalls++;
+        if (target.finishDenied) return false;
+        target.removed = true;
         return true;
     }
 }

@@ -91,21 +91,34 @@ public final class ExportPickerActivity extends Activity {
         }
 
         private boolean finishPicker() {
+            if (mActivity != null) {
+                return mActivity.finishExportTask();
+            }
+            // Like finishAndRemoveTask(), using the discarded instance's activity record.
+            Detached task = mDetached;
             try {
-                if (mActivity == null) {
-                    // Like finishAndRemoveTask(), using the discarded instance's activity record.
-                    Detached task = mDetached;
-                    return task == null || ActivityClient.getInstance().finishActivity(
-                            task.token(), RESULT_CANCELED, null, FINISH_TASK_WITH_ROOT_ACTIVITY);
-                }
-                if (!mActivity.isFinishing()) {
-                    mActivity.finishActivity(PICK_FILE);
-                    mActivity.finishAndRemoveTask();
-                }
-                return mActivity.isFinishing();
+                return task == null || ActivityClient.getInstance().finishActivity(
+                        task.token(), RESULT_CANCELED, null, FINISH_TASK_WITH_ROOT_ACTIVITY);
             } catch (RuntimeException ignored) {
                 return false;
             }
+        }
+    }
+
+    private boolean finishExportTask() {
+        if (isFinishing()) {
+            return true;
+        }
+        try {
+            finishActivity(PICK_FILE);
+        } catch (RuntimeException ignored) {
+            // Removing the root can still close the whole task.
+        }
+        try {
+            finishAndRemoveTask();
+            return isFinishing();
+        } catch (RuntimeException ignored) {
+            return false;
         }
     }
 
@@ -120,7 +133,7 @@ public final class ExportPickerActivity extends Activity {
         mRequest = id == null ? null : REQUESTS.get(id);
         if (mRequest == null) {
             // The host disconnected or the process restarted. Never replay a stale selection.
-            finishAndRemoveTask();
+            finishExportTask();
             return;
         }
         mRequest.mDetached = null;
@@ -149,6 +162,16 @@ public final class ExportPickerActivity extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        // A closed picker can resume after Android refused to finish it. A completed
+        // selection alone still needs its grant while the Mac chooses a destination.
+        if (mRequest == null || (mRequest.mActivity == this && !REQUESTS.containsKey(mRequest.mId))) {
+            finishExportTask();
+        }
+    }
+
+    @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode != PICK_FILE || mRequest == null || mRequest.mActivity != this
@@ -171,7 +194,10 @@ public final class ExportPickerActivity extends Activity {
                 return;
             }
             // Keep the grant alive without covering the previous app during the save panel.
-            moveTaskToBack(true);
+            if (!moveTaskToBack(true)) {
+                fail();
+                return;
+            }
             mRequest.mResult.complete(uri);
         } catch (RuntimeException e) {
             fail();
