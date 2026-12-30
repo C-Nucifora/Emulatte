@@ -148,9 +148,30 @@ class StarterTests(unittest.TestCase):
             process = self.start()
             self.ask("control.sock")
             process.send_signal(number)
-            output, _ = process.communicate(timeout=20)
-            self.assertEqual(process.returncode, 7)
+            output, errors = process.communicate(timeout=20)
+            self.assertEqual(process.returncode, 7, errors)
             self.assertIn("closed", output)
+
+    def test_stop_with_an_unread_engine_reply(self):
+        # Stop just as the first reply arrives, before the starter reads it.
+        script = """
+import os, signal, socket
+import engine_starter
+
+def interrupt(channel):
+    channel.socket.recv(1, socket.MSG_PEEK)
+    os.kill(os.getpid(), signal.SIGTERM)
+
+engine_starter.Channel.answer = interrupt
+engine_starter.main()
+"""
+        result = subprocess.run(
+            [sys.executable, "-B", "-c", script, "--", self.engine, "cuttlefish", "--runtime", self.runtime],
+            cwd=HERE, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            timeout=20, text=True)
+        self.assertEqual(result.returncode, 7, result.stderr)
+        self.assertIn("closed", result.stdout)
+        self.assertEqual(list(self.runtime.iterdir()), [])
 
     def test_what_it_refuses(self):
         for display in ("0", "16", "255"):

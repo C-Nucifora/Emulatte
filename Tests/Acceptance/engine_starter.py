@@ -111,12 +111,20 @@ def run(command, windows):
     except (KeyboardInterrupt, ConnectionError, BrokenPipeError):
         pass
     finally:
-        channel.socket.close()
-        for listener, _ in listeners:
-            listener.close()
-        for path in paths:
-            path.unlink(missing_ok=True)
-    return engine.wait()
+        with channel.socket:
+            # A signal can interrupt the wait for the engine's reply. Closing
+            # with that reply unread resets the socket on Linux. Send EOF
+            # and leave room for the one outstanding answer until it exits.
+            try:
+                channel.socket.shutdown(socket.SHUT_WR)
+            except OSError:
+                channel.socket.close()
+            for listener, _ in listeners:
+                listener.close()
+            for path in paths:
+                path.unlink(missing_ok=True)
+            status = engine.wait()
+    return status
 
 
 def main():
