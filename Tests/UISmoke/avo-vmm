@@ -545,6 +545,32 @@ def disk_number(text):
     return int(text)
 
 
+def hold_until_quit(instance, trace):
+    """Only a cancellation, not the state timeout, earns a receipt."""
+    gate = Path(trace + ".hold-quit")
+    if not gate.exists():
+        return
+    with gate.open() as held:
+        if not instance.samefile(held.read()):
+            return
+
+        def record(event):
+            with open(trace + ".quit", "a") as log:
+                print(json.dumps(dict(event=event, pid=os.getpid(), manager=os.getppid(),
+                                      instance=str(instance))), file=log)
+
+        def cancelled(*_):
+            record("cancelled")
+            raise SystemExit(0)
+
+        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+        signal.signal(signal.SIGTERM, cancelled)
+        record("waiting")
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
+        fcntl.flock(held, fcntl.LOCK_SH)
+        raise SystemExit("The driver released the state check before Quit cancelled it")
+
+
 def removal_state(instance, trace):
     """Hold one state reply outside the inventory that the app checks twice."""
     gate = Path(trace + ".hold-removal")
@@ -637,6 +663,7 @@ def change(argv):
     if args.mode == "state" and (trace := os.environ.get("SMOKE_TRACE")):
         if Path(f"{trace}.unreadable-{args.instance.name}").is_file():
             return print("unreadable")
+        hold_until_quit(args.instance, trace)
         if removal_state(args.instance, trace):
             return
     if args.mode == "update":

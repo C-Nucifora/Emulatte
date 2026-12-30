@@ -21,6 +21,7 @@ from uuid import UUID, uuid4
 import installer
 import instances
 import observations
+import quit_walk
 
 HERE = Path(__file__).resolve().parent
 PACKER = HERE.parents[1] / "Tools/Release/image-package.py"
@@ -898,6 +899,13 @@ def walk(driver, program, output, home, stack, *, hosted=False):
     sharing_session = offline / "Library/Application Support/Emulatte/Session.json"
     folder = sharing_session.parent / "Instances" / first
     before = record(folder)
+    with quit_walk.hold(trace, folder) as check_quit:
+        process = launch(executable)
+        manager = process.pid
+        wait("Status item before quitting during a state check", lambda: tool("status", manager))
+        check_quit(manager, wait, quit_manager)
+    check(not trace.exists() and not sharing_session.exists() and record(folder) == before,
+          "Quitting during the state check started Android or changed the instance")
     hidden = interrupted_update(folder, releases)
     ticket = hidden / instances.TICKET
     ticket.write_bytes(b"different")

@@ -414,6 +414,11 @@ sends Command-Delete.
   identity unchanged. Open as Original keeps the identity and starts
   release 6. Confirmation succeeds on the third attempt, once the engine
   reports both startup and access to the data disk.
+* **Quitting during an instance check.** With Android stopped, the
+  [driver](quit_walk.py) holds the first state check open and requests
+  Quit. Each helper must receive the cancellation signal and exit before
+  the manager closes. A timeout kills the helper without a receipt and
+  fails the test. The instance record must stay unchanged.
 * **An interrupted disk copy.** The driver interrupts an update before the
   simulator writes its ticket and puts a different ticket in the hidden
   folder. While another engine holds the instance, the library disables
