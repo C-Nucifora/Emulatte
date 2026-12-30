@@ -132,7 +132,7 @@ public struct ControlEngine: Sendable {
       consumed = apply(input)
     case .controller, .keyUp, .keysUp, .mouseUp, .setMouseCapture(false),
       .magnify(_, .ended), .rotate(_, .ended):
-      let waiting = advanceHeldControls()
+      let waiting = advanceHeldControls(before: input)
       consumed = apply(input)
       // Controller reports and binding releases handle playback between lifts
       // and new presses. A gesture ending can also free the last contact.

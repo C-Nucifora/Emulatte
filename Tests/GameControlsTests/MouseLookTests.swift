@@ -158,6 +158,17 @@ struct MouseLookTests {
     #expect(!rig.engine.needsTicks)
   }
 
+  @Test(arguments: [ControllerState(), ControllerState(rightX: 0.1, rightY: 0.1)])
+  func releasingALookStickAtTheEdgeDoesNotStartAnotherTouch(rest: ControllerState) throws {
+    var rig = try Rig([mouseLook()])
+    rig.send(.controller(ControllerState(rightX: 1, rightY: 1)), at: 0)
+    rig.run(seconds: 0.7)
+    // The diagonal reaches the corner between the last tick and this report.
+    let release = rig.send(.controller(rest), at: 0.71)
+    #expect(release.events == [.move(1000, 500), .up(1000, 500)])
+    #expect(rig.fingers.isEmpty && !rig.engine.needsTicks)
+  }
+
   @Test func aBlockedLookStickStartsAtTheCenterWhenTheButtonLifts() throws {
     var rig = try Rig([mouseLook(), tapButton("jump", 0.8, 0.8, .controller(.a))])
     rig.send(.reserveContacts(ControlEngine.contactLimit - 1))

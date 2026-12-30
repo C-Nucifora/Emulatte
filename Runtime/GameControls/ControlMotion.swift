@@ -67,7 +67,7 @@ extension ControlEngine {
 
   // Before a release, move existing fingers through the elapsed time. Wait
   // for the new input state before starting a gesture, macro step or turbo tap.
-  mutating func advanceHeldControls() -> [(Int, TurboControl)] {
+  mutating func advanceHeldControls(before input: GameInput? = nil) -> [(Int, TurboControl)] {
     var waiting: [(Int, TurboControl)] = []
     for index in states.indices {
       if case .turbo(let body) = profile.controls[index].kind {
@@ -77,16 +77,16 @@ extension ControlEngine {
           waiting.append((index, body))
         }
       } else if states[index].finger != nil {
-        updateGesture(index)
+        updateGesture(index, before: input)
       }
     }
     return waiting
   }
 
-  mutating func updateGesture(_ index: Int) {
+  mutating func updateGesture(_ index: Int, before input: GameInput? = nil) {
     switch profile.controls[index].kind {
     case .joystick(let body): updateJoystick(index, body)
-    case .mouseLook(let body): updateStickLook(index, body)
+    case .mouseLook(let body): updateStickLook(index, body, before: input)
     case .pinchRotate(let body): updatePinch(index, body)
     default: break
     }
@@ -103,7 +103,10 @@ extension ControlEngine {
   // MARK: - Sticks
 
   /// How far a controller stick is pushed past its dead zone, at most 1 long.
-  private func deflection(of side: ControllerSide, deadZone: Double) -> Vector? {
+  private func deflection(
+    of side: ControllerSide, deadZone: Double, in state: ControllerState? = nil
+  ) -> Vector? {
+    let controller = state ?? self.controller
     let stick =
       side == .left
       ? Vector(x: controller.leftX, y: controller.leftY)
@@ -177,7 +180,9 @@ extension ControlEngine {
     return true
   }
 
-  private mutating func updateStickLook(_ index: Int, _ body: MouseLookControl) {
+  private mutating func updateStickLook(
+    _ index: Int, _ body: MouseLookControl, before input: GameInput?
+  ) {
     guard let side = body.stick, let stick = deflection(of: side, deadZone: body.deadZone) else {
       states[index].isMoving = false
       if states[index].isStickEngaged {
@@ -199,7 +204,12 @@ extension ControlEngine {
     }
     let seconds = min(now - states[index].moved, Self.longestStep)
     states[index].moved = now
-    drag(index, body, by: stick * (body.stickSpeed * height * seconds))
+    // Finish the drag up to the edge, but don't start another touch on release.
+    let recenter =
+      if case .controller(let next) = input {
+        deflection(of: side, deadZone: body.deadZone, in: next) != nil
+      } else { true }
+    drag(index, body, by: stick * (body.stickSpeed * height * seconds), recenter: recenter)
   }
 
   private func center(of region: ControlRegion) -> Vector {
@@ -209,7 +219,9 @@ extension ControlEngine {
 
   /// Moves the look finger. At the edge of the region it lifts, returns to the
   /// middle and carries on, so no travel is lost.
-  private mutating func drag(_ index: Int, _ body: MouseLookControl, by travel: Vector) {
+  private mutating func drag(
+    _ index: Int, _ body: MouseLookControl, by travel: Vector, recenter: Bool = true
+  ) {
     var rest = travel
     if body.invertY { rest.y = -rest.y }
     let low = Vector(x: body.region.x * width, y: body.region.y * height)
@@ -230,7 +242,7 @@ extension ControlEngine {
       if rest.y < 0 { share = min(share, (low.y - from.y) / rest.y) }
       share = max(share, 0)
       move(id, to: from + rest * share)
-      if share >= 1 { return }
+      if share >= 1 || !recenter { return }
       rest = rest * (1 - share)
       liftFinger(index)
     }
