@@ -5,12 +5,18 @@ import TestSupport
 
 @Suite("Deadlines off Swift's threads", .timeLimit(.minutes(1)))
 struct QueueDeadlineTests {
-  /// Both run on one queue in the order they are due, so the second firing shows that the first
-  /// had its turn.
-  @Test func aCancelledDeadlineNeverFires() async throws {
-    let (fired, report) = AsyncStream<String>.makeStream()
-    let cancelled = QueueDeadline(after: .milliseconds(10)) { report.yield("cancelled") }
+  @Test func aCancelledDeadlineNeverFires() {
+    let deadline = ManualDeadline()
+    let cancelled = QueueDeadline.$schedule.withValue(deadline.schedule) {
+      QueueDeadline(after: .milliseconds(10)) { Issue.record("Cancelled deadline fired") }
+    }
+    #expect(deadline.limit == .milliseconds(10))
     cancelled.cancel()
+    deadline.fire()
+  }
+
+  @Test func anUnretainedDeadlineStillFiresOnTheQueue() async throws {
+    let (fired, report) = AsyncStream<String>.makeStream()
     _ = QueueDeadline(after: .milliseconds(20)) { report.yield("kept") }
     let first = try await bounded {
       var values = fired.makeAsyncIterator()
