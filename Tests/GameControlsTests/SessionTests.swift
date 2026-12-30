@@ -564,6 +564,40 @@ struct SessionTests {
     #expect(guest.last == pad)
   }
 
+  @Test func aHeldStickDoesNotTouchTheNextWindow() throws {
+    let first = try makeSession([joystick(travelTime: 0)])
+    let second = try makeSession([joystick(travelTime: 0)])
+    func routing(_ session: ControlsSession) -> GamepadRouting {
+      GamepadRouting(
+        mappedTriggerRelease: ControlEngine.triggerRelease,
+        redirect: { report in
+          session.handle(
+            ControllerState(leftX: Double(report.leftX), leftY: Double(report.leftY)), at: 0)
+        }, post: { #expect($0 == GamepadReport()) })
+    }
+    let old = routing(first)
+    var pad = GamepadReport()
+    old.select(pad)
+    pad.leftX = 1
+    old.send(pad)
+    #expect(sink.down.count == 1)
+    first.focusLost()
+    old.send(GamepadReport())
+    #expect(sink.down.isEmpty)
+    sink.sent = []
+
+    let current = routing(second)
+    current.select(pad)
+    pad.rightX = 1
+    current.send(pad)
+    #expect(sink.sent.isEmpty)
+    pad.leftY = 0.5
+    current.send(pad)
+    #expect(sink.down.count == 1)
+    current.send(GamepadReport())
+    #expect(sink.down.isEmpty)
+  }
+
   @Test(arguments: [true, false])
   func switchingControllerOwnersDoesNotTransferPresses(backtick: Bool) throws {
     let toggleA = ButtonControl(at: point(0.5, 0.5), bindings: [.controller(.a)])

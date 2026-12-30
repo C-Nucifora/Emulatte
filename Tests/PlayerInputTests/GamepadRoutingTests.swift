@@ -42,6 +42,39 @@ struct GamepadRoutingTests {
     #expect(guest.last == GamepadReport())
   }
 
+  @Test(arguments: [true, false])
+  func mappedSticksWaitForTheirOwnMovement(reset: Bool) {
+    var mapped = GamepadReport()
+    let routing = GamepadRouting(
+      mappedTriggerRelease: 0.3,
+      redirect: {
+        mapped = $0
+        return true
+      }, post: { #expect($0 == GamepadReport()) })
+    var pad = GamepadReport()
+    pad.leftX = 1
+    pad.rightY = -0.5
+    if reset {
+      routing.reset(holding: pad, mappedTriggerRelease: 0.3)
+    } else {
+      routing.select(pad)
+    }
+    #expect(mapped == GamepadReport())
+
+    pad.buttons = [.a]
+    routing.send(pad)
+    #expect(mapped.buttons == [.a])
+    #expect(mapped.leftX == 0 && mapped.rightY == 0)
+
+    pad.leftY = 0.5
+    routing.send(pad)
+    #expect(mapped.leftX == 1 && mapped.leftY == 0.5 && mapped.rightY == 0)
+    pad.leftY = 0
+    pad.rightX = 0.5
+    routing.send(pad)
+    #expect(mapped == pad)
+  }
+
   @Test func rawTriggersRearmWhenTheGuestWouldSeeARelease() {
     var guest: [GamepadReport] = []
     let routing = GamepadRouting(

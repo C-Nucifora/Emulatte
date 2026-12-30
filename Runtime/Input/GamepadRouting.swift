@@ -32,7 +32,7 @@ final class GamepadRouting {
     // Switching a keyboard-only layout leaves Android's controller alone.
     guard self.mappedTriggerRelease != nil || mappedTriggerRelease != nil else { return }
     self.mappedTriggerRelease = mappedTriggerRelease
-    // As on reconnect, send the stick positions without replaying held presses.
+    // Android takes the current stick positions without replaying held presses.
     if mappedTriggerRelease == nil { return select(report) }
     held = report
     sendToGuest(GamepadReport())
@@ -50,6 +50,20 @@ final class GamepadRouting {
     if !pulled(sample.rightTrigger) { held.rightTrigger = 0 }
     if pulled(held.leftTrigger) { report.leftTrigger = 0 }
     if pulled(held.rightTrigger) { report.rightTrigger = 0 }
+    // Every report includes both sticks. Wait for each mapped stick to move
+    // before it starts a touch in the new window.
+    if mappedTriggerRelease != nil {
+      if (sample.leftX, sample.leftY) == (held.leftX, held.leftY) {
+        (report.leftX, report.leftY) = (0, 0)
+      } else {
+        (held.leftX, held.leftY) = (0, 0)
+      }
+      if (sample.rightX, sample.rightY) == (held.rightX, held.rightY) {
+        (report.rightX, report.rightY) = (0, 0)
+      } else {
+        (held.rightX, held.rightY) = (0, 0)
+      }
+    }
     sendToGuest(redirect(report) ? GamepadReport() : report)
   }
 
