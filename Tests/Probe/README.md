@@ -52,9 +52,10 @@ python3 -B Tests/Probe/collect.py "$RUNTIME" EmulatteProbe.apk new.json
 2. The script sends `launch` on display 0. Wait for Emulatte Probe to appear
    and close. Press Return in the terminal.
 3. The script sends `file.export`. In the Android file picker's sidebar choose
-   **Emulatte Probe**, then **report.json**. The probe exposes just the last
-   completed report through a read-only document provider. The picker grants
-   the guest service access to that file.
+   **Emulatte Probe**, then **report.json**. The read-only provider lists the
+   last completed report and any [release markers](../Acceptance/README.md#check-equal-size-marker-contents)
+   in the probe's own expansion folder. The picker grants the guest service
+   access to the selected file.
 4. The script accepts the named document, waits for the final success frame
    and checks the JSON before creating `new.json`. Choose a new output name
    for each run. Cancel the picker or press Control-C to stop.

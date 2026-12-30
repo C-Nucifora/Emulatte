@@ -6,11 +6,41 @@ import org.json.JSONObject;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Comparator;
+import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
 
 public final class ReportTest {
+    private static void checkDocuments(Path root) throws Exception {
+        Path files = Files.createDirectory(root.resolve("reports"));
+        Path obb = Files.createDirectory(root.resolve("expansions"));
+        Path report = Files.writeString(files.resolve("report.json"), "{}");
+        Path marker = Files.writeString(obb.resolve("emulatte-update-" + "a".repeat(32) + ".obb"), "one");
+        Files.writeString(obb.resolve("private.obb"), "unrelated");
+        Files.writeString(obb.resolve("emulatte-update-short.obb"), "unrelated");
+        Files.createDirectory(obb.resolve("emulatte-update-" + "b".repeat(32) + ".obb"));
+        Files.createSymbolicLink(obb.resolve("emulatte-update-" + "c".repeat(32) + ".obb"), marker.getFileName());
+        Files.writeString(files.resolve(marker.getFileName()), "unrelated");
+        assert ReportProvider.documents(files.toFile(), obb.toFile()).equals(List.of(report.toFile(), marker.toFile()));
+        assert ReportProvider.documents(files.toFile(), null).equals(List.of(report.toFile()));
+        Files.delete(report);
+        assert ReportProvider.documents(files.toFile(), obb.toFile()).equals(List.of(marker.toFile()));
+        Files.delete(marker);
+        assert ReportProvider.documents(null, obb.toFile()).isEmpty();
+    }
+
     public static void main(String[] args) throws Exception {
+        Path root = Files.createTempDirectory("probe-documents");
+        try {
+            checkDocuments(root);
+        } finally {
+            try (var paths = Files.walk(root)) {
+                for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) {
+                    Files.delete(path);
+                }
+            }
+        }
         Report report = new Report();
         report.read("first", () -> report.root.put("first", 42));
         report.readServiceAvailability("usbManagerAvailable", Object::new);

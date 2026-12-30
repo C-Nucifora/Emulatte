@@ -1,4 +1,4 @@
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stderr
 import io
 import json
 from pathlib import Path
@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from device_common import SERVICE
+from frames import Unavailable
 from protocol import Rejected
 from release_marker import main
 
@@ -17,7 +18,10 @@ class ReleaseMarkerTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        self.files = {"keep.obb": 42}
+        self.files = {"keep.obb": b"x" * 42}
+        self.package = SERVICE
+        self.picks = []
+        self.prompts = io.StringIO()
         self.image = dict(revision="", payloadSHA256="", stockBuild="", features=[], release="17",
                           sdk="37", type="user", securityPatch="2026-12-05")
         self.writes = []
@@ -36,22 +40,32 @@ class ReleaseMarkerTests(unittest.TestCase):
             return dict(sdk=37, apps=[])
         if op == "image.info":
             return dict(image=self.image)
-        self.assertEqual((op, args), ("obb.list", dict(package=SERVICE)))
-        return dict(files=[dict(name=n, size=s) for n, s in self.files.items()], free=1024)
+        self.assertEqual((op, args), ("obb.list", dict(package=self.package)))
+        files = [dict(name=n, size=len(data)) for n, data in self.files.items()]
+        return dict(files=files, free=1024)
 
     @contextmanager
     def request(self, op, *, package, name, size):
-        self.assertEqual((op, package), ("obb.import", SERVICE))
+        self.assertEqual((op, package), ("obb.import", self.package))
         self.writes.append(name)
         body = b'{"v":1,"ok":true}'
         sock = Mock()
         yield sock, io.BytesIO(struct.pack(">I", len(body)) + body)
-        self.assertEqual(len(sock.sendall.call_args.args[0]), size)
-        self.files[name] = size
+        data = sock.sendall.call_args.args[0]
+        self.assertEqual(len(data), size)
+        self.files[name] = data
+
+    def export(self, name, digest):
+        self.assertEqual(self.package, "org.local.emulatte.probe")
+        self.picks.append(name)
+        data = self.files[name]
+        digest.update(data)
+        return len(data)
 
     def phase(self, *args):
         with patch("release_marker.Guest", return_value=self) as guest, \
-                patch("release_marker.secrets.token_hex", return_value="ab" * 16):
+                patch("release_marker.secrets.token_hex", return_value="ab" * 16), \
+                redirect_stderr(self.prompts):
             name = main(["--disposable-runtime", str(self.root), "--facts", str(self.facts), *args])
             guest.assert_called_once_with(self.root, timeout=None)
             return name
@@ -61,15 +75,44 @@ class ReleaseMarkerTests(unittest.TestCase):
         original = self.files.copy()
         self.boot("second")
         self.phase("update", name)
-        self.assertNotEqual(original[name], self.files[name])
+        self.assertNotEqual(len(original[name]), len(self.files[name]))
         self.phase("confirmed", name)
         self.assertRaises(ValueError, self.phase, "reverted", name)
         self.files = original
         self.boot("first")
         self.phase("reverted", name)
         self.assertRaises(ValueError, self.phase, "confirmed", name)
-        self.assertEqual(self.files["keep.obb"], 42)
+        self.assertEqual(self.files["keep.obb"], b"x" * 42)
+        self.assertFalse(self.picks)
         self.assertEqual(self.writes, [name, name])
+
+    def test_probe_distinguishes_equal_length_restarts(self):
+        self.package = "org.local.emulatte.probe"
+        name = self.phase("--probe", "init")
+        self.assertEqual(self.files[name], b"one")
+        self.assertIn(name, self.prompts.getvalue())
+        self.boot("second")
+        self.phase("--probe", "update", name)
+        self.assertEqual(self.files[name], b"two")
+        self.phase("--probe", "confirmed", name)
+        self.assertRaisesRegex(ValueError, "contents", self.phase, "--probe", "reverted", name)
+        self.files[name] = b"one"
+        self.boot("first")
+        self.phase("--probe", "reverted", name)
+        self.assertRaisesRegex(ValueError, "contents", self.phase, "--probe", "confirmed", name)
+        self.assertEqual(self.picks, [name] * 7)
+        self.assertEqual(self.writes, [name, name])
+
+    def test_probe_corruption_or_cancel_stops_before_replacement(self):
+        self.package = "org.local.emulatte.probe"
+        name = self.phase("--probe", "init")
+        self.boot("second")
+        self.files[name] = b"bad"
+        self.assertRaisesRegex(ValueError, "contents", self.phase, "--probe", "update", name)
+        with patch.object(self, "export", side_effect=Unavailable("Picker cancelled")):
+            self.assertRaises(Unavailable, self.phase, "--probe", "update", name)
+        self.assertEqual(self.writes, [name])
+        self.assertEqual(self.files[name], b"bad")
 
     def test_wrong_build_stops_before_write(self):
         for key in ("fingerprint", "type", "sdk", "release", "securityPatch"):
@@ -89,7 +132,7 @@ class ReleaseMarkerTests(unittest.TestCase):
     def test_collision_missing_wrong_size_and_refusal(self):
         name = self.phase("init")
         self.assertRaises(ValueError, self.phase, "init")
-        self.files[name] = 999
+        self.files[name] = b"x" * 999
         self.assertRaises(ValueError, self.phase, "update", name)
         del self.files[name]
         self.assertRaises(ValueError, self.phase, "update", name)

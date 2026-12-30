@@ -707,8 +707,24 @@ the test.
 
 The script compares the build fingerprint, Android version, SDK, build type and
 system patch date with the supplied facts. Verify the key, boot state and
-rollback index separately with the engine. The guest reports file names and
-sizes. This check cannot compare file contents or inspect another app's data.
+rollback index separately with the engine. By default the guest reports
+only the marker name and size. A same-size replacement passes that check.
+
+### Check equal-size marker contents
+
+In step 1, start the disposable old release and
+[install and run Emulatte Probe](../Probe/README.md#collect-on-a-release-image)
+from this revision before creating the marker. Leave the probe installed
+across boots. Add `--probe` to **every** marker command above.
+The script writes `one` in the probe's expansion folder at setup and
+`two` at update. Both are three bytes.
+
+Each time the Android picker opens, choose **Emulatte Probe** and the exact
+`.obb` name printed in the terminal. Update asks twice, before and after the
+write. The other phases ask once. The script checks the selected file's
+length and SHA-256 after the export completes. Revert must restore `one`
+and confirmation must preserve `two`. The picker reports the file name
+without identifying the provider, so select it from the probe's sidebar entry.
 
 ## Focused acceptance and performance checks
 
