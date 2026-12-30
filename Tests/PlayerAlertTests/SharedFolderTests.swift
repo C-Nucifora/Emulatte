@@ -59,11 +59,12 @@ struct SharedFolderTests {
     model.dismissFailure(warning)
     #expect(!model.hasSharedSaveWarning)
     #expect(model.failures.isEmpty)
-    #expect(folder.locations.map(\.url) == [previous])
+    #expect(folder.saves.map(\.location.url) == [previous])
+    #expect(folder.saves.map(\.sharedPath) == [file.path])
     #expect(warning.message.contains("Sharing"))
     folder.disconnect()
     _ = try #require(folder.begin())
-    #expect(folder.locations.map(\.url) == [previous])
+    #expect(folder.saves.map(\.location.url) == [previous])
   }
 
   @Test func aLaterSaveKeepsItsOwnLocationWhenTheFirstWarningArrivesLate() async throws {
@@ -88,7 +89,7 @@ struct SharedFolderTests {
     let newer = try #require(second.location)
     folder.onSaveWarning?(second)
     folder.onSaveWarning?(first)
-    #expect(folder.locations == [newer, older])
+    #expect(folder.saves.map(\.location) == [newer, older])
     for location in [newer, older] {
       let warning = try #require(model.failures.first)
       #expect(warning.recovery == .reveal(location))
@@ -98,7 +99,7 @@ struct SharedFolderTests {
     var shown: [URL] = []
     await folder.reveal(older) { shown.append($0) }
     folder.hide(older)
-    #expect(folder.locations == [newer])
+    #expect(folder.saves.map(\.location) == [newer])
     #expect(try Data(contentsOf: older.url) == Data("first".utf8))
     await folder.reveal(older) { shown.append($0) }
     await folder.reveal(newer) { shown.append($0) }
@@ -147,8 +148,46 @@ struct SharedFolderTests {
     #expect(shown == [name])
     #expect(folder.unavailable.isEmpty)
     folder.hide(location)
-    #expect(folder.locations.isEmpty)
+    #expect(folder.saves.isEmpty)
     #expect(files.fileExists(atPath: name.path))
+  }
+
+  @Test func sameNamedSavesKeepTheirSharedPathsAfterDismissal() async throws {
+    let model = LibraryModel(lock: nil)
+    let folder = model.sharedFolder
+    let root = try recoveryFolder()
+    defer { try? FileManager.default.removeItem(at: root) }
+    for name in ["Invoices", "Travel"] {
+      let file = URL(filePath: "/Shared/\(name)/notes.txt")
+      let location = placeholder(root.appending(path: "\(UUID())/notes.txt"))
+      folder.onSaveWarning?(.init(file: file, location: location, reason: .macEdit))
+      let warning = try #require(model.failures.first)
+      model.dismissFailure(warning)
+    }
+    folder.disconnect()
+    let invoices = try #require(
+      folder.saves.first { $0.sharedPath == "/Shared/Invoices/notes.txt" })
+    let travel = try #require(folder.saves.first { $0.sharedPath == "/Shared/Travel/notes.txt" })
+    #expect(invoices.location.url != travel.location.url)
+    #expect(invoices.location.url.lastPathComponent == travel.location.url.lastPathComponent)
+    // A Finder action can finish after the warning has closed and another has appeared.
+    model.reportUnfinishedFile("Unfinished download")
+    let first = try #require(model.failures.first)
+    await model.revealFromWarning(invoices.location)
+    #expect(model.failures == [first])
+    model.dismissFailure(first)
+    let feedback = try #require(model.failures.first)
+    #expect(feedback.title.contains("couldn’t verify"))
+    #expect(feedback.message.contains(invoices.sharedPath))
+    #expect(feedback.message.contains(invoices.location.url.path))
+    #expect(!feedback.message.contains(travel.sharedPath))
+    #expect(feedback.recovery == .page(.sharing))
+    model.dismissFailure(feedback)
+    folder.hide(invoices.location)
+    await model.revealFromWarning(invoices.location)
+    #expect(model.failures.isEmpty)
+    #expect(folder.saves == [travel])
+    #expect(folder.unavailable.isEmpty)
   }
 
   @Test(arguments: [false, true])
@@ -160,7 +199,7 @@ struct SharedFolderTests {
     #expect(model.hasSharedSaveWarning)
     let warning = try #require(model.failures.first)
     #expect(warning.recovery == nil)
-    #expect(model.sharedFolder.locations.isEmpty)
+    #expect(model.sharedFolder.saves.isEmpty)
     #expect(warning.message.contains(file.path))
     #expect(warning.message.contains("couldn’t keep the previous version"))
     #expect(!warning.message.contains("Check the previous version"))
@@ -180,7 +219,7 @@ struct SharedFolderTests {
     #expect(warning.message.contains("/Temporary/Replacement") == found)
     #expect(warning.message.contains("couldn’t locate") == !found)
     #expect(finderTarget(warning) == folder)
-    #expect(model.sharedFolder.locations.map(\.url) == [folder].compactMap { $0 })
+    #expect(model.sharedFolder.saves.map(\.location.url) == [folder].compactMap { $0 })
   }
 
   @Test func confirmedSaveWarningsOfferOnlyKnownPaths() throws {

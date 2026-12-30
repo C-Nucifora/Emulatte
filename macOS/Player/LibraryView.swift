@@ -131,9 +131,7 @@ struct LibraryView: View {
       Button("Show \(page.rawValue)") { model.page = page }
     case .reveal(let location):
       Button("Show in Finder") {
-        Task {
-          if await !model.sharedFolder.reveal(location) { model.page = .sharing }
-        }
+        Task { await model.revealFromWarning(location) }
       }
     case .system where session.hasControl:
       Button("Show Android System", action: model.openSystem)

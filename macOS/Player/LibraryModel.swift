@@ -117,7 +117,7 @@ final class LibraryModel: ObservableObject {
       guard let self else { return }
       var message = save.message
       if let location = save.location {
-        sharedFolder.remember(location)
+        sharedFolder.remember(location, for: save.file)
         message += "\n\nYou can find this path in Sharing under Temporary save locations."
       }
       reportFileWarning(
@@ -262,6 +262,22 @@ final class LibraryModel: ObservableObject {
 
   func reportUnfinishedFile(_ message: String) {
     reportFileWarning(LibraryFailure("Emulatte couldn’t delete an unfinished file", message))
+  }
+
+  func revealFromWarning(_ location: FolderRecoveryLocation) async {
+    guard await !sharedFolder.reveal(location),
+      let save = sharedFolder.saves.first(where: { $0.id == location.id })
+    else { return }
+    reportFileWarning(
+      LibraryFailure(
+        "Emulatte couldn’t verify the temporary location",
+        """
+        The item saved for “\(save.sharedPath)” may have moved or been removed.
+
+        \(location.url.path)
+        """,
+        recovery: .page(.sharing)),
+      sharedSave: true)
   }
 
   private func reportFileWarning(_ failure: LibraryFailure, sharedSave: Bool = false) {

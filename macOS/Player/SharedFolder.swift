@@ -6,6 +6,12 @@ import SwiftUI
 /// recovery locations remain available after disconnect, until hidden or quit.
 @MainActor
 final class SharedFolder: ObservableObject {
+  struct TemporarySave: Identifiable, Equatable {
+    let sharedPath: String
+    let location: FolderRecoveryLocation
+    var id: UUID { location.id }
+  }
+
   enum State: Equatable {
     case off, choosing
     case connecting(URL)
@@ -15,7 +21,7 @@ final class SharedFolder: ObservableObject {
 
   @Published private(set) var state = State.off
   @Published private(set) var status: String?
-  @Published private(set) var locations: [FolderRecoveryLocation] = []
+  @Published private(set) var saves: [TemporarySave] = []
   @Published private(set) var unavailable: Set<UUID> = []
   var onSaveWarning: ((GuestClient.SaveWarning) -> Void)?
 
@@ -28,14 +34,14 @@ final class SharedFolder: ObservableObject {
     self.tasks = tasks
   }
 
-  func remember(_ location: FolderRecoveryLocation) {
+  func remember(_ location: FolderRecoveryLocation, for file: URL) {
     // A previous session's worker can finish after the next one has started.
-    let index = locations.firstIndex { $0.date <= location.date } ?? locations.endIndex
-    locations.insert(location, at: index)
+    let index = saves.firstIndex { $0.location.date <= location.date } ?? saves.endIndex
+    saves.insert(TemporarySave(sharedPath: file.path, location: location), at: index)
   }
 
   func hide(_ location: FolderRecoveryLocation) {
-    locations.removeAll { $0.id == location.id }
+    saves.removeAll { $0.id == location.id }
     unavailable.remove(location.id)
   }
 
@@ -45,7 +51,7 @@ final class SharedFolder: ObservableObject {
     show: (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
   ) async -> Bool {
     let current = await Task.detached { location.isCurrent }.value
-    guard locations.contains(location) else { return false }
+    guard saves.contains(where: { $0.location == location }) else { return false }
     guard current else {
       unavailable.insert(location.id)
       return false
@@ -224,21 +230,34 @@ struct SharedFolderSection: View {
         "Android can read, change and add files in the folder and its subfolders. Let Android finish saving before you stop. Edits in place can be left incomplete. If Android loses contact just after replacing a file, Emulatte tries to keep the previous version in temporary storage and shows you where to find it."
       )
       Text(
-        "Android cannot delete or rename anything. Hidden files, links, executables and packages are not shared. Sharing ends with the Android session, and the player does not remember the folder."
+        "Android cannot delete or rename anything. Hidden files, links, executables and packages are not shared. Choose a folder again each time you start Android."
       )
     }
 
-    if !folder.locations.isEmpty {
+    if !folder.saves.isEmpty {
       Section {
-        ForEach(folder.locations) { location in
+        ForEach(folder.saves) { save in
+          let location = save.location
           VStack(alignment: .leading, spacing: 6) {
-            row(
-              location.date.formatted(date: .abbreviated, time: .standard), url: location.url
-            ) {
+            Text(location.date.formatted(date: .abbreviated, time: .standard))
+              .foregroundStyle(.secondary)
+            Text("Shared file")
+              .font(.headline)
+            Text(save.sharedPath)
+              .textSelection(.enabled)
+              .fixedSize(horizontal: false, vertical: true)
+            Text("Temporary location")
+              .font(.headline)
+            Text(location.url.path)
+              .textSelection(.enabled)
+              .fixedSize(horizontal: false, vertical: true)
+            HStack {
               Button("Show in Finder") { Task { await folder.reveal(location) } }
-                .accessibilityLabel("Show \(location.url.lastPathComponent) in Finder")
+                .accessibilityLabel("Show temporary location for \(save.sharedPath) in Finder")
+                .accessibilityValue(location.url.path)
               Button("Hide") { folder.hide(location) }
-                .accessibilityLabel("Hide the location of \(location.url.lastPathComponent)")
+                .accessibilityLabel("Hide temporary location for \(save.sharedPath)")
+                .accessibilityValue(location.url.path)
                 .help("Remove this location from the list without deleting anything.")
             }
             .buttonStyle(.bordered)

@@ -114,7 +114,8 @@ struct LibraryLayoutTests {
       let url = URL(
         filePath: "/Temporary/Replacement \(index)/\(String(repeating: "a", count: 220))")
       let location = FolderRecoveryLocation(url, identity: FolderAccess.Identity(stat()))
-      folder.remember(location)
+      folder.remember(
+        location, for: URL(filePath: "/Shared/Folder \(index)/\(url.lastPathComponent)"))
       await folder.reveal(location) { _ in Issue.record("Revealed a missing file") }
     }
     try check(model, "Stopped with temporary save locations")

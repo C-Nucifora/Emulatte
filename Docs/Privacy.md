@@ -28,7 +28,7 @@ When Android replaces a file, Emulatte normally discards the previous version on
 
 If Emulatte keeps the previous version, it shows its location. If two saves overlap and Emulatte can't identify the previous version, it leaves both files alone and shows the temporary folder if it can verify its location. Dismissing the warning doesn't delete the file. Move it to keep it or delete it in Finder. macOS can clear temporary storage. Edits in place have no recovery copy.
 
-**Sharing > Temporary save locations** keeps the temporary path, time and file or folder identity in memory until you hide the entry or quit Emulatte. Emulatte checks the identity before showing the item in Finder. This list gives Android no access to the temporary files.
+**Sharing > Temporary save locations** keeps the shared file's original path, the temporary path, the time and the temporary item's identity in memory until you hide the entry or quit Emulatte. Emulatte checks the identity before showing the item in Finder. This list gives Android no access to the temporary files.
 
 ### Camera and microphone
 

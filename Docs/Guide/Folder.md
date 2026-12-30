@@ -15,7 +15,9 @@ If the drive can't swap two files in one step, Emulatte refuses to replace a fil
 
 If the connection ends just after the Mac replaces a file, Android might report a failed save. Check the new file on your Mac before trying again. Emulatte tries to keep the previous version in temporary storage. The warning shows its path and offers **Show in Finder** if it succeeded. Move the previous version somewhere safe before macOS clears it. If Emulatte couldn't keep it, the warning says so.
 
-If you dismissed the warning, open **Sharing > Temporary save locations**. The newest location is first. You can select the path to copy it or click **Show in Finder**. If the item moved or another file took its place, Emulatte shows a message instead of selecting it. **Hide** removes that location from the list. Quitting Emulatte clears the list. Neither action deletes the files.
+If you dismissed the warning, open **Sharing > Temporary save locations**. Each entry shows the shared file's original path and the temporary location, newest first. Check the original path if two files have the same name. You can select either path to copy it.
+
+Click **Show in Finder** to see the temporary file or folder. If the item moved or another file took its place, Emulatte explains why it can't show it. **Hide** removes that entry from the list. Quitting Emulatte clears the list. Neither action deletes the files.
 
 If a Mac app still has the old file open, it can write changes to that version. When Emulatte detects those edits before discarding the old file, it tries to keep them and warns you even if Android confirmed the save. Sharing continues. Compare the two versions before choosing which to keep.
 
@@ -27,6 +29,6 @@ If you quit during recovery, Emulatte waits up to a minute for the copy. If it n
 
 Avoid editing the same file on both sides. If Emulatte detects a Mac edit before it replaces the file, the Android save fails and the Mac edit stays. Reopen the file in Android before trying again. An app that stops midway through a save can still leave a partial file.
 
-Sharing ends with the Android session. Emulatte forgets the folder. Stopping doesn't undo edits or erase copies an app already made.
+Sharing ends with the Android session. Choose a folder again next time. Stopping doesn't undo edits or erase copies an app already made.
 
 [Send a copy instead](Files.md) · [User guide](README.md)
