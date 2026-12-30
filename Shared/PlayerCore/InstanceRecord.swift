@@ -180,12 +180,21 @@ extension InstanceRecord {
     case present(device: dev_t, inode: ino_t, seconds: Int, nanoseconds: Int)
 
     static func inspect(_ folder: URL) -> Self {
+      let path = folder.appending(path: fileName).path
       var info = stat()
-      guard lstat(folder.appending(path: fileName).path, &info) == 0 else {
+      guard lstat(path, &info) == 0 else {
         guard errno == ENOENT else { return .unsafe }
         if lstat(folder.appending(path: setAsideName).path, &info) == 0 { return .setAside }
         return errno == ENOENT ? .missing : .unsafe
       }
+      return checked(info, at: path)
+    }
+
+    static func checked(_ status: stat, at path: String) -> Self {
+      var info = status
+      // During an atomic save, macOS can return the old inode after its last
+      // link is gone. Check the replacement before deciding the file is unsafe.
+      if info.st_nlink == 0, lstat(path, &info) != 0 { return .unsafe }
       guard info.st_mode & S_IFMT == S_IFREG, info.st_uid == getuid(), info.st_nlink == 1 else {
         return .unsafe
       }

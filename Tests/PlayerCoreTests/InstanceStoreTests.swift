@@ -323,6 +323,31 @@ struct InstanceStoreTests {
     }
   }
 
+  @Test func launcherNamesFollowTheRecordAfterAnAtomicSave() throws {
+    try withStore { store in
+      let record = try store.create(release: nil)
+      let folder = store.directory(record.id)
+      let file = folder.appending(path: InstanceRecord.fileName)
+      let old = try FileHandle(forReadingFrom: file)
+      defer { try? old.close() }
+      try store.save(true, as: "camera", of: record.id)
+      var unlinked = stat()
+      try #require(fstat(old.fileDescriptor, &unlinked) == 0 && unlinked.st_nlink == 0)
+
+      // A lookup started before the save can return this inode after the rename.
+      let state = InstanceRecord.FileState.checked(unlinked, at: file.path)
+      #expect(state == .inspect(folder))
+      let saved = try store.record(of: record.id).record
+      #expect(try InstanceRecord.contents(in: folder, state: state) == .record(saved))
+
+      let link = store.support.appending(path: "another name")
+      try FileManager.default.linkItem(at: file, to: link)
+      #expect(InstanceRecord.FileState.checked(unlinked, at: file.path) == .unsafe)
+      try FileManager.default.removeItem(at: file)
+      #expect(InstanceRecord.FileState.checked(unlinked, at: file.path) == .unsafe)
+    }
+  }
+
   @Test func launcherNamesTellInstancesApart() throws {
     try withStore { store in
       let ids = try ["1", "2", "3"].map {
