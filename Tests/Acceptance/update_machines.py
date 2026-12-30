@@ -257,16 +257,24 @@ class Simulator(Files):
         self.do("stop")
 
     def tree(self):
+        def entries(folder, parts):
+            with os.scandir(folder) as paths:
+                for entry in paths:
+                    name = (*parts, entry.name)
+                    yield not entry.is_dir(), name, entry
+                    if entry.is_dir(follow_symlinks=False):
+                        yield from entries(entry.path, name)
+
         rows = []
-        for path in sorted(self.world.rglob("*"), key=lambda path: (not path.is_dir(), path.relative_to(self.world).parts)):
-            name, found = path.relative_to(self.world), path.lstat()
-            if path.is_dir():
+        for is_file, parts, entry in sorted(entries(self.world, ())):
+            name, found = "/".join(parts), entry.stat(follow_symlinks=False)
+            if not is_file:
                 rows.append(f"{name}\td\t{found.st_ino}\t0\t")
                 continue
-            with open(path, "rb") as file:
+            with open(entry.path, "rb") as file:
                 head = file.read(4096).rstrip(b"\0")
-            size = 0 if MANIFEST in path.name else found.st_size
-            head = (head[120:] if path.name == "vbmeta.img" else head).decode().replace("\n", "\x1f")
+            size = 0 if MANIFEST in entry.name else found.st_size
+            head = (head[120:] if entry.name == "vbmeta.img" else head).decode().replace("\n", "\x1f")
             rows.append(f"{name}\tf\t0\t{size}\t{head}")
         return "".join(row + "\n" for row in rows)
 
@@ -441,6 +449,7 @@ class Remembered:
             hashlib.sha256(tag.encode()).hexdigest() for tag in release_tags().values()} | set(engine.fixed())
         self.lines, self.running, self.like = {}, None, {}
         self.parts, self.rows = {}, {}
+        self.last_tree, self.starting_lines, self.starting_states = None, {}, {}
 
     def shared_rows(self, rows):
         """Many operations leave most files alone. Keep one immutable copy of
@@ -455,7 +464,12 @@ class Remembered:
     # ---- the world as text: {path: [kind, inode, size, head]}
 
     def restore(self, tree):
-        self.lines = {path: row for path, *row in (line.split("\t") for line in tree.splitlines())}
+        # Each step from a world starts with the same rows. Changes replace rows, so
+        # the dictionary needs a fresh copy each time but its values can be shared.
+        if tree is not self.last_tree:
+            self.last_tree, self.starting_states = tree, {}
+            self.starting_lines = {path: row for path, *row in (line.split("\t") for line in tree.splitlines())}
+        self.lines = self.starting_lines.copy()
         self.running = None
         return tree
 
@@ -493,6 +507,11 @@ class Remembered:
 
     def do(self, command, cut=None, during=None):
         kind, *rest = command.split(" ")
+        # A step often asks for the same state several times before it changes anything.
+        checking = kind == "state" and cut is None and during is None and self.lines == self.starting_lines
+        if checking and (command, self.enough) in self.starting_states:
+            answer, changes = self.starting_states[command, self.enough]
+            return [answer], changes
         if kind == "stop":
             self.running = None
             return ["ok"], 0
@@ -517,6 +536,8 @@ class Remembered:
             self.known[alike] = self.learn(rows, commands, cut, places, during)
         answer, heard, changes, result, made, carried = self.known[alike]
         if kind == "state":
+            if checking:
+                self.starting_states[command, self.enough] = answer, changes
             return [answer], changes
         actual = {place: word for word, place in places.items()}
         # What the commands before this one made is in the world already.

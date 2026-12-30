@@ -204,6 +204,22 @@ class SearchTests(unittest.TestCase):
         here.resume(kept)
         self.assertEqual((here.key(), [here.state(x) for x in "ab"], here.machine.tree()), (key, states, here.tree))
 
+    def test_each_trial_resumes_the_original_view_and_state(self):
+        with update_search.world(lambda root: update_machines.Remembered(update_machines.Simulator(root))) as here:
+            self.assertEqual(update_search.run([("start", "a")], here), [])
+            first, key, state = here.keep(), here.key(), here.state("a")
+            for step in [("older", "a"), ("copy", "a", "b"), ("update", "a")]:
+                here.resume(first)
+                self.assertEqual((here.key(), here.state("a"), here.machine.tree()), (key, state, first[0]))
+                here.step(step)
+                self.assertNotEqual(here.key(), key)
+            pending = here.keep()
+            for kept in (pending, first, first, pending):
+                here.resume(kept)
+                self.assertEqual(here.machine.tree(), kept[0])
+                self.assertEqual(here.state("a").startswith("state=pending"), kept is pending)
+                self.assertEqual(here.key() == key, kept is first)
+
     def test_a_competing_start_retries_the_lock_without_sleeping(self):
         here = self.steps(("start", "a"))
         instances = here.machine.instances

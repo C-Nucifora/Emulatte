@@ -228,6 +228,7 @@ class World:
         """Back to an empty world."""
         self.book, self.names, self.steps, self.found, self.changes = Book(), {}, [], [], 0
         self.during, self.heard = None, []
+        self.last_kept, self.last_view = None, None
         self.see(self.machine.restore(""))
 
     def resume(self, kept):
@@ -241,7 +242,16 @@ class World:
         else:
             self.machine.next = max(self.machine.next, counter)
         self.book, self.names, self.steps, self.found = book.copy(), names, list(steps), []
-        self.see(now)
+        # The search tries each possible step from the same snapshot. On a
+        # remembered machine the inodes stay put and see() replaces the view
+        # on every change. Real folders get new inodes on every restore.
+        if self.last_kept is kept:
+            self.tree = now
+            self.place, self.saved = self.last_view
+        else:
+            self.see(now)
+            if not self.machine.moves:
+                self.last_kept, self.last_view = kept, (self.place, self.saved)
 
     # ---- the rules
 
