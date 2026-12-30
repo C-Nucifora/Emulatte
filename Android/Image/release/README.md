@@ -51,14 +51,25 @@ run this from the Emulatte checkout with the exact ZIP and numeric
 ```sh
 python3 -B Android/Image/release/source_target.py \
   "/path/to/out/dist/aosp_player_cf_arm64-target_files-${BUILD_NUMBER}.zip" \
-  --build-number "$BUILD_NUMBER" --tools "$ANDROID_HOST_OUT/bin"
+  --build-number "$BUILD_NUMBER" --product-out "$ANDROID_PRODUCT_OUT" \
+  --tools "$ANDROID_HOST_OUT/bin"
 ```
 
 The command reads the ZIP offline and prints JSON. It records the archive
 and userdata template hashes, checks the Android 17 product, patch levels,
 debug settings, partitions and rollback indexes, and looks up the installed
 APK and APEX signing entries in [the replacement key list](keys.txt).
-It reads key names from build metadata and needs no private keys.
+It reads key names from build metadata and needs no private keys. The system
+and vendor SDK versions must both be 37. The guest app's `lib/arm64` link
+must point to `/system_ext/lib64/libplayerguest_jni.so`.
+
+With `--product-out`, `guestFiles` compares the EmulatteGuestService and
+EmulatteLogReader APKs and the JNI library with the files in this build's
+`$ANDROID_PRODUCT_OUT/system_ext`. A stale ZIP can have the same build
+number. Run the comparison before signing changes the APKs. To repeat
+just this comparison, run [source_guest.py](source_guest.py) with the ZIP
+and `--product-out "$ANDROID_PRODUCT_OUT"`.
+
 The `otaCertificates` section lists the expected public certificates in
 the system and vendor boot copies of `otacerts.zip`. An empty
 `META/otakeys.txt` selects the default certificate. A missing file,

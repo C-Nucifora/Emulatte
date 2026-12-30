@@ -41,6 +41,8 @@ MANIFESTS = ("SYSTEM/etc/security/fsverity/BuildManifest.apk",
              "SYSTEM_EXT/etc/security/fsverity/BuildManifestSystemExt.apk")
 FRAMEWORK = "SYSTEM/framework/framework-res.apk"
 EXT_JAR = "SYSTEM_EXT/framework/service.jar"
+GUEST_LINK = "SYSTEM_EXT/priv-app/EmulatteGuestService/lib/arm64/libplayerguest_jni.so"
+GUEST_LIBRARY = "SYSTEM_EXT/lib64/libplayerguest_jni.so"
 PARTITIONS = "odm odm_dlkm product system system_dlkm system_ext vendor vendor_dlkm"
 SLOTS = {"boot": 2, "init_boot": 3, "vbmeta_system": 1, "vbmeta_system_dlkm": 5, "vbmeta_vendor_dlkm": 4}
 
@@ -54,6 +56,9 @@ def player(*, full=True):
     product = (f"ro.product.product.name={PRODUCT}\nro.product.product.device={DEVICE}\n"
                f"ro.product.product.brand=generic\nro.product.build.fingerprint=generic/{PRODUCT}/{DEVICE}"
                ":17/CP4A.261205.010/12345:user/test-keys\n")
+    vendor = (f"ro.product.vendor.name={PRODUCT}\nro.product.vendor.device={DEVICE}\n"
+              "ro.vendor.build.version.sdk=37\nro.vendor.build.security_patch=2026-12-05\n"
+              "ro.vendor.boot_security_patch=2026-12-05\n")
     misc = ("build_type=user\navb_enable=true\navb_building_vbmeta_image=true\ninit_boot=true\nvendor_boot=true\n"
             "avb_vbmeta_system=system product system_ext\navb_vbmeta_system_dlkm=system_dlkm\n"
             "avb_vbmeta_vendor_dlkm=vendor_dlkm\navb_custom_vbmeta_images_partition_list=system_dlkm vendor_dlkm\n"
@@ -71,11 +76,10 @@ def player(*, full=True):
     for app in ("EmulatteGuestService", "EmulatteLogReader"):
         apks[f"SYSTEM_EXT/priv-app/{app}/{app}.apk"] = PLATFORM
     entries = {
-        "SYSTEM/build.prop": system, "PRODUCT/etc/build.prop": product,
-        "VENDOR/build.prop": (f"ro.product.vendor.name={PRODUCT}\nro.product.vendor.device={DEVICE}\n"
-                              "ro.vendor.build.security_patch=2026-12-05\nro.vendor.boot_security_patch=2026-12-05\n"),
+        "SYSTEM/build.prop": system, "PRODUCT/etc/build.prop": product, "VENDOR/build.prop": vendor,
         "META/misc_info.txt": misc, "META/otakeys.txt": DEFAULT + ".x509.pem", "OTA/android-info.txt": "board",
         SYSTEM_CERTS: "replaced", RECOVERY_CERTS: "replaced",
+        symlink(GUEST_LINK): b"/system_ext/lib64/libplayerguest_jni.so", GUEST_LIBRARY: b"library",
         "META/apkcerts.txt": "".join(f'name="{Path(p).name}" certificate="{key}.x509.pem" '
                                     f'private_key="{key}.pk8" partition="{p.split("/")[0].lower()}"\n'
                                     for p, key in apks.items()),
@@ -84,7 +88,7 @@ def player(*, full=True):
                              f'container_private_key="{HARDWARE}.pk8" partition="vendor"\n',
         "VENDOR/apex/" + COMPOSER: "composer", "BOOT/kernel": "kernel", "INIT_BOOT/RAMDISK/init": "init",
         "VENDOR_BOOT/RAMDISK/lib/modules/early.ko": "module",
-        "VENDOR_BOOT/RAMDISK/prop.default": system + product + "ro.build.type=user\n",
+        "VENDOR_BOOT/RAMDISK/prop.default": system + vendor + product + "ro.build.type=user\n",
         "VENDOR/etc/init/seriallogging.rc": "service seriallogging /system/bin/logcat -b all -f /dev/hvc2\n",
         "VENDOR/etc/init/init.cutf_cvm.rc": ("on boot\n    start socket_vsock_proxy\n"
                                              "service socket_vsock_proxy /vendor/bin/socket_vsock_proxy\n"
@@ -299,7 +303,7 @@ class SourceTarget(unittest.TestCase):
 
     def test_ci_phone_renamed_as_player_and_made_non_debuggable(self):
         for name, data in self.files.items():
-            if name.endswith((".prop", ".default", "misc_info.txt")):
+            if isinstance(name, str) and name.endswith((".prop", ".default", "misc_info.txt")):
                 phone = data.replace(PRODUCT, target.STOCK[0]).replace(DEVICE, target.STOCK[1])
                 self.files[name] = phone.replace("user", "userdebug")
         self.write()
@@ -332,8 +336,53 @@ class SourceTarget(unittest.TestCase):
         self.assertIn("SYSTEM_DLKM/", errors)
         self.assertIn("INIT_BOOT/RAMDISK/", errors)
 
+    def test_product_output_detects_stale_files_with_the_same_build_number(self):
+        self.write()
+        product = self.path.parent / "product out"
+        paths = [GUEST_LIBRARY, "SYSTEM_EXT/priv-app/EmulatteGuestService/EmulatteGuestService.apk",
+                 "SYSTEM_EXT/priv-app/EmulatteLogReader/EmulatteLogReader.apk"]
+        with ZipFile(self.path) as archive:
+            for name in paths:
+                installed = product / "system_ext" / name.split("/", 1)[1]
+                installed.parent.mkdir(parents=True)
+                installed.write_bytes(archive.read(name))
+        args = ("--build-number", "12345", "--product-out", str(product))
+        self.assertEqual(set(self.cli(0, *args)["guestFiles"]), set(paths))
+        installed.write_bytes(b"old")
+        report = self.cli(1, *args)
+        self.assertIn(paths[-1], "\n".join(report["blockers"]))
+        self.assertNotEqual(report["guestFiles"][paths[-1]]["productSha256"],
+                            report["guestFiles"][paths[-1]]["targetFilesSha256"])
+
+    def test_guest_jni_requires_the_exact_absolute_symlink(self):
+        link = next(p for p in self.files if isinstance(p, ZipInfo) and p.filename == GUEST_LINK)
+        target = self.files.pop(link)
+        self.assertIn(GUEST_LINK, self.blockers())
+        self.files[GUEST_LINK] = target
+        self.assertIn(GUEST_LINK, self.blockers())
+        del self.files[GUEST_LINK]
+        for bad in (b"", b"../../../../lib64/libplayerguest_jni.so", target.replace(b"jni", b"vdm"), target + b"\n"):
+            with self.subTest(target=bad):
+                self.files[link] = bad
+                self.assertIn(GUEST_LINK, self.blockers())
+
+    def test_guest_jni_destination_must_be_nonempty_and_regular(self):
+        del self.files[GUEST_LIBRARY]
+        self.assertIn(GUEST_LIBRARY, self.blockers())
+        self.files[GUEST_LIBRARY] = b""
+        self.assertIn(GUEST_LIBRARY, self.blockers())
+        del self.files[GUEST_LIBRARY]
+        entry = ZipInfo(GUEST_LIBRARY)
+        self.files[entry] = b"library"
+        for mode in (0o644, 0o100644):  # ZIP writers can omit the regular file type.
+            entry.external_attr = mode << 16
+            self.assertEqual(self.blockers(), "", oct(mode))
+        for mode in (0o120777, 0o40755):
+            entry.external_attr = mode << 16
+            self.assertIn(GUEST_LIBRARY, self.blockers(), oct(mode))
+
     def test_ambiguous_and_damaged_archives(self):
-        for path in ("IMAGES/userdata.img", "META/misc_info.txt", "PRODUCT/etc/build.prop"):
+        for path in ("IMAGES/userdata.img", "META/misc_info.txt", "PRODUCT/etc/build.prop", GUEST_LINK, GUEST_LIBRARY):
             self.write()
             with ZipFile(self.path, "a") as archive, self.assertWarns(UserWarning):
                 archive.writestr(path, "extra")
@@ -370,6 +419,7 @@ class SourceTarget(unittest.TestCase):
         for name, key, bad in (("SYSTEM/build.prop", "ro.build.version.release", "16"),
                                ("SYSTEM/build.prop", "ro.build.version.sdk", "36"),
                                ("SYSTEM/build.prop", "ro.build.version.security_patch", "2026-11-05"),
+                               ("VENDOR/build.prop", "ro.vendor.build.version.sdk", "36"),
                                ("VENDOR/build.prop", "ro.vendor.boot_security_patch", "2026-11-05"),
                                ("VENDOR/build.prop", "ro.vendor.build.security_patch", "2026-11-05")):
             with self.subTest(key):
@@ -379,6 +429,11 @@ class SourceTarget(unittest.TestCase):
                 self.assertIn(key, self.blockers())
                 self.files[name] += f"{key}={bad}\n"
                 self.assertIn(key, self.blockers())
+
+    def test_recovery_checks_every_vendor_sdk_assignment(self):
+        path = "VENDOR_BOOT/RAMDISK/prop.default"
+        self.files[path] = "ro.vendor.build.version.sdk=36\n" + self.files[path]
+        self.assertEqual(self.blockers(), f"{path} sets ro.vendor.build.version.sdk=36")
 
     def test_packages_must_have_regular_nonempty_contents(self):
         self.files["PRODUCT/app/Missing.apk"] = ""
@@ -525,6 +580,8 @@ class SourceTarget(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), before)
         tree = self.path.parent / "tree"
         for name, data in self.files.items():
+            if isinstance(name, ZipInfo):
+                continue  # The package signing plan only needs regular files.
             path = tree / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data if isinstance(data, bytes) else data.encode())

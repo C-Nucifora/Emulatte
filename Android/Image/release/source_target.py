@@ -28,6 +28,7 @@ import ota_certs
 import remix
 import sdk_payload
 import services
+import source_guest
 import source_overlays
 import source_policy
 import system_other
@@ -38,7 +39,9 @@ PRODUCT, DEVICE = target.PLAYER
 SYSTEM = "SYSTEM/build.prop"
 VENDOR = "VENDOR/build.prop"
 USERDATA = "IMAGES/userdata.img"
+GUEST_JNI = "libplayerguest_jni.so"
 PACKAGE_SUFFIXES = (".apk", ".apex", ".capex")
+SDK = "37"
 PATCH_LEVEL = "2026-12-05"
 # Pinned Cuttlefish shared/BoardConfig.mk. img_from_target_files builds super later.
 DYNAMIC = {*compare.PARTITIONS, "system_dlkm", "vendor_dlkm", "odm_dlkm"}
@@ -77,6 +80,19 @@ def members(archive, blockers):
     return files
 
 
+def check_guest_link(archive, blockers):
+    # Soong installs an absolute link on the device. Read its ZIP bytes without following it.
+    path = f"SYSTEM_EXT/priv-app/EmulatteGuestService/lib/arm64/{GUEST_JNI}"
+    dest = f"/system_ext/lib64/{GUEST_JNI}"
+    try:
+        entry = archive.getinfo(path)
+    except KeyError:
+        entry = None
+    if (entry is None or not stat.S_ISLNK(entry.external_attr >> 16)
+            or entry.file_size != len(dest) or archive.read(entry) != dest.encode()):
+        blockers.append(f"expected symlink {path} -> {dest}")
+
+
 def development_setting(key, value):
     if key in ("ro.emulatte.stock_variant", "ro.emulatte.stock_build"):
         return True  # The CI driver renames the product but records the original build.
@@ -105,14 +121,15 @@ def identity(archive, files, blockers):
     expected = {"ro.build.type": "user", "ro.secure": "1", "ro.debuggable": "0", "ro.adb.secure": "1",
                 "ro.build.id": "CP4A.261205.010", "ro.build.version.incremental": number,
                 "ro.build.version.release": "17", "ro.build.version.release_or_codename": "17",
-                "ro.build.version.sdk": "37", compare.PATCH_LEVELS["system"]: PATCH_LEVEL}
+                "ro.build.version.sdk": SDK, compare.PATCH_LEVELS["system"]: PATCH_LEVEL}
     for key in sorted(expected.keys() - system.keys()):
         blockers.append(f"{SYSTEM} lacks {key}")
     vendor = dict(props[VENDOR])
-    for key in (compare.PATCH_LEVELS["vendor"], compare.PATCH_LEVELS["boot"]):
+    for key, value in (("ro.vendor.build.version.sdk", SDK), (compare.PATCH_LEVELS["vendor"], PATCH_LEVEL),
+                       (compare.PATCH_LEVELS["boot"], PATCH_LEVEL)):
         if key not in vendor:
             blockers.append(f"{VENDOR} lacks {key}")
-        expected[key] = PATCH_LEVEL
+        expected[key] = value
     for partition, path in (("product", PRODUCT_PROPS), ("vendor", VENDOR)):
         values = dict(props[path])
         for field, value in (("name", PRODUCT), ("device", DEVICE)):
@@ -282,7 +299,7 @@ def signing(archive, files, manifest, blockers):
                 nonPlatformRepackOverlays=sorted(p for p in repack & files if overlays.get(p) != target.PLATFORM))
 
 
-def inspect(path, build_number=None, *, tools=None, expect_avf="full"):
+def inspect(path, build_number=None, *, tools=None, expect_avf="full", product_out=None):
     blockers = []
     report = dict(kind="emulatte-source-target", format=1, targetFiles=path.name,
                   expectedTarget=f"{PRODUCT}-cp4a-user", blockers=blockers,
@@ -293,9 +310,13 @@ def inspect(path, build_number=None, *, tools=None, expect_avf="full"):
         report["targetFilesSha256"] = remix.sha256(path)
         with ZipFile(path) as archive:
             files = members(archive, blockers)
+            check_guest_link(archive, blockers)
+            if product_out is not None:
+                report["guestFiles"] = source_guest.inspect(archive, product_out, blockers)
             manifest = json.loads((remix.HERE / "payload.json").read_text())
             required = {SYSTEM, PRODUCT_PROPS, VENDOR, MISC, APK, APEX, "OTA/android-info.txt",
                         "BOOT/kernel", system_other.FSTAB, system_other.KEY, fsverity.FRAMEWORK, *MANIFESTS,
+                        f"SYSTEM_EXT/lib64/{GUEST_JNI}",
                         "SYSTEM_EXT/overlay/EmulatteFrameworkOverlay.apk", f"VENDOR/apex/{compare.COMPOSER}"}
             required.update(f"{app['partition'].upper()}/priv-app/{app['name']}/{app['name']}.apk"
                             for app in manifest["apps"])
@@ -347,11 +368,13 @@ def main(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path, help="player target_files.zip from m dist")
     parser.add_argument("--build-number", help="require this exact BUILD_NUMBER from the build")
+    parser.add_argument("--product-out", type=Path, help="compare the guest files with this build's ANDROID_PRODUCT_OUT")
     parser.add_argument("--tools", type=Path, help="use this build's host tools to check overlays and the AVF payload")
     parser.add_argument("--expect-avf", choices=("full", "reduced"), default="full",
                         help="require the reduced AVF layout only for a comparison build")
     args = parser.parse_args(argv)
-    report = inspect(args.archive, args.build_number, tools=args.tools, expect_avf=args.expect_avf)
+    report = inspect(args.archive, args.build_number, tools=args.tools, expect_avf=args.expect_avf,
+                     product_out=args.product_out)
     print(json.dumps(report, indent=2, sort_keys=True))
     return int(bool(report["blockers"]))
 

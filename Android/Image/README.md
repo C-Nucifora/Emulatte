@@ -322,7 +322,8 @@ Use the paths selected by `player_archives` even if older ZIPs remain in the sam
 
 ```bash
 python3 -B "$PLAYER/Android/Image/release/source_target.py" "$archive" \
-  --build-number "$BUILD_NUMBER" --tools "$ANDROID_HOST_OUT/bin" > "$dist/player-target-$BUILD_NUMBER.json"
+  --build-number "$BUILD_NUMBER" --product-out "$ANDROID_PRODUCT_OUT" \
+  --tools "$ANDROID_HOST_OUT/bin" > "$dist/player-target-$BUILD_NUMBER.json"
 ```
 
 Read the report even on exit 1. Keep it beside the pinned manifest.
