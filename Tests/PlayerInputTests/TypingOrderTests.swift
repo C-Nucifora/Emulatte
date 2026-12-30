@@ -260,6 +260,30 @@ struct TypingWaitTests {
     #expect(keys.values == [f1Down, f1Down, f1Up])
   }
 
+  @Test(arguments: [false, true], [false, true])
+  func aLateCaretMoveKeepsTheNewComposition(queued: Bool, cancel: Bool) {
+    typing.editorChanged(notes, restarted: false)
+    typing.insert("x", replacing: noRange)
+    let moved = channel.sequence
+    if queued {
+      // Backspace waits for x and holds the composition behind it.
+      typing.interrupt()
+      typing.post(KeyGate.Key(code: 14, isDown: true))
+    }
+    typing.mark("ni", selection: NSRange(location: 0, length: 1), replacing: noRange)
+    typing.displaced(through: moved, composing: false)
+    typing.applied(through: moved)
+    #expect(typing.composer.markedRange == NSRange(location: 0, length: 2))
+    #expect(typing.composer.selectedRange == NSRange(location: 0, length: 1))
+    if cancel {
+      typing.mark("", selection: noRange, replacing: noRange)
+    } else {
+      typing.insert("你", replacing: noRange)
+    }
+    #expect(
+      channel.calls == [.commit("x", 0), .compose("ni", 0..<1, 0), .commit(cancel ? "" : "你", 0)])
+  }
+
   @Test func aClickWaitsForTheTextTypedBeforeIt() {
     let touches = Recorder<KeyGate.Touch>()
     typing.postTouch = { [touches] in touches.values.append($0) }

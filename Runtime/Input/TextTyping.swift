@@ -252,7 +252,8 @@ final class TextTyping {
   /// the editor still has the composing text.
   func displaced(through sequence: UInt64, composing: Bool) {
     composer.displaced(through: sequence)
-    guard composer.hasMarkedText, !composing else { return }
+    // While a mark is open, its latest update is the last edit. An earlier move cannot end it.
+    guard composer.hasMarkedText, !composing, !gate.hasEdit(after: sequence) else { return }
     dropMarkedText()
     send(composer.abandonMarkedText())
     composer.forget()

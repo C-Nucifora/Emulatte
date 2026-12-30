@@ -80,6 +80,14 @@ struct KeyGate {
 
   mutating func discardTouches() { queue.removeAll(where: \.isTouch) }
 
+  /// An edit waiting behind a key or click has no sequence number yet.
+  func hasEdit(after sequence: UInt64) -> Bool {
+    lastSent > sequence || queue.contains {
+      if case .operation(_, closes: true) = $0 { return true }
+      return false
+    }
+  }
+
   /// The oldest item if it may go now. Things leave in the order they came, so one waiting
   /// key holds up all that is behind it. Pass `namingKeys` while an Android editor has
   /// input. Only then does the guest see keys pass.
