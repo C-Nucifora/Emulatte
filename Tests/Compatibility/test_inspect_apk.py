@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import struct
 import sys
 import tempfile
@@ -27,6 +28,7 @@ import predict  # noqa: E402
 ANDROID_NS = "http://schemas.android.com/apk/res/android"
 ATTR_RESOURCE_IDS = {
     "name": 0x01010003,
+    "hasCode": 0x0101000C,
     "enabled": 0x0101000E,
     "screenOrientation": 0x0101001E,
     "targetActivity": 0x01010202,
@@ -432,6 +434,96 @@ class TestInspectApk(unittest.TestCase):
                 self.assertEqual(app["native_code"], native)
                 result = predict.predict_app({"id": "sample", **app}, report)
                 self.assertEqual(result["status"], status)
+
+    def test_selected_splits_keep_base_gles_and_config_abi(self):
+        base = make_manifest_tree(min_sdk=32, target_sdk=35, orientation=None)
+        base[2].insert(1, ("uses-feature", [(ANDROID_NS, "glEsVersion", 0x00030002)], []))
+        base_apk = io.BytesIO()
+        with zipfile.ZipFile(base_apk, "w") as zf:
+            zf.writestr("AndroidManifest.xml", build_axml(base))
+
+        report = {
+            "schema": 2,
+            "build": {"sdk": 37, "abis": ["arm64-v8a"]},
+            "graphics": {"reported": "3.1", "es3": {"version": "OpenGL ES 3.1"}},
+        }
+        for master, config, abi, status in (
+            ("splits/base-master_2.apk", "splits/base-arm64_v8a_2.apk", "arm64-v8a", predict.STATUS_MAY),
+            ("base.apk", "config.x86_64.APK", "x86_64", predict.STATUS_FAIL),
+            ("master.ApK", "base.apk", "x86_64", predict.STATUS_FAIL),
+        ):
+            with self.subTest(config=config):
+                split = (
+                    "manifest",
+                    [*base[1], (None, "split", "config." + abi.replace("-", "_"))],
+                    [
+                        ("uses-sdk", [(ANDROID_NS, "minSdkVersion", 32)], []),
+                        ("application", [(ANDROID_NS, "hasCode", False)], []),
+                    ],
+                )
+                config_apk = io.BytesIO()
+                with zipfile.ZipFile(config_apk, "w") as zf:
+                    zf.writestr("AndroidManifest.xml", build_axml(split))
+                    zf.writestr(f"lib/{abi}/ffmpeg", b"")
+                bundle = self.root / "selected.apks"
+                with zipfile.ZipFile(bundle, "w") as zf:
+                    zf.writestr(config, config_apk.getvalue())
+                    zf.writestr(master, base_apk.getvalue())
+
+                app = inspect_apk.inspect_apk(bundle)
+                self.assertEqual(app["abis"], [abi])
+                self.assertEqual(app["required_gles_version"], "3.2")
+                self.assertEqual(app["target_sdk"], 35)
+                result = predict.predict_app({"id": "sample", **app}, report)
+                self.assertEqual(result["status"], status)
+
+    def test_an_apk_variant_cannot_borrow_native_support_from_an_alternative(self):
+        def apk(abi, split=None, **fields):
+            tree = make_manifest_tree(**fields)
+            if split:
+                tree[1].append((None, "split", split))
+            data = io.BytesIO()
+            with zipfile.ZipFile(data, "w") as zf:
+                zf.writestr("AndroidManifest.xml", build_axml(tree))
+                zf.writestr(f"lib/{abi}/ffmpeg", b"")
+            return data.getvalue()
+
+        bundle = self.root / "variants.apks"
+        base = apk("x86")
+        other = apk("arm64-v8a")
+        with zipfile.ZipFile(bundle, "w") as zf:
+            zf.writestr("splits/base-master.apk", base)
+            zf.writestr("standalones/standalone-arm64.apk", other)
+            zf.writestr("universal.apk", other)
+            zf.writestr("instant/base.apk", other)
+        self.assertEqual(inspect_apk.inspect_apk(bundle)["abis"], ["x86"])
+
+        split = apk("x86", "config.x86")
+        for parts, error in (
+            ([split], "no base APK"),
+            ([base, other], "Multiple base APKs"),
+            ([base, apk("arm64-v8a", "config.arm64", package="org.other")], "different Android packages"),
+            ([apk("arm64-v8a", "config.arm64", version_code=2), base], "different versions"),
+        ):
+            with self.subTest(error=error):
+                with zipfile.ZipFile(bundle, "w") as zf:
+                    for index, data in enumerate(parts):
+                        zf.writestr(f"splits/base-master_{index}.apk", data)
+                with self.assertRaisesRegex(ValueError, error):
+                    inspect_apk.inspect_apk(bundle)
+
+        for files, error in ((["main.apk"], None), (["main.apk"] * 2, "twice"), (["gone.apk"], "missing APK")):
+            with self.subTest(files=files):
+                meta = {"split_apks": [{"file": name} for name in files]}
+                with zipfile.ZipFile(bundle, "w") as zf:
+                    zf.writestr("manifest.json", json.dumps(meta).encode("utf-8-sig"))
+                    zf.writestr("main.apk", base)
+                    zf.writestr("base.apk", other)
+                if error:
+                    with self.assertRaisesRegex(ValueError, error):
+                        inspect_apk.inspect_apk(bundle)
+                else:
+                    self.assertEqual(inspect_apk.inspect_apk(bundle)["abis"], ["x86"])
 
     def test_android_native_entry_names_and_path_lengths(self):
         path = self.root / "paths.apk"

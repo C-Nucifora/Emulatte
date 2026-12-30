@@ -510,38 +510,41 @@ def _read_zip_member_bounded(
     return buf.getvalue()
 
 
-def _find_nested_base_apk(
+def _nested_apks(
     archive: zipfile.ZipFile,
     info_by_name: Dict[str, zipfile.ZipInfo],
     budget: _ReadBudget,
-) -> Optional[str]:
-    names = set(info_by_name)
-    for candidate in ("base.apk", "splits/base-master.apk"):
-        if candidate in names:
-            return candidate
+) -> Tuple[List[zipfile.ZipInfo], Optional[str]]:
+    """Use the same XAPK file list and bundletool alternatives as PackageInspector."""
+    apks = {name: info for name, info in info_by_name.items() if name.lower().endswith(".apk")}
+    if len(apks) > MAX_NESTED_APKS:
+        raise ValueError(f"Archive contains {len(apks)} nested APKs, exceeding limit {MAX_NESTED_APKS}")
+    package = None
     if "manifest.json" in info_by_name:
-        try:
-            raw_meta = _read_zip_member_bounded(
-                archive, info_by_name["manifest.json"], MAX_META_JSON_BYTES, budget
-            )
-            meta = json.loads(raw_meta.decode("utf-8", errors="replace"))
-        except ValueError as exc:
-            if "exceed" in str(exc).lower():
-                raise
-            meta = {}
-        if isinstance(meta, dict):
-            split_apks = meta.get("split_apks")
-            if isinstance(split_apks, list):
-                for item in split_apks:
-                    if isinstance(item, dict) and item.get("id") == "base":
-                        fname = item.get("file")
-                        if isinstance(fname, str) and fname in names:
-                            return fname
-            pkg = meta.get("package_name")
-            if isinstance(pkg, str) and f"{pkg}.apk" in names:
-                return f"{pkg}.apk"
-    apk_members = sorted(n for n in names if n.endswith(".apk") and not Path(n).name.startswith("config."))
-    return apk_members[0] if apk_members else None
+        raw = _read_zip_member_bounded(archive, info_by_name["manifest.json"], MAX_META_JSON_BYTES, budget)
+        meta = json.loads(raw.decode("utf-8-sig"))
+        if not isinstance(meta, dict):
+            raise ValueError("Invalid package. Expected an XAPK manifest object.")
+        package = meta.get("package_name")
+        declared = meta.get("split_apks")
+        if declared is not None and not isinstance(declared, list):
+            raise ValueError("Invalid XAPK split list")
+        if declared:
+            selected = {}
+            for entry in declared:
+                name = entry.get("file") if isinstance(entry, dict) else None
+                if not isinstance(name, str) or name not in apks:
+                    raise ValueError("The XAPK manifest names a missing APK")
+                if name in selected:
+                    raise ValueError(f"The XAPK manifest lists {name!r} twice")
+                selected[name] = apks[name]
+            return list(selected.values()), package
+
+    names = [name for name in apks if not name.startswith("asset-slices/")]
+    if any(name == "base.apk" or name.startswith("splits/") for name in names):
+        names = [name for name in names if name != "universal.apk"
+                 and not name.startswith(("standalones/", "instant/"))]
+    return [apks[name] for name in names], package
 
 
 def _should_read_blob(member: str) -> bool:
@@ -591,22 +594,15 @@ def _read_package_contents(
             return manifest_bytes, abis, names_list, blobs
 
         for info in infos:
-            if info.filename.endswith((".apks", ".xapk")):
+            if info.filename.lower().endswith((".apks", ".xapk")):
                 raise ValueError(
                     f"Nested archive depth exceeds limit ({MAX_NESTED_DEPTH}) for {info.filename!r}"
                 )
 
-        apk_infos = [info for info in infos if info.filename.endswith(".apk")]
-        if len(apk_infos) > MAX_NESTED_APKS:
-            raise ValueError(
-                f"Archive {path.name} contains {len(apk_infos)} nested APKs, exceeding limit {MAX_NESTED_APKS}"
-            )
-        base_name = _find_nested_base_apk(archive, info_by_name, budget)
-        if base_name is None:
-            raise ValueError(f"Archive {path.name} contains neither AndroidManifest.xml nor a base APK")
-
+        apk_infos, package = _nested_apks(archive, info_by_name, budget)
         abis_set: set[str] = set()
         manifest_bytes = None
+        version = None
         all_files: List[str] = list(names_list)
         blobs = {}
         for info in apk_infos:
@@ -623,24 +619,41 @@ def _read_package_contents(
                 # Only reject depth > 1 when a nested archive lacks a manifest and wraps archives;
                 # legitimate APKs (like App Manager) can bundle .apk files as opaque assets that we never open.
                 if "AndroidManifest.xml" not in part_by_name and any(
-                    pname.endswith((".apk", ".apks", ".xapk")) for pname in part_names
+                    pname.lower().endswith((".apk", ".apks", ".xapk")) for pname in part_names
                 ):
                     raise ValueError(
                         f"Nested archive depth exceeds limit ({MAX_NESTED_DEPTH}) inside {info.filename!r}"
                     )
                 all_files.extend(part_names)
                 abis_set.update(_abis_in_zip(part))
-                if info.filename == base_name and "AndroidManifest.xml" in part_by_name:
-                    manifest_bytes = _read_zip_member_bounded(
+                if "AndroidManifest.xml" in part_by_name:
+                    candidate = _read_zip_member_bounded(
                         part, part_by_name["AndroidManifest.xml"], MAX_MANIFEST_BYTES, budget
                     )
+                    root = parse_axml(candidate)
+                    attrs = root["attrs"]
+                    if root["tag"] != "manifest" or not attrs.get("package"):
+                        raise ValueError(f"Invalid manifest in {info.filename!r}")
+                    if package is not None and attrs["package"] != package:
+                        raise ValueError("The bundle names different Android packages")
+                    package = attrs["package"]
+                    if attrs.get("versionCode") is not None:
+                        current = (attrs.get("versionCodeMajor", 0), attrs["versionCode"])
+                        if version is not None and version != current:
+                            raise ValueError("The bundle contains APKs from different versions")
+                        version = current
+                    # A configuration APK can sort first or even be named base.apk.
+                    if not attrs.get("split"):
+                        if manifest_bytes is not None:
+                            raise ValueError("Multiple base APKs. Inspect one APK variant at a time.")
+                        manifest_bytes = candidate
                 for pinfo in part_infos:
                     if _should_read_blob(pinfo.filename) and pinfo.filename not in blobs:
                         blobs[pinfo.filename] = _read_zip_member_bounded(
                             part, pinfo, MAX_MEMBER_BYTES, budget
                         )
         if manifest_bytes is None:
-            raise ValueError(f"Missing AndroidManifest.xml in {base_name}")
+            raise ValueError(f"Archive {path.name} contains no base APK")
         return manifest_bytes, sorted(abis_set), all_files, blobs
 
 

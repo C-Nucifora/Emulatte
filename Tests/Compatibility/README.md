@@ -74,9 +74,13 @@ The predictor applies the same rules to every app, including entries marked
 
 `inspect_apk.py` follows [Android 17's filename rules](https://android.googlesource.com/platform/frameworks/base/+/008444ab4b0b846a884dcbe6de97d8d5cd4e7451/libs/androidfw/ApkParsing.cpp#36).
 Tools such as `lib/x86/ffmpeg` count toward the ABI check alongside `.so` files.
-For APKS and XAPK, the predictor uses the `abis` list from all APKs in the archive.
+For APKS and XAPK, the inspector reads each selected APK's manifest to find the
+base, even when a configuration split is named `base.apk`. It uses the XAPK
+file list when present. For split bundles, it leaves out standalone, universal
+and instant alternatives. If several base APKs remain, select one variant first.
 [Android checks only the APKs sent for installation](https://android.googlesource.com/platform/frameworks/base/+/008444ab4b0b846a884dcbe6de97d8d5cd4e7451/core/java/com/android/internal/content/NativeLibraryHelper.java#234).
-To predict a specific split install, inspect a bundle containing just those APKs.
+The predictor combines the ABIs of the selected APKs. To check one device's
+language, density and ABI selection, inspect a bundle containing just those APKs.
 
 ## Install checks on 28 December 2026
 
