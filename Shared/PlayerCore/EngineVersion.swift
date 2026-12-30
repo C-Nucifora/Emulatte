@@ -35,8 +35,7 @@ enum EngineBinary {
     let output = Pipe()
     let reader = output.fileHandleForReading.fileDescriptor
     guard fcntl(reader, F_SETFL, O_NONBLOCK) == 0 else { return nil }
-    let exited = DispatchSemaphore(value: 0)
-    process.terminationHandler = { _ in exited.signal() }
+    let exited: DispatchSemaphore
     process.executableURL = binary
     process.environment = environment
     process.arguments = [argument]
@@ -44,7 +43,7 @@ enum EngineBinary {
     process.standardOutput = output
     process.standardError = FileHandle.nullDevice
     try Task.checkCancellation()
-    do { try launchProcess(process) } catch { return nil }
+    do { exited = try QuitTasks.instances.launch(process) } catch { return nil }
     let deadline = SuspendingClock.now + timeout
     var bytes = [UInt8](repeating: 0, count: answerBytes + 1)
     var count = 0
@@ -75,7 +74,7 @@ enum EngineBinary {
         }
       }
     } catch {
-      // The probe has no guest disks open. Never wait for a stuck probe to exit.
+      // Let the caller continue. Quit still waits for the probe to exit.
       EngineExit.signals(for: process)?(SIGKILL)
       throw error
     }

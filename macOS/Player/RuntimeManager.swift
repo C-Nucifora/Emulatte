@@ -147,7 +147,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   var installing: (() -> AndroidLifecycle.Install?)?
   var transferring: (() -> Bool)?
   var onTermination: ((Bool) -> Void)?
-  let instanceTasks = QuitTasks()
+  let instanceTasks = QuitTasks.instances
   /// The person has confirmed a quit and Android has stopped. Only a clean-up is
   /// left, and nothing may start or change an instance during that.
   var quitPending = false {

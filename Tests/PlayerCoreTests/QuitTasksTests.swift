@@ -1,9 +1,43 @@
-import PlayerCore
+import Foundation
 import TestSupport
 import Testing
 
+@testable import PlayerCore
+
 @MainActor
 struct QuitTasksTests {
+  @Test func aFailedLaunchReleasesItsHold() {
+    let tasks = QuitTasks()
+    let helper = Process()
+    helper.executableURL = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    #expect(throws: (any Error).self) { try tasks.launch(helper) }
+    #expect(!tasks.busy)
+  }
+
+  @Test func quitTracksAHelperAfterTheCallerStopsWaiting() async throws {
+    let tasks = QuitTasks()
+    let input = Pipe()
+    let helper = Process()
+    helper.executableURL = URL(filePath: "/bin/cat")
+    helper.standardInput = input
+    helper.standardOutput = FileHandle.nullDevice
+    defer { try? input.fileHandleForWriting.close() }
+    let caller = tasks.start {
+      do {
+        _ = try tasks.launch(helper)
+      } catch {
+        Issue.record(error)
+      }
+    }
+    try await bounded { await caller.value }
+    #expect(helper.isRunning)
+    try await bounded { await tasks.waitForQuit(within: .zero) }
+    #expect(tasks.busy)
+    try input.fileHandleForWriting.close()
+    try await bounded { await tasks.waitForQuit(within: .seconds(60)) }
+    #expect(!helper.isRunning && !tasks.busy)
+  }
+
   @Test func removalWaitsForTheLastFileTaskEvenAfterCancellation() async throws {
     let tasks = QuitTasks()
     let (stream, release) = AsyncStream<Void>.makeStream()

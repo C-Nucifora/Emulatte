@@ -184,8 +184,7 @@ public struct InstanceEngine: Sendable {
       else { throw PlayerError("Emulatte couldn’t create a temporary file. Check the free space on your Mac and try again.") }
     }
     let process = Process()
-    let exited = DispatchSemaphore(value: 0)
-    process.terminationHandler = { _ in exited.signal() }
+    let exited: DispatchSemaphore
     process.executableURL = binary
     process.environment = environment
     process.arguments = arguments
@@ -193,7 +192,7 @@ public struct InstanceEngine: Sendable {
     process.standardOutput = try FileHandle(forWritingTo: output)
     process.standardError = try FileHandle(forWritingTo: errors)
     do {
-      try launchProcess(process)
+      exited = try QuitTasks.instances.launch(process)
     } catch {
       throw PlayerError("Emulatte couldn’t run the software that starts Android. Quit Emulatte and open it again.")
     }
