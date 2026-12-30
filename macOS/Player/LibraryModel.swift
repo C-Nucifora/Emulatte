@@ -113,11 +113,11 @@ final class LibraryModel: ObservableObject {
     fileTasks = files
     sharedFolder = SharedFolder(tasks: files)
     launcherLock = lock
-    sharedFolder.onUnconfirmedSave = { [weak self] save in
+    sharedFolder.onSaveWarning = { [weak self] save in
       self?.reportFileWarning(
         LibraryFailure(
-          "Android didn’t confirm a shared file save", save.localizedDescription,
-          recovery: save.original.map(LibraryFailure.Recovery.reveal)), sharedSave: true)
+          save.title, save.message, recovery: save.original.map(LibraryFailure.Recovery.reveal)),
+        sharedSave: true)
     }
     session.hasSystemWindow = { [weak self] in self?.systemDisplay != nil }
     session.canPauseWhenIdle = { [weak self] in
@@ -252,7 +252,7 @@ final class LibraryModel: ObservableObject {
     [error, fileWarnings.first?.failure].compactMap { $0 }
   }
 
-  var hasUnconfirmedSave: Bool { fileWarnings.contains { $0.sharedSave } }
+  var hasSharedSaveWarning: Bool { fileWarnings.contains { $0.sharedSave } }
 
   func reportUnfinishedFile(_ message: String) {
     reportFileWarning(LibraryFailure("Emulatte couldn’t delete an unfinished file", message))

@@ -17,13 +17,13 @@ struct SharedFolderTests {
     folder.disconnect()
     _ = try #require(folder.begin())
     model.reportUnfinishedFile("Unfinished download")
-    #expect(!model.hasUnconfirmedSave)
+    #expect(!model.hasSharedSaveWarning)
     let first = try #require(model.failures.first)
     let file = URL(filePath: "/Shared/notes.txt")
     let previous = URL(filePath: "/Temporary/notes.txt")
     let save = GuestClient.UnconfirmedSave(file: file, original: previous)
-    folder.onUnconfirmedSave?(save)
-    #expect(model.hasUnconfirmedSave)
+    folder.onSaveWarning?(save.warning)
+    #expect(model.hasSharedSaveWarning)
     #expect(!folder.finish(old, status: save.localizedDescription))
     #expect(folder.status == nil)
     #expect(folder.state == .choosing)
@@ -36,19 +36,38 @@ struct SharedFolderTests {
     #expect(warning.message.contains(file.path))
     #expect(presented == 2)
     model.dismissFailure(warning)
-    #expect(!model.hasUnconfirmedSave)
+    #expect(!model.hasSharedSaveWarning)
     #expect(model.failures.isEmpty)
   }
 
   @Test func aFailedRecoveryDoesNotOfferAMissingPath() throws {
     let model = LibraryModel(lock: nil)
     let file = URL(filePath: "/Shared/notes.txt")
-    model.sharedFolder.onUnconfirmedSave?(.init(file: file, original: nil))
-    #expect(model.hasUnconfirmedSave)
+    model.sharedFolder.onSaveWarning?(GuestClient.UnconfirmedSave(file: file, original: nil).warning)
+    #expect(model.hasSharedSaveWarning)
     let warning = try #require(model.failures.first)
     #expect(warning.recovery == nil)
     #expect(warning.message.contains(file.path))
     #expect(warning.message.contains("couldn’t keep the previous version"))
+  }
+
+  @Test func confirmedSaveWarningsOfferOnlyKnownPaths() throws {
+    let model = LibraryModel(lock: nil)
+    let file = URL(filePath: "/Shared/notes.txt")
+    let previous = URL(filePath: "/Temporary/notes.txt")
+    model.sharedFolder.onSaveWarning?(.init(file: file, original: nil, reason: .macEdit))
+    model.sharedFolder.onSaveWarning?(.init(file: file, original: previous, reason: .cleanup))
+    let edit = try #require(model.failures.first)
+    #expect(edit.recovery == nil)
+    #expect(edit.message.contains("couldn’t keep the previous version"))
+    model.dismissFailure(edit)
+    #expect(model.hasSharedSaveWarning)
+    let cleanup = try #require(model.failures.first)
+    #expect(cleanup.title.contains("couldn’t remove"))
+    #expect(cleanup.message.contains(previous.path))
+    #expect(cleanup.recovery == .reveal(previous))
+    model.dismissFailure(cleanup)
+    #expect(!model.hasSharedSaveWarning)
   }
 
   @Test func removalWaitsForTheLastFileTaskEvenAfterCancellation() async throws {
@@ -77,8 +96,10 @@ struct SharedFolderTests {
     let copy = Task { for await _ in stream {} }
     let worker = model.fileTasks.start {
       await copy.value
-      model.sharedFolder.onUnconfirmedSave?(
-        .init(file: URL(filePath: "/Shared/save"), original: URL(filePath: "/Temporary/save")))
+      model.sharedFolder.onSaveWarning?(
+        .init(
+          file: URL(filePath: "/Shared/save"), original: URL(filePath: "/Temporary/save"),
+          reason: .unconfirmed(edited: false)))
     }
     worker.cancel()
     #expect(model.session.phase == .stopped)
@@ -102,13 +123,16 @@ struct SharedFolderTests {
     let model = delegate.model
     let previous = URL(filePath: "/Temporary/save")
     let reply = delegate.requestQuit(.shared) { _ in
-      model.sharedFolder.onUnconfirmedSave?(
-        .init(file: URL(filePath: "/Shared/save"), original: previous))
+      model.sharedFolder.onSaveWarning?(
+        .init(file: URL(filePath: "/Shared/save"), original: previous, reason: .macEdit))
       return true
     }
     #expect(reply == .terminateCancel)
     #expect(!model.session.quitPending)
     let warning = try #require(model.failures.first)
+    #expect(warning.title.contains("Mac app"))
+    #expect(warning.message.contains(previous.path))
+    #expect(!warning.message.contains("didn’t confirm"))
     #expect(warning.recovery == .reveal(previous))
     let retry = delegate.requestQuit(.shared) { _ in
       Issue.record("Quit asked again before the warning was dismissed.")

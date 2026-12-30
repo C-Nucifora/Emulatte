@@ -79,11 +79,18 @@ final class FolderAccess {
     var writes: Bool { flags & O_ACCMODE != O_RDONLY }
   }
 
-  /// Hold the old contents until Android acknowledges the save. Dropping the
-  /// replacement without calling keepOriginal cleans up the temporary directory.
+  /// Hold the old contents until the reply has been sent and, if requested,
+  /// acknowledged. An editor on the Mac can still write to the old file.
   struct Replacement {
+    enum Reply { case delivered, lost }
+
+    struct Previous {
+      let url: URL?
+      let edited: Bool
+    }
+
     let file: URL
-    let keepOriginal: () -> (url: URL, edited: Bool)?
+    let finish: (Reply) -> Previous?
   }
 
   /// The new contents of a file that Android is replacing. Until they are complete,
@@ -129,40 +136,50 @@ final class FolderAccess {
     }
 
     /// A swap left the old file under the draft's name. A plain rename unlinked
-    /// it, so copy from its open descriptor only if confirmation failed.
-    func keepOriginal(_ replaced: FileHandle?) -> (url: URL, edited: Bool)? {
-      // An editor with the original still open can write to it after the save.
-      // Keep those edits too, but never offer an unrelated file at the same path.
-      let edited: Bool
-      var found = Darwin.stat()
+    /// it, so only the open descriptor can recover a lost reply or a late edit.
+    func finish(_ reply: Replacement.Reply, replaced: FileHandle?) -> Replacement.Previous? {
       if let replaced {
         guard let source = try? FolderAccess.status(replaced),
           Identity(source) == Identity(original)
         else { return nil }
-        edited = !matches(source)
-        let fd = Darwin.open(url.path, O_WRONLY | O_CREAT | O_EXCL | FolderAccess.flags, 0o600)
-        guard fd >= 0 else { return nil }
-        defer { Darwin.close(fd) }
-        let copied =
-          fcopyfile(replaced.fileDescriptor, fd, nil, copyfile_flags_t(COPYFILE_ALL)) == 0
-          && fsync(fd) == 0
-        var copy = Darwin.stat()
-        guard fstat(fd, &copy) == 0, lstat(url.path, &found) == 0, Identity(copy) == Identity(found)
-        else { return nil }
-        guard copied, copy.st_size == source.st_size,
-          let after = try? FolderAccess.status(replaced), Self.unchanged(after, since: source)
-        else {
-          unlink(url.path)
+        let edited = !matches(source)
+        guard reply == .lost || edited else { return nil }
+        return .init(url: copyOriginal(replaced, source: source), edited: edited)
+      }
+
+      // Never offer or delete an unrelated file at the same path.
+      var found = Darwin.stat()
+      guard lstat(url.path, &found) == 0, Identity(found) == Identity(original) else { return nil }
+      canDiscard = false
+      if reply == .delivered, matches(found) {
+        if unlink(url.path) == 0 {
+          rmdir(folder.path)
           return nil
         }
-      } else {
-        guard lstat(url.path, &found) == 0, Identity(found) == Identity(original) else {
-          return nil
-        }
-        edited = !matches(found)
+        guard lstat(url.path, &found) == 0, Identity(found) == Identity(original) else { return nil }
+      }
+      return .init(url: url, edited: !matches(found))
+    }
+
+    private func copyOriginal(_ replaced: FileHandle, source: Darwin.stat) -> URL? {
+      let fd = Darwin.open(url.path, O_WRONLY | O_CREAT | O_EXCL | FolderAccess.flags, 0o600)
+      guard fd >= 0 else { return nil }
+      defer { Darwin.close(fd) }
+      let copied =
+        fcopyfile(replaced.fileDescriptor, fd, nil, copyfile_flags_t(COPYFILE_ALL)) == 0
+        && fsync(fd) == 0
+      var copy = Darwin.stat()
+      var found = Darwin.stat()
+      guard fstat(fd, &copy) == 0, lstat(url.path, &found) == 0, Identity(copy) == Identity(found)
+      else { return nil }
+      guard copied, copy.st_size == source.st_size,
+        let after = try? FolderAccess.status(replaced), Self.unchanged(after, since: source)
+      else {
+        unlink(url.path)
+        return nil
       }
       canDiscard = false
-      return (url, edited)
+      return url
     }
 
     /// Also takes away the old contents, which are here after a publication.
@@ -479,7 +496,7 @@ final class FolderAccess {
     ids[published] = id
     nodes[id] = published
     let replaced = swapped ? nil : original
-    return Replacement(file: node.url) { draft.keepOriginal(replaced) }
+    return Replacement(file: node.url) { draft.finish($0, replaced: replaced) }
   }
 
   func size(_ handle: String) throws -> Int64 {

@@ -1,58 +1,91 @@
 import Foundation
 
 extension GuestClient {
+  /// Both paths belong to the Mac. Neither goes back to the Android app.
+  public struct SaveWarning: Sendable {
+    enum Reason: Sendable {
+      case unconfirmed(edited: Bool)
+      case macEdit
+      case cleanup
+    }
+
+    public let file: URL
+    public let original: URL?
+    let reason: Reason
+
+    public var title: String {
+      switch reason {
+      case .unconfirmed: "Android didn’t confirm a shared file save"
+      case .macEdit: "A Mac app edited the previous version"
+      case .cleanup: "Emulatte couldn’t remove the previous version"
+      }
+    }
+
+    public var message: String {
+      var detail: String
+      switch reason {
+      case .unconfirmed(let edited):
+        detail =
+          "Your Mac saved “\(file.path)”, but Android didn’t confirm the save. Check the file before saving again."
+        if edited { detail += "\n\nA Mac app made later edits to the previous version." }
+      case .macEdit:
+        detail =
+          "Android saved “\(file.path)”. A Mac app wrote to the old file while it was still open."
+      case .cleanup:
+        detail =
+          "Android saved “\(file.path)”. The previous version is still in temporary storage."
+      }
+      guard let original else {
+        return "\(detail)\n\nEmulatte couldn’t keep the previous version."
+      }
+      return """
+        \(detail)
+
+        To keep the previous version, move it out of temporary storage now.
+        \(original.path)
+        """
+    }
+  }
+
   /// The replacement is already visible on the Mac. Never retry or roll it back
   /// here, as another editor may have changed the file in the meantime.
   public struct UnconfirmedSave: LocalizedError {
-    public let file: URL
-    public let original: URL?
-    private let edited: Bool
+    public let warning: SaveWarning
+    public var file: URL { warning.file }
+    public var original: URL? { warning.original }
+    public var errorDescription: String? { warning.message }
 
     init(file: URL, original: URL?, edited: Bool = false) {
-      self.file = file
-      self.original = original
-      self.edited = edited
-    }
-
-    public var errorDescription: String? {
-      let message =
-        "Your Mac saved “\(file.path)”, but Android didn’t confirm the save. Check the file before saving again."
-      guard let original else {
-        return "\(message)\n\nEmulatte couldn’t keep the previous version."
-      }
-      let details = edited ? "The previous version includes later edits from your Mac.\n" : ""
-      return """
-        \(message)
-
-        \(details)To keep the previous version, move it out of temporary storage now.
-        \(original.path)
-        """
+      warning = SaveWarning(file: file, original: original, reason: .unconfirmed(edited: edited))
     }
   }
 
   /// Serve only the directory the user picked. The host initiates the connection
   /// so no guest app can open a channel to an arbitrary Mac service.
   public func shareFolder(
-    _ folder: URL, connected: @escaping @MainActor @Sendable () -> Void
+    _ folder: URL,
+    onSaveWarning: @escaping @MainActor @Sendable (SaveWarning) -> Void = { _ in },
+    connected: @escaping @MainActor @Sendable () -> Void
   ) async throws {
     let socket = GuestSocket()
     try await withTaskCancellationHandler {
       try Task.checkCancellation()
       let result: Result<Void, Error> = await withCheckedContinuation { continuation in
         DispatchQueue.global(qos: .userInitiated).async {
-          continuation.resume(
-            returning: Result {
-              let channel = FolderChannel(socket: socket)
-              let files = try FolderAccess(folder: folder)
-              try socket.connect(route)
-              try channel.attach(files.root)
-              Task { @MainActor in
-                if !socket.isCancelled { connected() }
-              }
-              while !socket.isCancelled {
-                try autoreleasepool { try channel.serve(files) }
-              }
-            })
+          let outcome = Result {
+            let channel = FolderChannel(socket: socket, onSaveWarning: onSaveWarning)
+            let files = try FolderAccess(folder: folder)
+            try socket.connect(route)
+            try channel.attach(files.root)
+            DispatchQueue.main.async {
+              if !socket.isCancelled { connected() }
+            }
+            while !socket.isCancelled {
+              try autoreleasepool { try channel.serve(files) }
+            }
+          }
+          // Deliver every warning before Quit can see the last file task finish.
+          DispatchQueue.main.async { continuation.resume(returning: outcome) }
         }
       }
       // Stop Sharing can interrupt a reply after the file has changed.
@@ -69,6 +102,7 @@ extension GuestClient {
 /// on this worker. Access ends when the worker drops FolderAccess.
 private struct FolderChannel {
   let socket: GuestSocket
+  let onSaveWarning: @MainActor @Sendable (GuestClient.SaveWarning) -> Void
   /// The guest protocol's largest read or write, 1 MiB.
   private static let maximumChunk = 1 << 20
 
@@ -177,9 +211,15 @@ private struct FolderChannel {
           }
         }
       } catch {
-        let previous = replacement.keepOriginal()
+        let previous = replacement.finish(.lost)
         throw GuestClient.UnconfirmedSave(
           file: replacement.file, original: previous?.url, edited: previous?.edited == true)
+      }
+      if let previous = replacement.finish(.delivered) {
+        let warning = GuestClient.SaveWarning(
+          file: replacement.file, original: previous.url,
+          reason: previous.edited ? .macEdit : .cleanup)
+        DispatchQueue.main.async { onSaveWarning(warning) }
       }
     case .listing(let children):
       for entry in children {

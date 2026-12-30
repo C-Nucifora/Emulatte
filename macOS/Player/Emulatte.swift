@@ -318,13 +318,13 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
       confirmedDownload = nil
       // A cancelled share may have just recovered a file. Let the person see
       // its location and dismiss the warning before accepting another quit.
-      guard !model.fileTasks.busy, !model.hasUnconfirmedSave else {
+      guard !model.fileTasks.busy, !model.hasSharedSaveWarning else {
         session.quitPending = false
         if repliesToSystem {
           repliesToSystem = false
           sender.reply(toApplicationShouldTerminate: false)
         }
-        if !model.hasUnconfirmedSave, model.error == nil {
+        if !model.hasSharedSaveWarning, model.error == nil {
           model.error = LibraryFailure(
             "Emulatte is still finishing a file operation",
             "Wait for it to finish, then quit again.", recovery: .page(.sharing))
@@ -367,8 +367,8 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
     let download = GetApps.shared.downloadID
     // Skip the dialog for an existing warning. The modal loop can also deliver
     // a new one and finish stopping Android before the person answers.
-    if !model.hasUnconfirmedSave, !confirm(download) { return .terminateCancel }
-    if model.hasUnconfirmedSave {
+    if !model.hasSharedSaveWarning, !confirm(download) { return .terminateCancel }
+    if model.hasSharedSaveWarning {
       model.bringForward?()
       return .terminateCancel
     }

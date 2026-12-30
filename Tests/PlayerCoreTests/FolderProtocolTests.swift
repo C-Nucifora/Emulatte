@@ -126,6 +126,48 @@
       }
     }
 
+    @Test(arguments: ["sync", "close"])
+    func aMacEditBeforeTheReceiptWarnsAndKeepsSharing(op: String) async throws {
+      try await withTemporaryFolder { folder in
+        let file = try selectedFolder(folder).appending(path: "notes.txt")
+        try Data("old".utf8).write(to: file)
+        let warnings = Mutex<[GuestClient.SaveWarning]>([])
+        try await withFolder(
+          folder, onSaveWarning: { warning in warnings.withLock { $0.append(warning) } }
+        ) { guest, root in
+          let editor = try FileHandle(forWritingTo: file)
+          let handle = try guest.replaceNote(root, op: op)
+          let receipt = try guest.saveReceipt()
+          try editor.seekToEnd()
+          try editor.write(contentsOf: Data(" edited".utf8))
+          try editor.close()
+          try guest.reply(#"{"v":1,"receipt":"\#(receipt)"}"#)
+          if op == "sync" {
+            try guest.reply(#"{"v":1,"op":"close","handle":"\#(handle)","confirm":true}"#)
+            try guest.expectRequest(["v": 1, "ok": true])
+          }
+          try guest.reply(#"{"v":1,"op":"list","id":"\#(root)"}"#)
+          _ = try guest.fileID(name: "notes.txt", size: 3)
+          try guest.expectRequest(["v": 1, "ok": true, "done": true])
+        }
+        // No extra wait for the main queue. Quit can proceed once sharing ends.
+        let received = warnings.withLock { $0 }
+        #expect(received.count == 1)
+        let warning = try #require(received.first)
+        let previous = try #require(warning.original)
+        defer {
+          #expect(unlink(previous.path) == 0)
+          #expect(rmdir(previous.deletingLastPathComponent().path) == 0)
+        }
+        #expect(warning.file == file)
+        #expect(warning.message.contains(file.path))
+        #expect(warning.message.contains(previous.path))
+        #expect(!warning.message.contains("didn’t confirm"))
+        #expect(try Data(contentsOf: previous) == Data("old edited".utf8))
+        #expect(try Data(contentsOf: file) == Data("new".utf8))
+      }
+    }
+
     enum Interruption: CaseIterable {
       case unread, disconnected, edited, stopped
       case wrongReceipt, wrongVersion, anotherRequest, malformed
@@ -291,6 +333,9 @@
   // Sharing lasts until the peer hangs up, even after the last file closes.
   private func withFolder(
     _ folder: URL, expecting error: any Error = GuestError.transport(ECONNRESET),
+    onSaveWarning: @escaping @MainActor @Sendable (GuestClient.SaveWarning) -> Void = { _ in
+      Issue.record("Unexpected shared file warning.")
+    },
     script: @escaping @Sendable (GuestConnection, String) throws -> Void
   ) async throws {
     let selected = try selectedFolder(folder)
@@ -303,7 +348,9 @@
         try script(guest, root.id)
       },
       test: { client in
-        await expectError(error) { try await client.shareFolder(selected) {} }
+        await expectError(error) {
+          try await client.shareFolder(selected, onSaveWarning: onSaveWarning) {}
+        }
       })
   }
 

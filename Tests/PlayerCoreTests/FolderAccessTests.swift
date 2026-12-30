@@ -434,18 +434,20 @@
           let published = try Data(contentsOf: save.file)
           #expect(published == Data("new".utf8))
           #expect(FileManager.default.fileExists(atPath: temporary.path) == swaps)
+          #expect(save.finish(.delivered) == nil)
+          #expect(!FileManager.default.fileExists(atPath: temporary.path))
         }
         #expect(!FileManager.default.fileExists(atPath: path.deletingLastPathComponent().path))
       }
     }
 
     @Test(arguments: [false, true])
-    func aPlainRenameCopiesTheOldFileOnlyOnLostConfirmation(sync: Bool) throws {
+    func aPlainRenameRecoversTheOldFileOnLostConfirmation(sync: Bool) throws {
       try withFolder { root, _ in
         let path = try publishNote(in: root, swaps: false, sync: sync) { save, temporary in
           #expect(!FileManager.default.fileExists(atPath: temporary.path))
           try Data("later edit".utf8).write(to: save.file)
-          let previous = save.keepOriginal()
+          let previous = save.finish(.lost)
           #expect(previous?.url == temporary)
           #expect(previous?.edited == false)
           #expect(try Data(contentsOf: save.file) == Data("later edit".utf8))
@@ -457,6 +459,14 @@
 
     @Test(arguments: [false, true], [false, true])
     func recoveryKeepsAnEditThroughAnOpenMacFile(swaps: Bool, sync: Bool) throws {
+      for reply in [FolderAccess.Replacement.Reply.delivered, .lost] {
+        try checkOpenEditor(swaps: swaps, sync: sync, reply: reply)
+      }
+    }
+
+    private func checkOpenEditor(
+      swaps: Bool, sync: Bool, reply: FolderAccess.Replacement.Reply
+    ) throws {
       try withFolder { root, _ in
         var editor: FileHandle?
         let edit = Data(" from the Mac".utf8)
@@ -468,7 +478,7 @@
           try handle.seekToEnd()
           try handle.write(contentsOf: edit)
           try handle.close()
-          let previous = save.keepOriginal()
+          let previous = save.finish(reply)
           #expect(previous?.url == temporary)
           #expect(previous?.edited == true)
           #expect(try Data(contentsOf: save.file) == Data("new".utf8))
@@ -505,17 +515,56 @@
       }
     }
 
-    @Test(arguments: [false, true])
-    func recoveryNeverClaimsAnUnrelatedFile(swaps: Bool) throws {
+    @Test(arguments: [false, true], [FolderAccess.Replacement.Reply.delivered, .lost])
+    func recoveryNeverClaimsAnUnrelatedFile(
+      swaps: Bool, reply: FolderAccess.Replacement.Reply
+    ) throws {
       try withFolder { root, _ in
         let other = Data("another file".utf8)
         let path = try publishNote(in: root, swaps: swaps, sync: false) { save, temporary in
           try other.write(to: temporary, options: .atomic)
-          #expect(save.keepOriginal() == nil)
+          #expect(save.finish(reply)?.url == nil)
           #expect(try Data(contentsOf: save.file) == Data("new".utf8))
         }
         defer { removeTemporaryNote(path) }
         #expect(try Data(contentsOf: path) == other)
+      }
+    }
+
+    @Test func aConfirmedSaveReportsWhenItCannotKeepTheMacEdit() throws {
+      try withFolder { root, _ in
+        var editor: FileHandle?
+        let path = try publishNote(
+          in: root, swaps: false, sync: true,
+          beforeSave: { editor = try FileHandle(forWritingTo: $0) }
+        ) { save, temporary in
+          try editor?.write(contentsOf: Data("A longer note from a Mac app".utf8))
+          try editor?.close()
+          try Data("unrelated".utf8).write(to: temporary)
+          let previous = try #require(save.finish(.delivered))
+          #expect(previous.edited)
+          #expect(previous.url == nil)
+          #expect(try Data(contentsOf: save.file) == Data("new".utf8))
+        }
+        defer { removeTemporaryNote(path) }
+        #expect(try Data(contentsOf: path) == Data("unrelated".utf8))
+      }
+    }
+
+    @Test func aConfirmedSaveReportsAnOriginalItCouldNotRemove() throws {
+      try withFolder { root, _ in
+        let path = try publishNote(in: root, swaps: true, sync: false) { save, temporary in
+          let folder = temporary.deletingLastPathComponent().path
+          try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder)
+          defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder)
+          }
+          let previous = try #require(save.finish(.delivered))
+          #expect(previous.url == temporary)
+          #expect(!previous.edited)
+        }
+        defer { removeTemporaryNote(path) }
+        #expect(try Data(contentsOf: path) == original)
       }
     }
 

@@ -15,7 +15,7 @@ final class SharedFolder: ObservableObject {
 
   @Published private(set) var state = State.off
   @Published private(set) var status: String?
-  var onUnconfirmedSave: ((GuestClient.UnconfirmedSave) -> Void)?
+  var onSaveWarning: ((GuestClient.SaveWarning) -> Void)?
 
   private let tasks: FileTasks
   private var task: Task<Void, Never>?
@@ -103,11 +103,12 @@ final class SharedFolder: ObservableObject {
     state = .connecting(folder)
     do {
       try await record.guest.shareFolder(
-        folder, connected: { @MainActor [weak self] in self?.connected(run) })
+        folder, onSaveWarning: { [weak self] warning in self?.onSaveWarning?(warning) },
+        connected: { [weak self] in self?.connected(run) })
     } catch let save as GuestClient.UnconfirmedSave {
       // A newer share can already be active. Its status belongs to that share,
       // but the person still needs the path from this one.
-      onUnconfirmedSave?(save)
+      onSaveWarning?(save.warning)
       return save.localizedDescription
     } catch {
       if !Task.isCancelled, !(error is CancellationError) {

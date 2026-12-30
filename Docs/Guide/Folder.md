@@ -13,7 +13,9 @@ When an Android app replaces a file, the original stays in place until the app s
 
 If the connection ends just after the Mac replaces a file, Android might report a failed save. Check the new file on your Mac before trying again. Emulatte tries to keep the previous version in temporary storage. The warning shows its path and offers **Show in Finder** if it succeeded. Move the previous version somewhere safe before macOS clears it. If Emulatte couldn't keep it, the warning says so.
 
-If a Mac editor still had the old file open, the temporary version may include later edits. Compare both versions before choosing which to keep.
+If a Mac app still has the old file open, it can write changes to that version. When Emulatte detects those edits before discarding the old file, it tries to keep them and warns you even if Android confirmed the save. Sharing continues. Compare the two versions before choosing which to keep.
+
+Older Android guests don't confirm saves. Emulatte can detect a reply it couldn't send, but it can't tell if Android missed a reply the Mac sent successfully. In that case you may get no warning or recovery copy.
 
 If you quit during recovery, Emulatte waits up to a minute for the copy. If it needs more time or has a save warning to show, it stays open. Read the warning, then quit again.
 
