@@ -24,7 +24,11 @@ Use `refs/tags/android-17.0.0_r2`, Android 17 QPR2, build `CP4A.261205.010` with
 
 Use x86-64 Linux with a case-sensitive filesystem. [AOSP's requirements](https://source.android.com/docs/setup/start/requirements) list 400 GB free disk space and at least 64 GB RAM. The checkout accounts for about 250 GB and the build another 150 GB. Install the packages listed there and the `repo` launcher. AOSP includes a JDK.
 
-In Bash, set `PLAYER` to an absolute path to a clean checkout of this project on the builder. The preflight only reads the machine's configuration. Low memory and insufficient disk space produce warnings even when the command succeeds. On Linux it checks physical RAM and any lower `memory.max` it can see in the build's cgroup v2 hierarchy. Other processes may share that allowance.
+In Bash, set `PLAYER` to an absolute path to a clean checkout of this project on the builder. Use Python 3.10 or later for the archive checks. The preflight only reads the machine's configuration. Low memory and insufficient disk space produce warnings even when the command succeeds. On Linux it checks physical RAM and any lower `memory.max` it can see in the build's cgroup v2 hierarchy. Other processes may share that allowance.
+
+Set any custom `OUT_DIR`, `OUT_DIR_COMMON_BASE` or `DIST_DIR` before preflight. Unset them for the defaults. An explicit `OUT_DIR` takes precedence over the common base. Relative paths start at the AOSP root. By default the build writes to `out` and puts the archives in its `dist` subdirectory.
+
+Preflight counts 400 GB on a shared filesystem or 250 GB for source and 150 GB for output on separate filesystems. Once it finds the manifest, build rules and phone product, it counts only the 150 GB build estimate. These files do not guarantee that `repo sync` finished. Check the space needed for any separate distribution directory yourself.
 
 ```bash
 PLAYER=/absolute/path/to/Emulatte

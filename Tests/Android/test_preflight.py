@@ -19,6 +19,8 @@ class PreflightFixture(unittest.TestCase):
         self.bin.mkdir()
         for name in ("dirname", "tr"):
             (self.bin / name).symlink_to("/usr/bin/" + name)
+        if sys.platform == "linux":
+            (self.bin / "realpath").symlink_to("/usr/bin/realpath")
 
         # Use a private PATH so no probe can run the developer's Git or repo.
         self.tool("uname", '[ "$1" = -s ] && echo Linux || echo x86_64')
@@ -34,7 +36,9 @@ class PreflightFixture(unittest.TestCase):
         self.tool("git", '[ "$1" = --version ] && echo git version 1.7.9')
         self.tool("python3", "echo Python 3.10")
         self.tool("repo", ': > "$HOME/repo-invoked"')
+        self.tool("stat", 'case "$4" in "$HOME/separate") echo 2;; "$HOME/exports") echo 3;; *) echo 1;; esac')
         self.tool("df", "echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'\n"
+                        'if [ "$2" = "$HOME/separate" ]; then FREE_KB=${OTHER_KB:-0}; fi\n'
                         'echo "disk - - ${FREE_KB:-0} - /"')
 
     def tool(self, name, body):
@@ -138,11 +142,18 @@ class PreflightTests(PreflightFixture):
     def test_low_capacity_does_not_block_a_new_checkout(self):
         report = self.preflight(0, "new/aosp", OUT_DIR="out")
         self.assertIn(f"source tree is writable at {self.root}", report)
-        self.assertIn("OUT_DIR path has no spaces: /proc/self/cwd/new/aosp/out", report)
+        self.assertIn(f"OUT_DIR path has no spaces: {self.root}/new/aosp/out", report)
         self.assertIn("WARN  source tree has 0 GB free", report)
         self.assertIn("to check out and build", report)
-        self.assertIn("WARN  OUT_DIR has 0 GB free", report)
+        self.assertNotIn("WARN  OUT_DIR has", report)
         self.assertIn("WARN  0 GB RAM", report)
+
+    def populate(self):
+        for path in (".repo/manifest.xml", "build/make/core/envsetup.mk", "build/soong/root.bp",
+                     "device/google/cuttlefish/vsoc_arm64_only/phone/aosp_cf.mk"):
+            file = self.root / path
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.touch()
 
     def test_existing_checkout_needs_less_disk_space(self):
         # At AOSP's estimated checkout size, only an existing tree has room to build.
@@ -150,12 +161,86 @@ class PreflightTests(PreflightFixture):
         space = "source tree has 250 GB free"
         self.assertIn(f"WARN  {space}", self.preflight(0, FREE_KB=free_kb))
         (self.root / ".repo").mkdir()
+        self.assertIn(f"WARN  {space}", self.preflight(0, FREE_KB=free_kb))
         (self.root / ".repo/manifest.xml").write_text("<manifest/>")
+        self.assertIn(f"WARN  {space}", self.preflight(0, FREE_KB=free_kb))
+        self.populate()
         report = self.preflight(0, FREE_KB=free_kb)
         self.assertIn(f"PASS  {space}", report)
         self.assertIn("to build an existing checkout", report)
         self.assertIn("WARN  no global git", report)
         self.assertIn("WARN  missing host tools", report)
+
+    def test_split_filesystems_only_charge_each_for_its_own_files(self):
+        (self.root / "separate").mkdir()
+        source = 250 * 10**9 // 1024
+        output = 150 * 10**9 // 1024
+        for gap, level in ((0, "PASS"), (1, "WARN")):
+            report = self.preflight(0, OUT_DIR="separate/new", FREE_KB=str(source - gap),
+                                    OTHER_KB=str(output - gap))
+            self.assertIn(f"{level}  source tree has", report)
+            self.assertIn(f"{level}  OUT_DIR has", report)
+            self.assertNotIn("400 GB", report)
+        self.populate()
+        report = self.preflight(0, OUT_DIR="separate/new", OTHER_KB=str(output))
+        self.assertIn("PASS  OUT_DIR has 150 GB", report)
+        self.assertIn("INFO  source tree has 0 GB", report)
+
+    def test_unknown_filesystem_uses_combined_estimate(self):
+        self.tool("stat", "exit 1")
+        report = self.preflight(0, FREE_KB=str(400 * 10**9 // 1024 - 1))
+        self.assertIn("WARN  source tree has 399 GB free", report)
+        self.assertIn("400 GB", report)
+        self.assertIn("PASS  OUT_DIR has 399 GB", report)
+        self.assertIn("WARN  OUT_DIR has", self.preflight(0))
+
+    def test_shared_filesystem_counts_build_space_once(self):
+        for needed in (400, 150):
+            if needed == 150:
+                self.populate()
+            for gap, level in ((0, "PASS"), (1, "WARN")):
+                report = self.preflight(0, FREE_KB=str(needed * 10**9 // 1024 - gap))
+                self.assertIn(f"{level}  source tree has", report)
+                self.assertEqual(report.count(" GB free"), 1)
+
+    def test_default_output_and_dist_must_be_directories(self):
+        out = self.root / "out"
+        out.touch()
+        self.assertIn("FAIL  OUT_DIR cannot use", self.preflight(1))
+        out.unlink()
+        out.mkdir()
+        (out / "dist").symlink_to("missing")
+        self.assertIn("FAIL  DIST_DIR cannot use", self.preflight(1))
+
+    def test_common_base_uses_physical_checkout_name_unless_out_overrides_it(self):
+        (self.root / "alias").symlink_to("source")
+        (self.root / "source").mkdir()
+        (self.root / "source/pool").mkdir()
+        (self.root / "source/pool/source").touch()
+        report = self.preflight(1, "alias", OUT_DIR_COMMON_BASE="pool")
+        self.assertIn(f"FAIL  OUT_DIR cannot use {self.root}/source/pool/source", report)
+        report = self.preflight(0, "alias", OUT_DIR_COMMON_BASE="pool", OUT_DIR="build/../custom")
+        self.assertIn(f"DIST_DIR path has no spaces: {self.root}/source/custom/dist", report)
+
+    def test_dist_override_resolves_from_source_and_not_output(self):
+        (self.root / "blocked").touch()
+        report = self.preflight(1, OUT_DIR="elsewhere", DIST_DIR="blocked/files")
+        self.assertIn(f"FAIL  DIST_DIR cannot use {self.root}/blocked/files", report)
+        (self.root / "exports").mkdir()
+        report = self.preflight(0, "child", DIST_DIR=self.root / "exports")
+        self.assertIn(f"DIST_DIR path has no spaces: {self.root}/exports", report)
+        self.assertIn("INFO  DIST_DIR has 0 GB free", report)
+
+    def test_output_cannot_hide_the_source_tree_from_soong(self):
+        (self.root / "here").symlink_to(".")
+        for output in ("", ".", "nested/..", "here"):
+            with self.subTest(output=output):
+                self.assertIn("OUT_DIR resolves to the source root", self.preflight(1, OUT_DIR=output))
+
+    def test_launcher_can_run_on_an_older_python_than_the_archive_inspector(self):
+        self.tool("python3", "echo Python 3.9.7")
+        self.assertIn("WARN  Python 3.10", self.preflight(0))
+        self.assertIn("BUILD_NUMBER", self.preflight(0, BUILD_NUMBER="eng"))
 
     def test_missing_repo_blocks_build_but_still_reports_capacity(self):
         (self.bin / "repo").unlink()

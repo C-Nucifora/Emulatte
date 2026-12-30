@@ -74,7 +74,7 @@ case_sensitivity() {
   echo unknown
 }
 
-# check_tree LABEL PATH NEED_GB WHAT
+# Return the directory to use for disk accounting in the named variable.
 check_tree() {
   local label=$1 path=$2 base
   case $path in
@@ -85,17 +85,18 @@ check_tree() {
     fail "$label cannot use $path as a directory. Check the path and its parents"
     return
   fi
+  printf -v "$3" '%s' "$base"
   if [ -w "$base" ] && [ -x "$base" ]; then
     pass "$label is writable at $base"
   else
     fail "$label is not writable at $base"
   fi
+  [ "$label" != DIST_DIR ] || return
   case $(case_sensitivity "$base") in
     sensitive) pass "$label filesystem is case-sensitive" ;;
     insensitive) fail "$label filesystem is case-insensitive, which the build rejects" ;;
     *) warn "$label: could not test case sensitivity; the build rejects case-insensitive filesystems" ;;
   esac
-  check_disk "$label" "$base" "$3" "$4"
 }
 
 # check_disk LABEL PATH NEED_GB WHAT
@@ -107,11 +108,20 @@ check_disk() {
     return
   fi
   free_gb=$((free_kb * 1024 / 1000000000))
-  if ((free_gb >= $3)); then
+  if (($3 == 0)); then
+    info "$label has $free_gb GB free"
+  elif ((free_gb >= $3)); then
     pass "$label has $free_gb GB free; AOSP documents $3 GB $4"
   else
     warn "$label has $free_gb GB free; AOSP documents $3 GB $4. Expect to run out of space"
   fi
+}
+
+# Soong cleans . and .. before resolving any symlinks in the output path.
+build_path() {
+  local path=$1
+  [[ $path == /* ]] || path=$top/$path
+  realpath -ms -- "$path" 2>/dev/null || printf '%s\n' "$path"
 }
 
 # A cgroup inherits every memory.max up to the visible cgroup v2 root.
@@ -207,6 +217,9 @@ if command -v python3 >/dev/null 2>&1; then
   python_version=$(python3 -V 2>&1 | awk '{ print $2 }')
   if version_at_least "$python_version" 3.6; then
     pass "python3 $python_version"
+    if ! version_at_least "$python_version" 3.10; then
+      warn "Python 3.10 or later is needed to check the player archive before signing"
+    fi
   else
     fail "python3 $python_version; the repo launcher needs 3.6 or later"
   fi
@@ -233,24 +246,62 @@ fi
 
 # Source and output trees
 
-checkout_gb=400
-checkout_what="to check out and build"
-if [ -d "$source_dir/.repo" ]; then
-  checkout_gb=150
-  checkout_what="to build an existing checkout"
-fi
-check_tree "source tree" "$source_dir" "$checkout_gb" "$checkout_what"
+source_base= out_base= dist_base=
+check_tree "source tree" "$source_dir" source_base
+top=$(realpath -m -- "$source_dir" 2>/dev/null) || top=$source_dir
 
-if [ -n "${OUT_DIR:-}" ]; then
-  case $OUT_DIR in
-    /*) out_dir=$OUT_DIR ;;
-    *) out_dir=$source_dir/$OUT_DIR ;;
-  esac
-  check_tree "OUT_DIR" "$out_dir" 150 "to build"
+# ui/build/config.go distinguishes an empty environment variable from an unset one.
+out=out
+if [[ ${OUT_DIR+x} ]]; then
+  out=$OUT_DIR
+elif [[ ${OUT_DIR_COMMON_BASE+x} ]]; then
+  out=${OUT_DIR_COMMON_BASE:+$OUT_DIR_COMMON_BASE/}${top##*/}
 fi
-case ${DIST_DIR:-} in
-  *' '*) fail "DIST_DIR contains a space, which the build rejects: $DIST_DIR" ;;
-esac
+out_dir=$(build_path "$out")
+dist_dir=$(build_path "${DIST_DIR-$out_dir/dist}")
+if [[ $out_dir == "$top" || $out_dir -ef $top ]]; then
+  fail "OUT_DIR resolves to the source root. Unset it or choose another directory"
+elif [[ -n $source_base || $out == /* ]]; then
+  check_tree OUT_DIR "$out_dir" out_base
+fi
+if [[ -n $out_base || ${DIST_DIR+x} ]]; then
+  check_tree DIST_DIR "$dist_dir" dist_base
+fi
+if [[ ${BUILD_NUMBER+x} && ! $BUILD_NUMBER =~ ^[0-9]+$ ]]; then
+  warn "Use a numeric BUILD_NUMBER before lunch for a build you plan to sign"
+fi
+
+# A repo init alone has not paid the cost of a sync. These markers estimate
+# space only. They cannot certify a complete checkout.
+populated=false
+if [[ -f $source_dir/.repo/manifest.xml && -f $source_dir/build/make/core/envsetup.mk &&
+      -f $source_dir/build/soong/root.bp && -f $source_dir/device/google/cuttlefish/vsoc_arm64_only/phone/aosp_cf.mk ]]; then
+  populated=true
+fi
+source_device=$(stat -Lc %d -- "$source_base" 2>/dev/null) || source_device=
+out_device=$(stat -Lc %d -- "$out_base" 2>/dev/null) || out_device=
+if [[ -n $source_base ]]; then
+  if [[ -n $source_device && -n $out_device && $source_device != "$out_device" ]]; then
+    if $populated; then
+      check_disk "source tree" "$source_base" 0
+    else
+      check_disk "source tree" "$source_base" 250 "to check out the source"
+    fi
+  elif $populated; then
+    check_disk "source tree" "$source_base" 150 "to build an existing checkout"
+  else
+    check_disk "source tree" "$source_base" 400 "to check out and build"
+  fi
+fi
+if [[ -n $out_base && ( -z $source_device || $source_device != "$out_device" ) ]]; then
+  check_disk OUT_DIR "$out_base" 150 "to build"
+fi
+if [[ -n $dist_base ]]; then
+  dist_device=$(stat -Lc %d -- "$dist_base" 2>/dev/null) || dist_device=
+  if [[ -z $dist_device || ( $dist_device != "$out_device" && $dist_device != "$source_device" ) ]]; then
+    check_disk DIST_DIR "$dist_base" 0
+  fi
+fi
 
 # Memory and sandbox
 
