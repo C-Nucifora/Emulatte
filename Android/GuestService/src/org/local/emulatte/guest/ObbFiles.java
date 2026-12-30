@@ -217,8 +217,8 @@ final class ObbFiles {
             Object key = attributes(dir, temp).fileKey();
             Wire.copyExactly(in, Channels.newOutputStream(channel), size, access);
             ((FileChannel) channel).force(true);
-            beforeRename.check();
             access.check();
+            beforeRename.check();
             BasicFileAttributes current = Files.readAttributes(directory,
                     BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
             Object opened = dir.getFileAttributeView(BasicFileAttributeView.class)

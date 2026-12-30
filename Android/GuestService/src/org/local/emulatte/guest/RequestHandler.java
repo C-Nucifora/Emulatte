@@ -160,19 +160,20 @@ final class RequestHandler {
     private void sendDetails(String op, JSONObject request, OutputStream out)
             throws RequestException, IOException {
         Wire.ReplyBuffer frame = new Wire.ReplyBuffer();
+        Wire.AccessCheck checkExpansion = null;
         try (JsonWriter json = new JsonWriter(new OutputStreamWriter(frame, StandardCharsets.UTF_8))) {
             json.beginObject().name("v").value(VERSION).name("ok").value(true);
             if (op.equals("app.info")) {
                 AppDetails.info(mContext, mApps, requireString(request, "package"), json);
             } else {
-                Obb.list(mContext, request, json);
+                checkExpansion = Obb.list(mContext, request, json);
             }
             json.endObject();
         } catch (Wire.ReplyTooLarge e) {
             throw new RequestException("The reply exceeds the Mac's 16 MiB frame limit.");
         }
-        if (op.equals("obb.list")) {
-            AppPackages.requireUnlocked(mContext);
+        if (checkExpansion != null) {
+            checkExpansion.check();
         }
         frame.send(out);
     }

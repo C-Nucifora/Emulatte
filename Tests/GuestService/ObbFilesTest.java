@@ -169,6 +169,18 @@ final class ObbFilesTest {
         }
         System.out.println("ok   an app change cancels OBB removal and publication");
 
+        // An empty stream checks access once before opening and again before publication.
+        // PackageManager can finish an update while the second lock query is in flight.
+        ObbFiles.Owner[] installed = {owner};
+        int[] accessChecks = {0};
+        expectChange(() -> ObbFiles.receive(target, InputStream.nullInputStream(), 0, 0, () -> {
+            if (++accessChecks[0] == 2) {
+                installed[0] = new ObbFiles.Owner(10020, 100, 7, 121);
+            }
+        }, () -> owner.requireSame(installed[0])));
+        checkPublished(target);
+        System.out.println("ok   recheck the OBB owner after the final lock query");
+
         ObbFiles.remove(target, ALLOW);
         check(list(directory).isEmpty());
         ObbFiles.receive(target, bytes(), 0, 0, ALLOW, ALLOW);

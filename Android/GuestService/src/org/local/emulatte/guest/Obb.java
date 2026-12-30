@@ -63,12 +63,14 @@ final class Obb {
 
     private record Folder(Path path, ObbFiles.Owner owner) {
         void verify(Context context) throws RequestException {
-            owner.requireSame(requireInstalled(context, path.getFileName().toString()));
+            // Android can replace the package while answering the lock queries.
             AppPackages.requireUnlocked(context);
+            owner.requireSame(requireInstalled(context, path.getFileName().toString()));
         }
     }
 
-    static void list(Context context, JSONObject request, JsonWriter json)
+    /** Returns the check to run after the caller finishes encoding the reply. */
+    static Wire.AccessCheck list(Context context, JSONObject request, JsonWriter json)
             throws RequestException, IOException {
         Folder expansion = directory(context, request);
         json.name("versionCode").value(expansion.owner().versionCode());
@@ -80,7 +82,7 @@ final class Obb {
         // The directory may not exist yet. Its parent does and is on the same disk.
         Path root = expansion.path().getParent();
         json.name("free").value(ObbFiles.room(root, reserve(context, root)));
-        expansion.verify(context);
+        return () -> expansion.verify(context);
     }
 
     static void remove(Context context, JSONObject request) throws RequestException, IOException {
@@ -125,8 +127,8 @@ final class Obb {
         }
         ObbFiles.receive(target, in, size, reserve(context, directory),
                 () -> AppPackages.requireUnlocked(context), () -> {
-            expansion.verify(context);
             DownloadImport.requireConnected(in);
+            expansion.verify(context);
         });
     }
 
