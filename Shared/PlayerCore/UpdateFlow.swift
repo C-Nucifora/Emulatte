@@ -596,9 +596,13 @@ public enum UpdateText {
     }
   }
 
-  /// Why `update` did not make the update. The state is as it was before.
-  public static func explain(update refusal: EngineRefusal) -> String {
+  /// An interrupted update may have switched disks before the command stopped.
+  public static func explain(update refusal: EngineRefusal, after: InstanceSnapshot? = nil) -> String {
     if let issue = InstanceRecovery(refusal) { return InstanceText.recovery(issue) }
+    if let after, after.state.kind == .pending {
+      if after.inUse { return UpdateDecision.Refusal.inUse.explanation }
+      return stage(after.pendingFingerprint == nil ? .unidentified : .stopped)
+    }
     switch (refusal.status, refusal.word) {
     case (78, "no-key"):
       return RuntimeLabels.cannotVerify
@@ -626,10 +630,12 @@ public enum UpdateText {
       return UpdateDecision.Refusal.unusable.explanation
     case (80, "not-pending"):
       return "No Android update is waiting, so there is nothing to finish or undo. Check for updates again."
-    case (..<0, _):
-      return "Emulatte stopped installing the Android update before it finished. \(RuntimeLabels.restartMac)"
     default:
-      return "Emulatte couldn’t install the Android update (status \(refusal.status)). Nothing changed. \(RuntimeLabels.restartMac)"
+      let status = refusal.status < 0 ? "" : " (status \(refusal.status))"
+      let next = after?.state.kind == .confirmed
+        ? "Check for updates again in \(RuntimeLabels.page)."
+        : "If an update is waiting in \(RuntimeLabels.page), start Android to finish it. Otherwise, check for updates again."
+      return "The Android update stopped\(status). \(next) \(RuntimeLabels.report)"
     }
   }
 

@@ -545,6 +545,38 @@ struct ImageSourceTests {
     #expect(nothing.refusal?.word(of: "update") == "not-pending")
   }
 
+  @Test func interruptionAfterSwitchingDisksExplainsHowToFinish() async throws {
+    let fixture = try Fixture()
+    let initial = try source(fixture, try fixture.make())
+    let selection = try #require(try await install(initial).selection)
+    let simulator = try simulated(fixture, initial, selection)
+    let before = try simulator.snapshot(of: selection.id)
+    let next = try source(fixture, try fixture.make(2))
+    let offer = try #require(try await next.check(instance: before).offer)
+
+    // Let the simulated engine publish its manifest, then lose its successful exit.
+    let tests = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+    let binary = fixture.root.appending(path: "avo-vmm")
+    try FileManager.default.createSymbolicLink(
+      at: binary, withDestinationURL: tests.appending(path: "Fixtures/instance-engine.sh"))
+    try FileManager.default.createSymbolicLink(
+      at: fixture.root.appending(path: "simulator"), withDestinationURL: simulator.engine.binary)
+    let response = """
+      "$folder/simulator" "$@" || exit $?
+      if [ "$1" = update ]; then exit 97; fi
+      """
+    try Data(response.utf8).write(to: fixture.root.appending(path: "response"))
+    let tools = try InstanceTools(binary: binary, boot: simulator.boot, store: simulator.store)
+    let (_, progress) = AsyncStream.makeStream(of: ImageProgress.self)
+    let error = await #expect(throws: PlayerError.self) {
+      try await next.install(offer, storageGB: 1, tools: tools, progress: progress)
+    }
+    #expect(error?.message == UpdateText.stage(.stopped))
+    let waiting = try simulator.snapshot(of: selection.id)
+    #expect(waiting.state.kind == .pending && waiting.state.previous == before.state.current)
+    #expect(waiting.record.waiting == InstanceRecord.Release(offer.release))
+  }
+
   @Test func aMatchingSignedManifestRecoversOnlyTheWaitingInstance() async throws {
     let fixture = try Fixture()
     let initial = try source(fixture, try fixture.make())

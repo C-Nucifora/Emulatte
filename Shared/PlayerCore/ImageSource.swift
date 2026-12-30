@@ -220,8 +220,9 @@ public struct ImageSource: Sendable {
     try await onOwnThread {
       if isUpdate {
         try store.withInstalledImages(for: release) { images in
-          if let refusal = try tools.update(id, images: images, release: release).refusal {
-            throw PlayerError(UpdateText.explain(update: refusal))
+          let result = try tools.update(id, images: images, release: release)
+          if let refusal = result.refusal {
+            throw PlayerError(UpdateText.explain(update: refusal, after: result.after))
           }
         }
       } else {

@@ -957,9 +957,26 @@ struct UpdateFlowTests {
     #expect(UpdateText.notice(.unknownFailure).contains(RuntimeLabels.retryStart))
     for status: Int32 in [-1, 97] {
       let failure = EngineRefusal(status: status)
-      #expect(UpdateText.explain(update: failure).contains(RuntimeLabels.restartMac))
+      let message = UpdateText.explain(update: failure)
+      #expect(message.contains("start Android to finish it"))
+      #expect(message.contains("check for updates again"))
+      #expect(!message.contains("Nothing changed"))
+      #expect(message.contains(RuntimeLabels.report))
+      #expect(message.contains("status \(status)") == (status >= 0))
       #expect(UpdateText.notice(.cannotGoBack(failure)).contains(RuntimeLabels.restartMac))
     }
+  }
+
+  @Test(arguments: [-1, 97] as [Int32])
+  func interruptedUpdatesUseTheDisksReadAfterwards(status: Int32) {
+    var app = Harness()
+    let failure = EngineRefusal(status: status)
+    let unchanged = UpdateText.explain(update: failure, after: app.snapshot)
+    #expect(unchanged.contains("Check for updates again") && !unchanged.contains("start Android"))
+    #expect(app.update(to: second) == nil)
+    #expect(UpdateText.explain(update: failure, after: app.snapshot) == UpdateText.stage(.stopped))
+    app.record.waiting = nil
+    #expect(UpdateText.explain(update: failure, after: app.snapshot) == UpdateText.stage(.unidentified))
   }
 
   @Test func everyRefusalOfAnUpdateSaysWhatToDo() {
