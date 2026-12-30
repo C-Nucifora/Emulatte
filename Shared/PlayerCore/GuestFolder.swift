@@ -16,7 +16,7 @@ extension GuestClient {
     public var title: String {
       switch reason {
       case .unconfirmed: "Android didn’t confirm a shared file save"
-      case .macEdit: "A Mac app edited the previous version"
+      case .macEdit: "A Mac app may have edited the previous version"
       case .cleanup: "Emulatte couldn’t remove the previous version"
       }
     }
@@ -27,10 +27,10 @@ extension GuestClient {
       case .unconfirmed(let edited):
         detail =
           "Your Mac saved “\(file.path)”, but Android didn’t confirm the save. Check the file before saving again."
-        if edited { detail += "\n\nA Mac app made later edits to the previous version." }
+        if edited { detail += "\n\nCheck the previous version for later edits from a Mac app." }
       case .macEdit:
         detail =
-          "Android saved “\(file.path)”. A Mac app wrote to the old file while it was still open."
+          "Android saved “\(file.path)”. The previous version may contain changes from a Mac app."
       case .cleanup:
         detail =
           "Android saved “\(file.path)”. The previous version is still in temporary storage."

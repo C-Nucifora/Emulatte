@@ -126,8 +126,8 @@
       }
     }
 
-    @Test(arguments: ["sync", "close"])
-    func aMacEditBeforeTheReceiptWarnsAndKeepsSharing(op: String) async throws {
+    @Test(arguments: ["sync", "close"], [false, true])
+    func aMacEditBeforeTheReceiptWarnsAndKeepsSharing(op: String, keepDate: Bool) async throws {
       try await withTemporaryFolder { folder in
         let file = try selectedFolder(folder).appending(path: "notes.txt")
         try Data("old".utf8).write(to: file)
@@ -138,8 +138,12 @@
           let editor = try FileHandle(forWritingTo: file)
           let handle = try guest.replaceNote(root, op: op)
           let receipt = try guest.saveReceipt()
-          try editor.seekToEnd()
-          try editor.write(contentsOf: Data(" edited".utf8))
+          if keepDate {
+            try overwriteKeepingDate(editor, with: Data("Mac".utf8))
+          } else {
+            try editor.seekToEnd()
+            try editor.write(contentsOf: Data(" edited".utf8))
+          }
           try editor.close()
           try guest.reply(#"{"v":1,"receipt":"\#(receipt)"}"#)
           if op == "sync" {
@@ -163,7 +167,7 @@
         #expect(warning.message.contains(file.path))
         #expect(warning.message.contains(previous.path))
         #expect(!warning.message.contains("didn’t confirm"))
-        #expect(try Data(contentsOf: previous) == Data("old edited".utf8))
+        #expect(try Data(contentsOf: previous) == Data((keepDate ? "Mac" : "old edited").utf8))
         #expect(try Data(contentsOf: file) == Data("new".utf8))
       }
     }

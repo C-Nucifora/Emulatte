@@ -124,8 +124,7 @@ final class FolderAccess {
         && info.st_mtimespec.tv_nsec == before.st_mtimespec.tv_nsec
     }
 
-    /// A copy can keep the size and modification date. Check the change time only
-    /// before the swap, since the swap itself can change it.
+    /// A copy can keep the size and modification date.
     func canReplace(_ info: Darwin.stat) -> Bool {
       Self.unchanged(info, since: original)
     }
@@ -137,12 +136,21 @@ final class FolderAccess {
 
     /// A swap left the old file under the draft's name. A plain rename unlinked
     /// it, so only the open descriptor can recover a lost reply or a late edit.
-    func finish(_ reply: Replacement.Reply, replaced: FileHandle?) -> Replacement.Previous? {
+    func finish(
+      _ reply: Replacement.Reply, replaced: FileHandle?, atPublication: Darwin.stat?
+    ) -> Replacement.Previous? {
+      // A swap or unlink can change ctime. Compare it only across the wait
+      // for Android's reply. Keep the file if we couldn't take that reading.
+      func hasEdits(_ info: Darwin.stat) -> Bool {
+        guard let atPublication else { return true }
+        return !matches(info) || !Self.unchanged(info, since: atPublication)
+      }
+
       if let replaced {
         guard let source = try? FolderAccess.status(replaced),
           Identity(source) == Identity(original)
         else { return nil }
-        let edited = !matches(source)
+        let edited = hasEdits(source)
         guard reply == .lost || edited else { return nil }
         return .init(url: copyOriginal(replaced, source: source), edited: edited)
       }
@@ -151,14 +159,14 @@ final class FolderAccess {
       var found = Darwin.stat()
       guard lstat(url.path, &found) == 0, Identity(found) == Identity(original) else { return nil }
       canDiscard = false
-      if reply == .delivered, matches(found) {
+      if reply == .delivered, !hasEdits(found) {
         if unlink(url.path) == 0 {
           rmdir(folder.path)
           return nil
         }
         guard lstat(url.path, &found) == 0, Identity(found) == Identity(original) else { return nil }
       }
-      return .init(url: url, edited: !matches(found))
+      return .init(url: url, edited: hasEdits(found))
     }
 
     private func copyOriginal(_ replaced: FileHandle, source: Darwin.stat) -> URL? {
@@ -464,6 +472,7 @@ final class FolderAccess {
       draft.canDiscard = false
       throw POSIXError(.ESTALE)
     }
+    let atPublication: Darwin.stat?
     let swapped = swap(draft.url.path, folder.fileDescriptor, name)
     if swapped {
       // Whatever was there is in the draft's folder now. A program on the Mac may
@@ -480,6 +489,7 @@ final class FolderAccess {
         }
         throw POSIXError(.ESTALE)
       }
+      atPublication = replaced
     } else {
       // A Mac save could have finished while the volume rejected the swap.
       // Plain rename has no atomic compare, so check again just before it.
@@ -490,13 +500,16 @@ final class FolderAccess {
       guard renameat(AT_FDCWD, draft.url.path, folder.fileDescriptor, name) == 0 else {
         throw Self.error()
       }
+      atPublication = try? Self.status(original)
     }
     let published = Node(parent: parent, url: node.url, identity: Identity(info), directory: false)
     ids[node] = nil
     ids[published] = id
     nodes[id] = published
     let replaced = swapped ? nil : original
-    return Replacement(file: node.url) { draft.finish($0, replaced: replaced) }
+    return Replacement(file: node.url) {
+      draft.finish($0, replaced: replaced, atPublication: atPublication)
+    }
   }
 
   func size(_ handle: String) throws -> Int64 {

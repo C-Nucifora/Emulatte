@@ -238,13 +238,10 @@
         _ = try access.write(handle, offset: 0, data: Data("new".utf8))
         let mine = Data((keepDate ? "mine" : "saved on the Mac").utf8)
         let editor = try FileHandle(forWritingTo: url)
-        var before = Darwin.stat()
-        try #require(fstat(editor.fileDescriptor, &before) == 0)
-        try editor.write(contentsOf: mine)
         if keepDate {
-          // A copy can preserve the original size and modification date.
-          let dates = [before.st_atimespec, before.st_mtimespec]
-          try #require(futimens(editor.fileDescriptor, dates) == 0)
+          try overwriteKeepingDate(editor, with: mine)
+        } else {
+          try editor.write(contentsOf: mine)
         }
         try editor.close()
         if sync {
@@ -460,23 +457,28 @@
     @Test(arguments: [false, true], [false, true])
     func recoveryKeepsAnEditThroughAnOpenMacFile(swaps: Bool, sync: Bool) throws {
       for reply in [FolderAccess.Replacement.Reply.delivered, .lost] {
-        try checkOpenEditor(swaps: swaps, sync: sync, reply: reply)
+        try checkOpenEditor(swaps: swaps, sync: sync, reply: reply, keepDate: false)
+        try checkOpenEditor(swaps: swaps, sync: sync, reply: reply, keepDate: true)
       }
     }
 
     private func checkOpenEditor(
-      swaps: Bool, sync: Bool, reply: FolderAccess.Replacement.Reply
+      swaps: Bool, sync: Bool, reply: FolderAccess.Replacement.Reply, keepDate: Bool
     ) throws {
       try withFolder { root, _ in
         var editor: FileHandle?
-        let edit = Data(" from the Mac".utf8)
+        let edit = Data((keepDate ? "mine" : " from the Mac").utf8)
         let path = try publishNote(
           in: root, swaps: swaps, sync: sync,
           beforeSave: { url in editor = try FileHandle(forWritingTo: url) }
         ) { save, temporary in
           let handle = try #require(editor)
-          try handle.seekToEnd()
-          try handle.write(contentsOf: edit)
+          if keepDate {
+            try overwriteKeepingDate(handle, with: edit)
+          } else {
+            try handle.seekToEnd()
+            try handle.write(contentsOf: edit)
+          }
           try handle.close()
           let previous = save.finish(reply)
           #expect(previous?.url == temporary)
@@ -488,7 +490,7 @@
           return
         }
         defer { removeTemporaryNote(path) }
-        #expect(try Data(contentsOf: path) == original + edit)
+        #expect(try Data(contentsOf: path) == (keepDate ? edit : original + edit))
       }
     }
 
@@ -724,6 +726,16 @@
   }
 
   private let original = Data("abcd".utf8)
+
+  /// Simulate a Mac copy that preserves the file size and modification date.
+  func overwriteKeepingDate(_ file: FileHandle, with data: Data) throws {
+    var before = Darwin.stat()
+    try #require(fstat(file.fileDescriptor, &before) == 0)
+    try #require(data.count == before.st_size)
+    try file.write(contentsOf: data)
+    let dates = [before.st_atimespec, before.st_mtimespec]
+    try #require(futimens(file.fileDescriptor, dates) == 0)
+  }
 
   private func withDocument(_ test: (URL, FolderAccess, String) throws -> Void) throws {
     try withFolder { root, access in
