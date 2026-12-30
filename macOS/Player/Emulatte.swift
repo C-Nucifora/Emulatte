@@ -342,6 +342,17 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
   }
 
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    requestQuit(sender) { download in
+      let session = model.session
+      guard AndroidLifecycle.needsQuitConfirmation(
+        phase: session.phase, installingImage: session.imageSetup?.installing == true,
+        download: download, confirmedDownload: confirmedDownload
+      ) else { return true }
+      return session.confirm(.quit)
+    }
+  }
+
+  func requestQuit(_ sender: NSApplication, confirm: (Int?) -> Bool) -> NSApplication.TerminateReply {
     let session = model.session
     // Read the event before any alert, which handles events of its own.
     let isSystemQuit = isSystemQuit
@@ -353,16 +364,13 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
       finishQuit(sender, replies: true)
       return .terminateLater
     }
+    let download = GetApps.shared.downloadID
+    // Skip the dialog for an existing warning. The modal loop can also deliver
+    // a new one and finish stopping Android before the person answers.
+    if !model.hasUnconfirmedSave, !confirm(download) { return .terminateCancel }
     if model.hasUnconfirmedSave {
       model.bringForward?()
       return .terminateCancel
-    }
-    let download = GetApps.shared.downloadID
-    if AndroidLifecycle.needsQuitConfirmation(
-      phase: session.phase, installingImage: session.imageSetup?.installing == true,
-      download: download, confirmedDownload: confirmedDownload
-    ) {
-      guard session.confirm(.quit) else { return .terminateCancel }
     }
     if session.removingInstance {
       model.ownershipScan.abandon()

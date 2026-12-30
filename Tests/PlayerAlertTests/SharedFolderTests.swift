@@ -97,6 +97,28 @@ struct SharedFolderTests {
     #expect(delegate.applicationShouldTerminate(.shared) == .terminateNow)
   }
 
+  @Test func aSaveWarningDuringQuitConfirmationKeepsTheLibraryOpen() throws {
+    let delegate = LibraryDelegate(lock: nil)
+    let model = delegate.model
+    let previous = URL(filePath: "/Temporary/save")
+    let reply = delegate.requestQuit(.shared) { _ in
+      model.sharedFolder.onUnconfirmedSave?(
+        .init(file: URL(filePath: "/Shared/save"), original: previous))
+      return true
+    }
+    #expect(reply == .terminateCancel)
+    #expect(!model.session.quitPending)
+    let warning = try #require(model.failures.first)
+    #expect(warning.recovery == .reveal(previous))
+    let retry = delegate.requestQuit(.shared) { _ in
+      Issue.record("Quit asked again before the warning was dismissed.")
+      return true
+    }
+    #expect(retry == .terminateCancel)
+    model.dismissFailure(warning)
+    #expect(delegate.applicationShouldTerminate(.shared) == .terminateNow)
+  }
+
   @Test func aQuitDeadlineLeavesTheWorkerRunningAndAllowsAnotherWait() async throws {
     let tasks = FileTasks()
     let (stream, release) = AsyncStream<Void>.makeStream()
