@@ -163,6 +163,28 @@ final class MacFolderSaveTest {
             check(MacFolderSession.current() != null, "the share ended");
         });
         for (String mode : List.of("rw", "wt")) {
+            test("a new save wakes opens waiting on a refused sync: " + mode, mac -> {
+                PROVIDER.saveWaitMillis = GuestLimits.FOLDER_SAVE_WAIT_MILLIS;
+                ProxyFileDescriptorCallback first = opened("wt");
+                Waiting again = waiting("file", mode);
+                mac.edit("Mac edit");
+                fails(OsConstants.EIO, first::onFsync);
+                // The Mac dropped the draft, but Android still has the first descriptor.
+                ProxyFileDescriptorCallback next = opened("wt");
+                first.onRelease();
+                write(next, 0, "fresh");
+                next.onRelease();
+                if (mode.equals("wt")) {
+                    failedReplacement(mac, again);
+                } else {
+                    again.open().get(30, TimeUnit.SECONDS);
+                    ProxyFileDescriptorCallback reader =
+                            STORAGE.files.remove(STORAGE.files.size() - 1);
+                    equal("fresh", read(reader));
+                    reader.onRelease();
+                }
+                equal("fresh", mac.saved());
+            });
             test("an app waits for its own late close: " + mode, mac -> {
                 PROVIDER.saveWaitMillis = LONG;
                 ProxyFileDescriptorCallback file = opened("wt");
@@ -316,7 +338,7 @@ final class MacFolderSaveTest {
         });
         test("the end of the share ends the wait", mac -> {
             PROVIDER.saveWaitMillis = LONG;
-            opened("wt");
+            ProxyFileDescriptorCallback file = opened("wt");
             CompletableFuture<Integer> again = reopen("file", "rw", null);
             mac.awaitBusy();
             mac.disconnect();
@@ -325,6 +347,8 @@ final class MacFolderSaveTest {
                 throw new AssertionError("opened a file without a share");
             } catch (ExecutionException expected) {
                 check(expected.getCause().getMessage().contains("unavailable"), "" + expected);
+            } finally {
+                file.onRelease();
             }
         });
         test("a failed save is given up while Android is still locked", mac -> {

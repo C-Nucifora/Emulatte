@@ -18,7 +18,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
@@ -43,12 +42,21 @@ final class MacFolderSession {
     private final MacFolderUsage mUsage = new MacFolderUsage();
 
     /** New contents that the Mac keeps in temporary storage until this handle ends the save. */
-    private record Save(String handle, int uid, CompletableFuture<Boolean> ended) {}
+    private static final class Save {
+        final String handle;
+        final int uid;
+        final CompletableFuture<Boolean> ended = new CompletableFuture<>();
+        // A timeout can arrive after this save has already left mSaves.
+        volatile boolean timedOut;
+
+        Save(String handle, int uid) {
+            this.handle = handle;
+            this.uid = uid;
+        }
+    }
 
     /** By document. The Mac allows one for each. Changed only under the session monitor. */
     private final Map<String, Save> mSaves = new ConcurrentHashMap<>();
-    /** Saves that went on for longer than an open waits. Their app has not closed them. */
-    private final Set<Save> mLongSaves = ConcurrentHashMap.newKeySet();
     private final MacFolderWaits mWaits = new MacFolderWaits();
 
     // Provider callers hold the session monitor across an operation. The connection thread
@@ -151,7 +159,7 @@ final class MacFolderSession {
                 // Already disconnected.
             }
         }
-        mSaves.values().forEach(save -> save.ended().complete(false));
+        mSaves.values().forEach(save -> save.ended.complete(false));
     }
 
     /** Keep reading even when idle so a disconnect immediately removes the root. */
@@ -333,7 +341,12 @@ final class MacFolderSession {
             throws IOException {
         requireHandle(handle);
         call("truncate", Map.of("handle", handle), reply -> true, null, 0, 0, cancelled);
-        mSaves.put(id, new Save(handle, uid, new CompletableFuture<>()));
+        Save previous = mSaves.put(id, new Save(handle, uid));
+        if (previous != null) {
+            // The Mac can drop a draft on a refused sync before Android closes its handle.
+            // A new truncate proves the previous save no longer owns the file.
+            previous.ended.complete(false);
+        }
         if (sCurrent != this) {
             endSave(handle, false);
         }
@@ -345,7 +358,7 @@ final class MacFolderSession {
      */
     synchronized CompletableFuture<Boolean> saveBy(int uid, String id) {
         Save save = mSaves.get(id);
-        return save == null || save.uid() != uid || mLongSaves.contains(save) ? null : save.ended();
+        return save == null || save.uid != uid || save.timedOut ? null : save.ended;
     }
 
     /**
@@ -357,7 +370,7 @@ final class MacFolderSession {
         if (!mWaits.start(uid)) {
             return false;
         }
-        List<Save> own = mSaves.values().stream().filter(save -> save.uid() == uid).toList();
+        List<Save> own = mSaves.values().stream().filter(save -> save.uid == uid).toList();
         CompletableFuture<Void> cancelled = new CompletableFuture<>();
         try {
             if (signal != null) {
@@ -369,9 +382,9 @@ final class MacFolderSession {
             // The app holds this file open itself. If none of its saves has ended, it may hold
             // them all. Its next open of any of them then fails at once, or a few in a row would
             // make Android call it unresponsive. If one has ended, the Mac is only slow.
-            boolean closing = own.stream().anyMatch(save -> save.ended().isDone());
-            own.stream().filter(save -> !closing || save.ended() == ended)
-                    .forEach(mLongSaves::add);
+            boolean closing = own.stream().anyMatch(save -> save.ended.isDone());
+            own.stream().filter(save -> !closing || save.ended == ended)
+                    .forEach(save -> save.timedOut = true);
             return false;
         } catch (ExecutionException e) {
             return false;
@@ -388,15 +401,14 @@ final class MacFolderSession {
 
     /** Whether closing this handle would put new contents in the original's place. */
     synchronized boolean isSaving(String handle) {
-        return mSaves.values().stream().anyMatch(save -> save.handle().equals(handle));
+        return mSaves.values().stream().anyMatch(save -> save.handle.equals(handle));
     }
 
     private void endSave(String handle, boolean saved) {
         mSaves.values().removeIf(save -> {
-            boolean ends = save.handle().equals(handle);
+            boolean ends = save.handle.equals(handle);
             if (ends) {
-                mLongSaves.remove(save);
-                save.ended().complete(saved);
+                save.ended.complete(saved);
             }
             return ends;
         });
