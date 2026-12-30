@@ -18,6 +18,8 @@ Turn off [clipboard sync](Guide/Clipboard.md) to stop automatic copying. With sy
 
 Android gets copies of your [files](Guide/Files.md) only when you send, drop or install them. Emulatte does not strip metadata such as GPS position. A file dropped on an app window also lets that app read the copy.
 
+When you receive a file from Android, the guest keeps temporary read access to the file you choose while the Mac save panel is open and during the transfer. It releases access when the last transfer of that file ends or you cancel it.
+
 ### Shared folder
 
 Click **Stop Sharing** after Android finishes saving. Until then, Android can read, add and edit files in the [shared folder](Guide/Folder.md). Edits to the originals remain.

@@ -42,7 +42,8 @@ javac --release 17 -encoding UTF-8 -Xlint:all -cp "$work" -d "$work" \
 # Only the Android-facing tests use the small framework doubles in platform.
 javac --release 17 -encoding UTF-8 -Xlint:all -cp "$work" -d "$work" \
     -sourcepath "$tests/platform" "$source/VsockServer.java" "$tests/VsockServerTest.java" \
-    "$source/ExportPickerActivity.java" "$tests/ExportPickerTest.java" \
+    "$source/ExportPickerActivity.java" "$source/ExportGrantService.java" \
+    "$tests/ExportPickerTest.java" \
     "$source/TextClipboard.java" "$tests/TextClipboardTest.java" \
     "$source/GuestLink.java" "$tests/GuestLinkTest.java" \
     "$source/LinkWire.java" "$tests/LinkWireTest.java" \

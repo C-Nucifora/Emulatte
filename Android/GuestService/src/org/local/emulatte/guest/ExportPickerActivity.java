@@ -21,7 +21,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Future;
 
-/** Owns the temporary read grant for one export, including while the Mac chooses a destination. */
+/** Lets the user choose one file and hands its read grant to the export service. */
 public final class ExportPickerActivity extends Activity {
     private static final String EXTRA_REQUEST = "org.local.emulatte.guest.EXPORT_REQUEST";
     private static final int PICK_FILE = 1;
@@ -37,11 +37,13 @@ public final class ExportPickerActivity extends Activity {
         private final String mId = UUID.randomUUID().toString();
         private final CompletableFuture<Uri> mResult = new CompletableFuture<>();
         private volatile Detached mDetached;
+        private Context mContext;
         // Only the main thread touches these, including during configuration changes.
         private ExportPickerActivity mActivity;
         private boolean mLaunched;
 
         Future<Uri> choose(Context context) throws RequestException {
+            mContext = context.getApplicationContext();
             REQUESTS.put(mId, this);
             try {
                 // Give each connection its own task so closing one cannot dismiss another picker.
@@ -78,11 +80,27 @@ public final class ExportPickerActivity extends Activity {
             });
         }
 
+        void granted(Uri uri) {
+            if (mResult.isDone()) {
+                return;
+            }
+            if (finishPicker()) {
+                mResult.complete(uri);
+            } else {
+                reject();
+            }
+        }
+
+        void reject() {
+            mResult.completeExceptionally(new RequestException("File selection failed."));
+        }
+
         @Override
         public void close() {
             mResult.complete(null);
             REQUESTS.remove(mId);
             MAIN.post(() -> {
+                ExportGrantService.release(mContext, this);
                 if (!finishPicker()) {
                     // Retry after any queued lifecycle callbacks. The connection has closed.
                     MAIN.post(this::finishPicker);
@@ -164,9 +182,8 @@ public final class ExportPickerActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        // A closed picker can resume after Android refused to finish it. A completed
-        // selection alone still needs its grant while the Mac chooses a destination.
-        if (mRequest == null || (mRequest.mActivity == this && !REQUESTS.containsKey(mRequest.mId))) {
+        // Android can resume a closed picker after refusing to finish it.
+        if (mRequest == null || (mRequest.mActivity == this && mRequest.mResult.isDone())) {
             finishExportTask();
         }
     }
@@ -193,12 +210,10 @@ public final class ExportPickerActivity extends Activity {
                 fail();
                 return;
             }
-            // Keep the grant alive without covering the previous app during the save panel.
-            if (!moveTaskToBack(true)) {
+            // Removing a task also removes its grants. Wait for a separate owner.
+            if (!ExportGrantService.hold(mRequest.mContext, mRequest, uri)) {
                 fail();
-                return;
             }
-            mRequest.mResult.complete(uri);
         } catch (RuntimeException e) {
             fail();
         }
@@ -216,7 +231,7 @@ public final class ExportPickerActivity extends Activity {
     }
 
     private void fail() {
-        mRequest.mResult.completeExceptionally(new RequestException("File selection failed."));
+        mRequest.reject();
         finish();
     }
 

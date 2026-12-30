@@ -14,9 +14,14 @@ public class Intent {
     private final Bundle extras = new Bundle();
     private int flags;
     private Uri data;
+    private ComponentName component;
+    private ClipData clip;
 
     public Intent() {}
-    public Intent(Context context, Class<?> type) {}
+    public Intent(Context context, Class<?> type) {
+        component = new ComponentName(context.getPackageName(), type.getName());
+    }
+    public ComponentName getComponent() { return component; }
     public Intent(String action) {}
     public Intent addFlags(int mask) { flags |= mask; return this; }
     public int getFlags() { return flags; }
@@ -28,5 +33,6 @@ public class Intent {
     public Intent setClassName(String pkg, String name) { return this; }
     public Intent setData(Uri uri) { data = uri; return this; }
     public Uri getData() { return data; }
-    public ClipData getClipData() { return null; }
+    public void setClipData(ClipData value) { clip = value; }
+    public ClipData getClipData() { return clip; }
 }

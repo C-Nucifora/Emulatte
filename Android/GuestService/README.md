@@ -675,7 +675,9 @@ The Mac filters the log before preview and writes those same bytes to `android.l
 
 The picker and the Mac's save panel have no deadline. Android can discard the waiting activity and recreate it to deliver the result. If Android removes its task instead, the guest reports cancellation. A failed task lookup leaves the picker open for the next check.
 
-After selection, the temporary activity moves to the back and holds the read grant while the Mac chooses a destination. If Android refuses the move, the guest reports a selection error before sending a filename.
+After selection, a private service takes temporary read access to the chosen document. The picker closes before the guest offers a filename. Removing the picker task no longer ends access while the Mac save panel is open. The guest opens the document only after `file.accept`.
+
+Each service start carries the distinct URIs of the live exports. [Android 17 releases grants for all starts through the given ID](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/am/ActiveServices.java#2018). The service waits for the next set before releasing the previous one. Closing the last export stops the service. The guest also stops it on process startup because a [persistent app can restart without getting its previous intents back](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/am/ActiveServices.java#6027). No grant is persisted.
 
 Closing the connection asks Android to remove only that export's task. If Android refuses, the guest tries again after queued callbacks and when the closed picker next resumes. A lost connection can end the stream without a final frame. Keep the output only after a zero length and `ok: true`.
 

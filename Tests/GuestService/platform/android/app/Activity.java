@@ -30,11 +30,6 @@ public class Activity extends Context {
         if (ActivityClient.getInstance().finishActivity(task, RESULT_CANCELED, null,
                 FINISH_TASK_WITH_ROOT_ACTIVITY)) finish();
     }
-    public boolean moveTaskToBack(boolean nonRoot) {
-        if (task.moveDenied) return false;
-        task.moved = true;
-        return true;
-    }
     public void startActivityForResult(Intent picker, int request, Bundle options) {
         if (task.requestCode != -1) throw new AssertionError("picker launched twice");
         task.requestCode = request;

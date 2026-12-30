@@ -135,6 +135,13 @@ class GuestPackageTests(unittest.TestCase):
                     # Android 12 and later reject the package without an explicit value.
                     self.assertIn(self.attribute(component, "exported"), ("true", "false"))
 
+    def test_export_grants_are_private_and_survive_picker_removal(self):
+        service, = [s for s in self.application.findall("service")
+                    if s.get(NAME) == ".ExportGrantService"]
+        self.assertEqual(self.attribute(service, "exported"), "false")
+        self.assertEqual(self.attribute(service, "stopWithTask"), "false")
+        self.assertIsNone(self.attribute(service, "process"))
+
     def test_mac_folder_provider_can_attach(self):
         action = "android.content.action.DOCUMENTS_PROVIDER"
         provider, = [p for p in self.application.findall("provider")

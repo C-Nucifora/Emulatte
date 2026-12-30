@@ -2,11 +2,18 @@ package org.local.emulatte.guest;
 
 import android.app.Activity;
 import android.app.ActivityClient;
+import android.app.Service;
+import android.content.ClipData;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Looper;
 
+import java.util.ArrayDeque;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
@@ -14,11 +21,73 @@ import java.util.concurrent.Future;
 /** Hold the connection thread's callbacks while Android replaces the picker activity. */
 final class ExportPickerTest {
     private static final Uri FILE = Uri.parse("content://documents/file");
-    private final Context context = new Context();
+    private static final Uri OTHER = Uri.parse("content://documents/other");
+    private static final Grants context = new Grants();
     private final ActivityClient.Task task = new ActivityClient.Task();
     private final ExportPickerActivity.Request request = new ExportPickerActivity.Request();
     private final Future<Uri> result;
     private ExportPickerActivity activity;
+
+    /** Android installs grants before delivery and retires all starts through stopSelf(id). */
+    private static final class Grants extends Context {
+        private final ArrayDeque<Intent> pending = new ArrayDeque<>();
+        private final TreeMap<Integer, Set<Uri>> held = new TreeMap<>();
+        private ExportGrantService service = new ExportGrantService();
+        private int id;
+        private int failures;
+        private int stopFailures;
+
+        @Override
+        public ComponentName startService(Intent intent) {
+            check(intent.getComponent().getClassName().equals(ExportGrantService.class.getName()));
+            check(intent.getFlags() == Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            check(intent.getData() == null);
+            if (failures > 0) {
+                failures--;
+                throw new IllegalStateException();
+            }
+            pending.add(intent);
+            return intent.getComponent();
+        }
+
+        @Override
+        public boolean stopService(Intent intent) {
+            check(intent.getComponent().getClassName().equals(ExportGrantService.class.getName()));
+            if (stopFailures > 0) {
+                stopFailures--;
+                throw new IllegalStateException();
+            }
+            pending.clear();
+            held.clear();
+            service = new ExportGrantService();
+            id = 0;
+            return true;
+        }
+
+        private Intent install() {
+            Intent start = pending.remove();
+            ClipData clip = start.getClipData();
+            Set<Uri> uris = new HashSet<>();
+            for (int i = 0; i < clip.getItemCount(); i++) {
+                check(uris.add(clip.getItemAt(i).getUri()));
+            }
+            held.put(++id, uris);
+            return start;
+        }
+
+        void deliver() {
+            Intent start = install();
+            check(service.onStartCommand(start, 0, id) == Service.START_REDELIVER_INTENT);
+            check(service.stoppedThrough < id);
+            held.headMap(service.stoppedThrough, true).clear();
+        }
+
+        void expect(Uri... expected) {
+            check(pending.isEmpty());
+            check(held.size() == (expected.length == 0 ? 0 : 1));
+            if (expected.length > 0) check(held.lastEntry().getValue().equals(Set.of(expected)));
+        }
+    }
 
     private ExportPickerTest() throws RequestException {
         result = request.choose(context);
@@ -34,13 +103,21 @@ final class ExportPickerTest {
     }
 
     private void select(ExportPickerActivity target) {
+        select(target, FILE);
+    }
+
+    private void select(ExportPickerActivity target, Uri uri) {
         target.onActivityResult(task.requestCode, Activity.RESULT_OK,
-                new Intent().setData(FILE).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+                new Intent().setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
     }
 
     private void chooseFile() throws Exception {
         select(activity);
-        check(task.moved && result.isDone() && FILE.equals(result.get()));
+        check(!result.isDone());
+        check(!task.removed);
+        context.deliver();
+        check(task.removed && result.isDone() && FILE.equals(result.get()));
+        context.expect(FILE);
     }
 
     private static Runnable mainCallback(Runnable work) throws InterruptedException {
@@ -68,7 +145,7 @@ final class ExportPickerTest {
         Runnable finish = mainCallback(request::close);
         check(result.isDone() && result.get() == null);
         select(activity);
-        check(!task.moved);
+        context.expect();
         finish.run();
         check(task.removed);
     }
@@ -86,7 +163,7 @@ final class ExportPickerTest {
         check(!task.removed && !result.isDone());
         if (discardAgain) create();
         select(old);
-        check(!task.moved && !result.isDone());
+        check(!task.removed && !result.isDone());
         chooseFile();
         mainCallback(request::close).run();
     }
@@ -94,12 +171,12 @@ final class ExportPickerTest {
     private void disconnectedSavePanel() throws Exception {
         chooseFile();
         activity.onDestroy();
-        check(!task.removed);
+        context.expect(FILE);
         Runnable finish = mainCallback(request::close);
         ExportPickerTest next = new ExportPickerTest();
         task.unavailable = true;
         finish.run();
-        check(!task.removed);
+        context.expect();
         task.unavailable = false;
         Looper.drain();
         check(task.removed && FILE.equals(result.get()));
@@ -108,9 +185,19 @@ final class ExportPickerTest {
         mainCallback(next.request::close).run();
     }
 
-    private void moveDenied() throws Exception {
-        task.moveDenied = true;
+    private void grantDenied(boolean finishDenied) throws Exception {
+        task.finishDenied = finishDenied;
+        if (!finishDenied) context.failures = 1;
         select(activity);
+        if (finishDenied) context.deliver();
+        expectRejection();
+        task.finishDenied = false;
+        mainCallback(request::close).run();
+        check(activity.isFinishing());
+        context.expect();
+    }
+
+    private void expectRejection() throws Exception {
         check(result.isDone());
         try {
             result.get();
@@ -118,8 +205,13 @@ final class ExportPickerTest {
         } catch (ExecutionException e) {
             check(e.getCause() instanceof RequestException);
         }
+    }
+
+    private void invalidSelection(Intent result) throws Exception {
+        activity.onActivityResult(task.requestCode, Activity.RESULT_OK, result);
+        expectRejection();
+        context.expect();
         mainCallback(request::close).run();
-        check(activity.isFinishing() && !task.moved);
     }
 
     private void childFinishFails() throws Exception {
@@ -129,16 +221,13 @@ final class ExportPickerTest {
     }
 
     private void resumeAfterClose() throws Exception {
-        chooseFile();
-        activity.resume();
-        check(!task.removed && !activity.isFinishing());
         task.finishDenied = true;
         mainCallback(request::close).run();
         Looper.drain();
         check(!task.removed && task.finishCalls == 2);
         task.finishDenied = false;
         activity.resume();
-        check(task.removed && FILE.equals(result.get()));
+        check(task.removed && result.get() == null);
     }
 
     private void recreateAfterClose() throws Exception {
@@ -153,17 +242,152 @@ final class ExportPickerTest {
         check(task.removed && result.get() == null);
     }
 
+    private void concurrentExports(boolean sameFile, boolean newestFirst) throws Exception {
+        chooseFile();
+        ExportPickerTest next = new ExportPickerTest();
+        Uri second = sameFile ? FILE : OTHER;
+        next.select(next.activity, second);
+        context.deliver();
+        check(next.task.removed && next.result.isDone() && second.equals(next.result.get()));
+        if (sameFile) context.expect(FILE);
+        else context.expect(FILE, OTHER);
+        mainCallback((newestFirst ? next : this).request::close).run();
+        if (!sameFile) context.deliver();
+        context.expect(newestFirst ? FILE : second);
+        mainCallback((newestFirst ? this : next).request::close).run();
+        context.expect();
+    }
+
+    private void queuedSelections() throws Exception {
+        ExportPickerTest next = new ExportPickerTest();
+        select(activity);
+        next.select(next.activity, OTHER);
+        context.deliver();
+        check(!result.isDone() && !next.result.isDone());
+        mainCallback(request::close).run();
+        context.deliver();
+        check(!next.result.isDone());
+        context.deliver();
+        check(next.result.isDone() && OTHER.equals(next.result.get()));
+        context.expect(OTHER);
+        mainCallback(next.request::close).run();
+        context.expect();
+    }
+
+    private void disconnectDuringDelivery() throws Exception {
+        select(activity);
+        ExportGrantService old = context.service;
+        Intent stale = context.install();
+        mainCallback(request::close).run();
+        check(result.isDone() && result.get() == null);
+        context.expect();
+        check(old.onStartCommand(stale, 0, 1) == Service.START_NOT_STICKY);
+        check(old.stoppedThrough == 1);
+    }
+
+    private void missedDelivery() throws Exception {
+        chooseFile();
+        ExportPickerTest next = new ExportPickerTest();
+        next.select(next.activity, OTHER);
+        context.install();
+        mainCallback(next.request::close).run();
+        context.deliver();
+        context.expect(FILE);
+        mainCallback(request::close).run();
+        context.expect();
+    }
+
+    private void retryRefresh() throws Exception {
+        chooseFile();
+        ExportPickerTest next = new ExportPickerTest();
+        next.select(next.activity, OTHER);
+        context.deliver();
+        context.failures = 1;
+        mainCallback(request::close).run();
+        context.expect(FILE, OTHER);
+        Looper.drain();
+        context.deliver();
+        context.expect(OTHER);
+        mainCallback(next.request::close).run();
+        context.expect();
+    }
+
+    private void retryStop(boolean newRequest) throws Exception {
+        chooseFile();
+        context.stopFailures = 1;
+        mainCallback(request::close).run();
+        context.expect(FILE);
+        if (newRequest) {
+            ExportPickerTest next = new ExportPickerTest();
+            next.select(next.activity, OTHER);
+            Looper.drain();
+            context.deliver();
+            context.expect(OTHER);
+            mainCallback(next.request::close).run();
+        } else {
+            Looper.drain();
+        }
+        context.expect();
+    }
+
+    private void failedRefreshDropsClosedGrants() throws Exception {
+        chooseFile();
+        ExportPickerTest waiting = new ExportPickerTest();
+        waiting.select(waiting.activity, OTHER);
+        context.failures = 2;
+        mainCallback(request::close).run();
+        Looper.drain();
+        waiting.expectRejection();
+        context.expect();
+        mainCallback(waiting.request::close).run();
+        check(waiting.task.removed);
+    }
+
+    private void restartAfterDelivery() throws Exception {
+        select(activity);
+        Intent stale = context.install();
+        mainCallback(request::close).run();
+        // Persistent apps can restart with the previous process's grants still held.
+        context.held.put(1, Set.of(FILE));
+        ExportGrantService.stop(context);
+        context.expect();
+        check(context.service.onStartCommand(stale, 0, 1) == Service.START_NOT_STICKY);
+        check(context.service.stoppedThrough == 1);
+        check(result.get() == null);
+    }
+
     public static void main(String[] args) throws Exception {
         new ExportPickerTest().dropped();
         new ExportPickerTest().lateResult();
         new ExportPickerTest().recreated(false);
         new ExportPickerTest().recreated(true);
         new ExportPickerTest().disconnectedSavePanel();
-        new ExportPickerTest().moveDenied();
+        new ExportPickerTest().grantDenied(false);
+        new ExportPickerTest().grantDenied(true);
+        new ExportPickerTest().invalidSelection(new Intent().setData(FILE));
+        new ExportPickerTest().invalidSelection(new Intent()
+                .setData(Uri.parse("content://10@documents/file"))
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+        Intent multiple = new Intent().setData(FILE).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        multiple.setClipData(ClipData.newRawUri(null, OTHER));
+        new ExportPickerTest().invalidSelection(multiple);
         new ExportPickerTest().childFinishFails();
         new ExportPickerTest().resumeAfterClose();
         new ExportPickerTest().recreateAfterClose();
-        System.out.println("ok   export picker cancellation, recreation and save panel cleanup");
+        for (boolean sameFile : new boolean[] {false, true}) {
+            new ExportPickerTest().concurrentExports(sameFile, false);
+            new ExportPickerTest().concurrentExports(sameFile, true);
+        }
+        new ExportPickerTest().queuedSelections();
+        new ExportPickerTest().disconnectDuringDelivery();
+        new ExportPickerTest().missedDelivery();
+        new ExportPickerTest().retryRefresh();
+        new ExportPickerTest().retryStop(false);
+        new ExportPickerTest().retryStop(true);
+        new ExportPickerTest().failedRefreshDropsClosedGrants();
+        new ExportPickerTest().restartAfterDelivery();
+        context.expect();
+        System.out.println("ok   export picker lifecycle and temporary read grants");
     }
 
     private static void check(boolean value) {

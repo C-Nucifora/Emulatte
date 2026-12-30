@@ -7,8 +7,8 @@ public class ActivityClient {
     /** Android keeps the token while replacing the activity instance. */
     public static class Task implements IBinder {
         public int requestCode = -1, finishCalls;
-        public boolean removed, moved, unavailable;
-        public boolean moveDenied, childFinishFails, finishDenied;
+        public boolean removed, unavailable;
+        public boolean childFinishFails, finishDenied;
     }
 
     private static final ActivityClient INSTANCE = new ActivityClient();

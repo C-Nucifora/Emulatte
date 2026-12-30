@@ -38,7 +38,7 @@ final class FileExport {
         requireUnlocked(context);
         StructPollfd[] socket = {watch(in.getFD())};
         ExportStream.Check connected = () -> requireConnected(socket);
-        // Leaving this block releases the picker's read grant, even if the provider is stuck.
+        // Leaving this block releases the export's read grant, even if the provider is stuck.
         try (ExportPickerActivity.Request picker = new ExportPickerActivity.Request();
                 ExportStream stream = new ExportStream(connected)) {
             Uri uri = awaitSelection(picker.choose(context), () -> {

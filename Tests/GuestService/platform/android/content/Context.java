@@ -10,6 +10,8 @@ public class Context {
 
     public Intent startedActivity;
     public void startActivity(Intent intent, android.os.Bundle opts) { startedActivity = intent; }
+    public ComponentName startService(Intent intent) { throw new AssertionError(); }
+    public boolean stopService(Intent intent) { throw new AssertionError(); }
 
     public Context createDeviceProtectedStorageContext() { return this; }
     public Context getApplicationContext() { return this; }

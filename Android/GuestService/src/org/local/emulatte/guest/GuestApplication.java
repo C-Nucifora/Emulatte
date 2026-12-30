@@ -17,6 +17,7 @@ public final class GuestApplication extends Application {
         if (!getSystemService(UserManager.class).isSystemUser()) {
             return;
         }
+        ExportGrantService.stop(this);
         A11ySession.recover(this);
         RequestHandler handler = new RequestHandler(this);
         new Thread(() -> {

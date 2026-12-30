@@ -81,6 +81,10 @@
             android:exported="false"
             android:excludeFromRecents="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <service
+            android:name=".ExportGrantService"
+            android:exported="false"
+            android:stopWithTask="false" />
         <activity
             android:name=".UninstallPromptActivity"
             android:exported="false"
