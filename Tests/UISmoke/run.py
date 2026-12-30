@@ -49,6 +49,15 @@ def display_ready(shown):
     return not any(text.startswith(blocked) or "trying again" in text for text in shown)
 
 
+def full_screen_ready(tool, window):
+    # AppKit can put a separate title bar above the screen. Find the original
+    # window by number. The AX driver requires a single full-screen window.
+    pid = window["pid"]
+    return (window["window"] in json.loads(tool("window-ids", pid))
+            and tool("full-screen-state", pid) == "on"
+            and display_ready(json.loads(tool("window-texts", pid, window["title"]))))
+
+
 def window_history(events, reopening):
     """Show the current boot's events in engine.jsonl line order."""
     order = []
@@ -502,7 +511,7 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
         shown = json.loads(tool("window-texts", row["pid"], label))
         return display_ready(shown)
 
-    def presented(label):
+    def presented(label, *, full_screen=None):
         # Hiding a ring-backed window clears the input size, even though its old
         # picture remains visible. Editing requires a frame from the new layout.
         pid = running[label].pid
@@ -511,7 +520,9 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
             wait(f"{label} can edit controls",
                  lambda: tool("hid", "focused", pid) == "yes"
                  and observations.command_state(tool, pid, "Game", "Edit Game Controls…") == "enabled off")
-        wait(f"{label} shows its picture", lambda: healthy(label, inspect(label)[0]))
+        wait(f"{label} shows its picture",
+             lambda: full_screen_ready(tool, full_screen) if full_screen is not None
+             else healthy(label, inspect(label)[0]))
 
     def subscribed(port, cursor):
         return observations.subscription(events(), port, cursor)
@@ -1178,7 +1189,7 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
                                                       entering=entering)
 
             wait("Plum entered full screen" if entering else "Plum left full screen", changed)
-            presented("Plum")
+            presented("Plum", full_screen=windows["Plum"] if entering else None)
 
         change_space(True)
         wait("Always on Top disabled and checked in full screen",

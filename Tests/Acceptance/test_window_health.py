@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 with patch.object(sys, "path", [str(Path(__file__).resolve().parents[1]), *sys.path]):
-    from UISmoke.run import display_ready, observations
+    from UISmoke.run import display_ready, full_screen_ready, observations
 
 
 class WindowHealthTests(unittest.TestCase):
@@ -33,6 +33,24 @@ class WindowHealthTests(unittest.TestCase):
     def test_a_picture_can_have_a_keyboard_hint_or_no_text(self):
         self.assertTrue(display_ready([]))
         self.assertTrue(display_ready(["Lime", "Click inside this window to type"]))
+
+    def test_full_screen_title_bar_cannot_replace_the_app_window(self):
+        window = dict(pid=19300, title="Plum", window=372)
+        replies = {("window-ids", 19300): "[390, 372]",
+                   ("full-screen-state", 19300): "on",
+                   ("window-texts", 19300, "Plum"): '["Plum"]'}
+
+        def tool(*args):
+            return replies[args]
+
+        self.assertTrue(full_screen_ready(tool, window))
+        for command, reply in (
+            (("window-ids", 19300), "[390]"),
+            (("full-screen-state", 19300), "off"),
+            (("window-texts", 19300, "Plum"), '["Waiting for Android…"]'),
+        ):
+            with self.subTest(command=command), patch.dict(replies, {command: reply}):
+                self.assertFalse(full_screen_ready(tool, window))
 
 
 class WindowTransitionTests(unittest.TestCase):
