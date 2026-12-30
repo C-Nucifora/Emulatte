@@ -117,7 +117,7 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
   func applicationDidFinishLaunching(_ notification: Notification) {
     model.bringForward = { [weak self] in self?.showLibrary() }
     model.session.onGetApps = { [weak self] in self?.getApps() }
-    model.systemWindowChanged = { [weak self] in self?.updateActivation() }
+    model.activationChanged = { [weak self] in self?.updateActivation() }
     model.session.hasLibraryWindow = { [weak self] in self?.library?.isVisible == true }
     installMenus(name: "Emulatte", library: self)
     status = MenuBar(library: self)
@@ -138,9 +138,11 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
   /// Only a regular app has a menu bar, a Dock icon and a place in Cmd-Tab.
-  /// The library and Android System both need them.
+  /// An installation may need attention after both windows close.
   private func updateActivation() {
-    let isRegular = libraryIsOpen || model.session.hasSystemWindow?() == true
+    let isRegular = AndroidLifecycle.needsDockIcon(
+      libraryOpen: libraryIsOpen, systemOpen: model.session.hasSystemWindow?() == true,
+      installing: model.session.installing?())
     let policy = isRegular ? NSApplication.ActivationPolicy.regular : .accessory
     if NSApp.activationPolicy() != policy { NSApp.setActivationPolicy(policy) }
   }

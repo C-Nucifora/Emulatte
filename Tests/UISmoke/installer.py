@@ -120,9 +120,18 @@ def review(manager, tool, wait, texts, simulator):
         with pressed(tool, "click", manager, "Install…"):
             pending()
         tool("close", manager, "Android System")
-        wait("Installer offers to reopen the pending question",
-             lambda: closed() and "Show Android System" in buttons(presence=True)
-             and any(t.startswith("Reopen Android System") for t in texts("manager", presence=True)))
+
+        def can_reopen():
+            return (closed() and "Show Android System" in buttons(presence=True)
+                    and any(t.startswith("Reopen Android System") for t in texts("manager", presence=True)))
+
+        wait("Installer offers to reopen the pending question", can_reopen)
+        with pressed(tool, "close", manager):
+            observe(wait, "Pending installation keeps Emulatte in the Dock",
+                    lambda: json.loads(tool("state", manager)),
+                    lambda state: not state["titles"] and state["regular"])
+        tool("menu", manager, "Open Library")
+        wait("Installer still offers the pending question", can_reopen)
         with pressed(tool, "click", manager, "Show Android System"):
             pending()
         simulator.call("test.confirmInstall", confirm=True)

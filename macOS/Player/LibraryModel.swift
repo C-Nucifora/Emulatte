@@ -64,8 +64,10 @@ final class LibraryModel: ObservableObject {
     return session.settings.mode == .managed && installerInstance != nil
       && installerInstance == session.settings.selection?.id
   }
-  @Published private(set) var installing: UUID?
-  @Published private(set) var gameDataBytes: UInt64?
+  @Published private(set) var installing: UUID? { didSet { activationChanged?() } }
+  @Published private(set) var gameDataBytes: UInt64? {
+    didSet { if oldValue == nil && gameDataBytes != nil { activationChanged?() } }
+  }
   @Published private(set) var installWait: InstallWait?
   private var installPresentation: UUID?
   private var installActivation: AnyCancellable?
@@ -78,8 +80,8 @@ final class LibraryModel: ObservableObject {
   private var notificationWatch: AnyCancellable?
   weak var libraryWindow: NSWindow?
   @Published private(set) var accessibilitySession: AccessibilitySession?
-  var systemWindowChanged: (() -> Void)?
-  private var systemDisplay: DisplayWindow? { didSet { systemWindowChanged?() } }
+  var activationChanged: (() -> Void)?
+  private var systemDisplay: DisplayWindow? { didSet { activationChanged?() } }
   private var systemPresentation = UUID()
   private var installTask: Task<Void, Never>?
   private(set) var refreshTask: Task<Void, Never>?

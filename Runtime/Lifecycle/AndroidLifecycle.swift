@@ -29,6 +29,14 @@ public struct AndroidLifecycle {
   /// How far the install that Emulatte is running has got.
   public enum Install { case app, gameData }
 
+  /// Android can ask for confirmation after the last window closes.
+  /// Keep the Dock icon so the installer can request attention without taking focus.
+  package static func needsDockIcon(
+    libraryOpen: Bool, systemOpen: Bool, installing: Install?
+  ) -> Bool {
+    libraryOpen || systemOpen || installing == .app
+  }
+
   /// Stopping an attached Android only disconnects from it.
   public enum Ending: CaseIterable, Sendable { case stop, quit }
 

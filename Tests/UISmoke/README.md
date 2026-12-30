@@ -306,7 +306,8 @@ sends Command-Delete.
 * A second copy started while the first manages Android quits at once. The first
   opens its library, unless a launcher asked for the copy. The session stays.
 * The manager is a regular app with a Dock icon while Android System is open,
-  alone or after the library has closed. With both closed it is not.
+  alone or after the library has closed. With both windows closed it keeps
+  the icon only while an app installation can still ask for confirmation.
 * A second window opens about 28 points down and to the right of the first. After
   both have moved and closed, each opens again where it was.
   Each launcher saves its position in a file as well as in preferences.

@@ -10,6 +10,21 @@ struct AndroidLifecycleTests {
     mirrorsNotifications: false)
   private var policy = AndroidLifecycle()
 
+  @Test func installCanAskForAttentionAfterTheLastWindowCloses() {
+    func regular(
+      _ install: AndroidLifecycle.Install?, library: Bool = false, system: Bool = false
+    ) -> Bool {
+      AndroidLifecycle.needsDockIcon(libraryOpen: library, systemOpen: system, installing: install)
+    }
+    #expect(regular(.app, library: true))
+    #expect(regular(.app))
+    #expect(regular(.app, system: true))
+    #expect(!regular(nil))
+    #expect(!regular(.gameData))
+    #expect(regular(nil, library: true))
+    #expect(regular(nil, system: true))
+  }
+
   @Test mutating func warmStartWaitsForGuestAndHonoursStop() {
     #expect(policy.handle(.prepare, in: state) == .none)
     state.keepReady = true
