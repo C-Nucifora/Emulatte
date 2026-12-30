@@ -1,5 +1,7 @@
 package org.local.emulatte.guest;
 
+import java.util.List;
+
 /** Host-JVM regression tests for NotificationMirror. Run them with run.sh. */
 final class NotificationMirrorTest {
     private static final int PUBLIC = NotificationMirror.VISIBILITY_PUBLIC;
@@ -83,15 +85,45 @@ final class NotificationMirrorTest {
         test("actions: a summary stays while its group holds alerts the Mac never saw", () -> {
             NotificationMirror mirror = unlocked();
             send(mirror, "summary", "id-s");
-            check(mirror.mayCancel(java.util.List.of("summary")));
-            check(!mirror.mayCancel(java.util.List.of("summary", "private child")));
+            var summary = mirror.find("id-s");
+            var hidden = new NotificationMirror.Target("private child", "app", FRESH);
+            check(mirror.mayCancel(summary, List.of(summary)));
+            check(!mirror.mayCancel(summary, List.of(summary, hidden)));
             send(mirror, "public child", "id-c");
-            check(mirror.mayCancel(java.util.List.of("summary", "public child")));
-            check(!mirror.mayCancel(java.util.List.of("summary", "public child", "private child")));
-            // Android could not list the group.
-            check(!mirror.mayCancel(java.util.List.of()));
+            var child = mirror.find("id-c");
+            check(mirror.mayCancel(summary, List.of(summary, child)));
+            check(!mirror.mayCancel(summary, List.of(summary, child, hidden)));
+            // The summary moved while Android was listing its old group.
+            check(!mirror.mayCancel(summary, List.of(child)));
+            check(!mirror.mayCancel(summary, List.of()));
             mirror.reset(false);
-            check(!mirror.mayCancel(java.util.List.of("summary")));
+            check(!mirror.mayCancel(summary, List.of(summary)));
+        });
+        test("actions: a summary waits for a replacement with the same child key", () -> {
+            NotificationMirror mirror = unlocked();
+            send(mirror, "summary", "id-s");
+            var first = post(FRESH - 1);
+            mirror.update("child", first);
+            check(mirror.commit("child", first, "id-c", true));
+            var summary = mirror.find("id-s");
+            var old = mirror.find("id-c");
+            var replacement = new NotificationMirror.Target("child", "app", FRESH);
+            // Android can list the new group before the listener gets the post.
+            check(!mirror.mayCancel(summary, List.of(summary, replacement)));
+            var update = post(replacement.time());
+            mirror.update("child", update);
+            check(!mirror.mayCancel(summary, List.of(summary, old)));
+            check(mirror.commit("child", update, "id-c", true));
+            check(mirror.mayCancel(summary, List.of(summary, replacement)));
+            check(!mirror.mayCancel(summary, List.of(summary, old)));
+            var otherApp = new NotificationMirror.Target("child", "other", FRESH);
+            check(!mirror.mayCancel(summary, List.of(summary, otherApp)));
+            // Two updates can share a millisecond. Wait for the pending one.
+            var sameTime = post(FRESH);
+            mirror.update("child", sameTime);
+            check(!mirror.mayCancel(summary, List.of(summary, replacement)));
+            check(mirror.commit("child", sameTime, "id-c", true));
+            check(mirror.mayCancel(summary, List.of(summary, replacement)));
         });
 
         test("remove: a sent alert is retracted once, before new posts", () -> {

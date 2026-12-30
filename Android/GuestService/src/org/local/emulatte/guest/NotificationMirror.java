@@ -55,11 +55,22 @@ final class NotificationMirror {
     }
 
     /**
-     * True if the Mac was sent everything that Android would cancel. Cancelling a group summary
-     * takes the rest of its group too, and those can be private.
+     * Cancelling a summary takes its group too. The summary may have moved, or Android may
+     * already list a replacement under a child's old key before the watch sends it.
      */
-    synchronized boolean mayCancel(Collection<String> keys) {
-        return !keys.isEmpty() && mSent.keySet().containsAll(keys);
+    synchronized boolean mayCancel(Target target, Collection<Target> posts) {
+        if (!posts.contains(target)) {
+            return false;
+        }
+        for (Target post : posts) {
+            Sent sent = mSent.get(post.key());
+            if (sent == null || sent.time() != post.time()
+                    || !sent.packageName().equals(post.packageName())
+                    || mPending.containsKey(post.key())) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** What one app may still send at once. Refills over time. */

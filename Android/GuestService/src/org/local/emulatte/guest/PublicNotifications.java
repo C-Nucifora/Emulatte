@@ -130,27 +130,36 @@ public final class PublicNotifications extends NotificationListenerService {
             if (!notification.isClearable() || notification.isNonDismissable()) {
                 throw refused();
             }
-            List<String> keys = cancelledKeys();
+            List<NotificationMirror.Target> posts = cancelledPosts();
             check();
-            if (!watch.mMirror.mayCancel(keys)) {
+            if (!watch.mMirror.mayCancel(target, posts)) {
                 throw refused();
             }
             listener.cancelNotification(target.key());
         }
 
-        private List<String> cancelledKeys() {
+        private List<NotificationMirror.Target> cancelledPosts() throws RequestException {
             if ((notification.getNotification().flags & Notification.FLAG_GROUP_SUMMARY) == 0) {
-                return List.of(target.key());
+                return List.of(target);
             }
-            List<String> keys = new ArrayList<>();
-            // Only the keys matter. TRIM_LIGHT keeps large content out of this process.
-            for (StatusBarNotification other : listener.getActiveNotifications(TRIM_LIGHT)) {
+            List<NotificationMirror.Target> posts = new ArrayList<>();
+            // TRIM_LIGHT includes the key and post time without the full content.
+            StatusBarNotification[] active = listener.getActiveNotifications(TRIM_LIGHT);
+            RankingMap rankings = listener.getCurrentRanking();
+            for (StatusBarNotification other : active) {
                 if (target.packageName().equals(other.getPackageName())
                         && notification.getGroupKey().equals(other.getGroupKey())) {
-                    keys.add(other.getKey());
+                    // A private replacement can reuse the key and millisecond timestamp.
+                    Notification current = other.getNotification();
+                    if (!NotificationMirror.shareable(current.visibility, current.flags)
+                            || !visible(other.getKey(), rankings)) {
+                        throw refused();
+                    }
+                    posts.add(new NotificationMirror.Target(
+                            other.getKey(), other.getPackageName(), other.getPostTime()));
                 }
             }
-            return keys;
+            return posts;
         }
     }
 
