@@ -140,6 +140,15 @@ class RawSuper(Scratch):
 
 
 class Inputs(Scratch):
+    def test_cache_path_reports_links_and_parent_segments(self):
+        folder = self.work / "folder"
+        folder.mkdir()
+        link = self.work / "link"
+        link.symlink_to(folder)
+        for path in (link / "file", folder / ".." / "file"):
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, r"symlinks or '\.\.'"):
+                remix.fetch(path, "0" * 64, "", offline=True)
+
     def test_default_build_and_explicit_target(self):
         args = remix.arguments([str(self.work)])
         inputs, images, target = remix.pins(args)

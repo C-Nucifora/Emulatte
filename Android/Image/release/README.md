@@ -574,8 +574,12 @@ local ARM64 build and the original target files from the image cache.
 Use [kernel build 16041044](../../../Docs/Licences.md#kernel-and-modules).
 Its manifest pins the kernel, external drivers and Clang r584948c.
 
-Set `TARGET_FILES` to the original target files ZIP for Android build
-17174557. Use the paths from the [phone build](#rebuild-the-phone-kernel-and-drivers)
+Set `TARGET_FILES` to the absolute path of the original ZIP under the
+release work directory at
+`cache/17174557-aosp_cf_arm64_only_phone-userdebug/aosp_cf_arm64_only_phone-target_files-17174557.zip`.
+Use a path without symlinks or `..`. In an export, set `WORK="$PWD/phone-build"`
+from the export root before running the offline build.
+Use the paths from the [phone build](#rebuild-the-phone-kernel-and-drivers)
 or set `GKI` and `DEVICE` to the respective Kbuild output
 directories containing `.config`, `Module.symvers` and `modules.order`.
 Keep the generic kernel's `Image` under `arch/arm64/boot`, its `vmlinux`,
@@ -586,7 +590,11 @@ the output directory containing `virtual-device` and `virtio-media`.
 ```sh
 python3 -B Android/Image/release/compare_phone_build.py \
     "$TARGET_FILES" "$GKI" "$DEVICE" "$EXTERNAL" \
-    --llvm-bin "$CLANG/bin" > "$WORK/phone-build.json"
+    --llvm-bin "$CLANG/bin" > "$WORK/phone-build.json" || {
+        status=$?
+        [ "$status" -eq 2 ] && [ -s "$WORK/phone-build.json" ] || exit "$status"
+        echo "Review unresolved modules in $WORK/phone-build.json" >&2
+    }
 ```
 
 The command checks the ZIP, tool hashes, configurations, symbol lists
@@ -607,7 +615,10 @@ gets one result.
 | `unresolved` | All bytes outside those BTF fields and section. The tool could not match every type and reference. |
 
 Exit 2 with a JSON report means at least one module has unresolved type
-metadata. An invalid input or other binary difference stops the comparison
+metadata. The shell keeps that report for the replay below. Both clean
+builds gave 105 `beforeSigning`, five `exact`, 50 `reordered` and one
+`unresolved` result, `cfg80211.ko`. Investigate any other unresolved module.
+An invalid input or other binary difference stops the comparison
 with an error. Exit 0 allows the first three results. Use [the release
 check](#check-the-kernel-and-modules) to verify the actual installed files.
 It still requires all original hashes.
@@ -624,7 +635,8 @@ and the original `TARGET_FILES` ZIP. Fetch these two source trees from
 the [manifest for Android's host tools](https://android.googlesource.com/kernel/prebuilts/build-tools/+/484fbc79adb06e140839221736e08bd5939db17e/manifest.xml).
 The source export includes the diagnostic, [patch](pahole-order.patch)
 and [compilation orders](phone-driver-order.txt). Supply these two extra
-tool sources separately.
+tool sources separately. The exported `tools/dwarves` tree builds pahole
+1.31 for the generic kernel. Replay needs 1.27 in `driver-tools/dwarves`.
 
 ```bash
 set -euo pipefail
@@ -649,7 +661,9 @@ python3 -B Android/Image/release/replay_phone_drivers.py \
 The tool verifies the phone inputs and both extra Git trees. It builds
 pahole 1.27 with a change to how the DWARF loader schedules work. With
 that change disabled, the new tool and Android's prebuilt must reproduce
-the same Wi-Fi module with `--reproducible_build`.
+the same shorter Wi-Fi module with `-j --reproducible_build`. Its
+`controlSha256` starts with `9c99770bb403`. Replay then uses `-jN` with
+one encoder for each of the N compilation units and an explicit order.
 
 Each row in the order file lists a module and the zero-based positions
 of its compilation units in the linked ELF. The first unit starts the
@@ -663,6 +677,9 @@ The diagnostic runs the original BTF encoder, resolves type IDs and strips
 debug sections. It compares the result with every installed copy in the
 target files. Any byte difference fails the command. It reports the
 driver sizes, paths and SHA-256 hashes and discards the temporary binaries.
+Our `driver-replay.json` reported `exact=51`. The rebuilt Wi-Fi module's
+hash starts with `2b6712370f3e`. Check all 169 installed paths separately
+with [the release check](#check-the-kernel-and-modules).
 
 ### Rebuild both nested kernels
 
@@ -1061,7 +1078,7 @@ See the [image inventory](../../../Docs/Licences.md#android-image) for the pinne
 - **GPL and LGPL userspace.** Examples are iptables, iproute2, dnsmasq, e2fsprogs, f2fs-tools, exfatprogs, bpftool, sgdisk, libexif, libnl and v4l-utils. The [CI manifest](https://ci.android.com/builds/submitted/17174557/aosp_cf_arm64_only_phone-userdebug/latest) pins each project.
 - **Source offer.** Links to Google's servers can disappear. Keep our own copy of the manifest of each build named here and of the complete source for the copyleft projects, build scripts included, and offer that.
 - **Notices.** Android keeps them in `etc/NOTICE.xml.gz` on each partition and shows them under Settings, About phone, Legal information. Put the same texts in the app or the download, with the GPL for all three kernels and U-Boot.
-- **Our changes.** The guest service and overlays are Apache-2.0. The composer is Apache-2.0 with our patch marked as a change. Signing changes no licence. We alter no GPL code.
+- **Our changes.** The guest service and overlays are Apache-2.0. The composer is Apache-2.0 with our patch marked as a change. Signing changes no licence. We leave the GPL code in the Android image unchanged. The optional driver replay patches GPL-2.0-only pahole 1.27 on the build host.
 
 ## Check on a Mac
 

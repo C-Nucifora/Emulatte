@@ -86,7 +86,7 @@ def sha256(path):
 
 def fetch(path, expected, url, *, offline=False):
     if path.resolve() != path.absolute():
-        raise ValueError(f"symlink in input cache: {path}")
+        raise ValueError(f"Use an input cache path without symlinks or '..': {path}")
     if offline or path.exists():
         actual = sha256(path)
     else:

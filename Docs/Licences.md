@@ -734,7 +734,7 @@ The developer script [fetch.py](../Tests/Compatibility/fetch.py) also downloads 
 - WebView's full third-party list.
 - Source and terms for Microdroid's static dependencies, prebuilt runtimes and files outside the ELF inventory.
 - Whether the Android SDK agreement or Google's CI build terms limit redistribution.
-- How to reproduce the Wi-Fi driver's type metadata consistently and verify the expanded virtual-device configuration against Android's build.
+- Which compilation order Android used for the Wi-Fi driver and whether our expanded virtual-device configuration matches Android's build. Several orders produce identical bytes.
 - Native library licences in the microG variant.
 
 ## Open decisions
