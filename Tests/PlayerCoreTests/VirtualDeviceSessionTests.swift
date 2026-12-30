@@ -364,6 +364,91 @@ struct VirtualDeviceSessionTests {
     #expect(try control.send(.releaseInput, to: id).isEmpty)
   }
 
+  @Test(arguments: [false, true], [false, true])
+  func rejectedReuseLeavesOnlyUnreleasedInputHeld(released: Bool, resize: Bool) throws {
+    var control = try opened()
+    let key = VirtualWindowCommand.key(.down, keyCode: 4)
+    _ = try control.send(key, to: id)
+    _ = try control.send(.touch(.down, pointer: 4, x: 10, y: 20), to: id)
+    _ = try control.send(.touch(.move, pointer: 4, x: 30, y: 40), to: id)
+    for request: Int64 in 2...4 {
+      _ = try control.receive(.success(request: request, window: header))
+    }
+
+    // Reuse both inputs before Android answers either up.
+    _ = try control.send(.key(.up, keyCode: 4), to: id)
+    _ = try control.send(.touch(.up, pointer: 4, x: 50, y: 60), to: id)
+    _ = try control.send(key, to: id)
+    _ = try control.send(.touch(.down, pointer: 4, x: 70, y: 80), to: id)
+    for request: Int64 in 5...6 {
+      _ = try control.receive(
+        released ? .success(request: request, window: header) : .rejected(request: request))
+    }
+    _ = try control.receive(.rejected(request: 7))
+    _ = try control.receive(.rejected(request: 8))
+
+    let frames = try control.send(resize ? .resize(larger) : .releaseInput, to: id)
+    if released {
+      #expect(frames.count == (resize ? 1 : 0))
+      return
+    }
+    try #require(frames.count == (resize ? 3 : 2))
+    try checkFrame(
+      frames[0],
+      [
+        "v": 1, "op": "vdm.key", "request": 9, "window": 42, "generation": 7,
+        "action": "up", "keyCode": 4,
+      ])
+    try checkFrame(
+      frames[1],
+      [
+        "v": 1, "op": "vdm.touch", "request": 10, "window": 42, "generation": 7,
+        "action": "cancel", "pointer": 4, "x": 30, "y": 40,
+      ])
+    if !resize { #expect(try control.send(.releaseInput, to: id).isEmpty) }
+    for request: Int64 in 9...10 {
+      _ = try control.receive(.success(request: request, window: header))
+    }
+    if resize {
+      let replacement = Header(window: 42, generation: 13, display: 19)
+      #expect(try control.receive(.success(request: 11, window: replacement)).frames.isEmpty)
+    } else {
+      #expect(try control.send(.releaseInput, to: id).isEmpty)
+    }
+  }
+
+  @Test(arguments: [false, true], [false, true])
+  func releasesAKeyIfTheFirstDownOrItsRepeatSucceeded(first: Bool, repeated: Bool) throws {
+    var control = try opened()
+    let down = VirtualWindowCommand.key(.down, keyCode: 29)
+    _ = try control.send(down, to: id)
+    _ = try control.send(down, to: id)
+    _ = try control.receive(first ? .success(request: 2, window: header) : .rejected(request: 2))
+    _ = try control.receive(repeated ? .success(request: 3, window: header) : .rejected(request: 3))
+    #expect(try control.send(.releaseInput, to: id).count == (first || repeated ? 1 : 0))
+    #expect(try control.send(.releaseInput, to: id).isEmpty)
+  }
+
+  @Test func rejectedMoveKeepsTheLastAcceptedPointOfAReusedContact() throws {
+    var control = try opened()
+    _ = try control.send(.touch(.down, pointer: 3, x: 10, y: 20), to: id)
+    _ = try control.send(.releaseInput, to: id)
+    _ = try control.send(.touch(.down, pointer: 3, x: 30, y: 40), to: id)
+    _ = try control.send(.touch(.move, pointer: 3, x: 50, y: 60), to: id)
+    _ = try control.send(.touch(.move, pointer: 3, x: 70, y: 80), to: id)
+    for request: Int64 in 2...5 {
+      _ = try control.receive(.success(request: request, window: header))
+    }
+    _ = try control.receive(.rejected(request: 6))
+    let cancel = try #require(try control.send(.releaseInput, to: id).first)
+    try checkFrame(
+      cancel,
+      [
+        "v": 1, "op": "vdm.touch", "request": 7, "window": 42, "generation": 7,
+        "action": "cancel", "pointer": 3, "x": 50, "y": 60,
+      ])
+  }
+
   @Test func losingTheFrameConsumerReleasesInputAndRequiresANewBind() throws {
     var control = try opened()
     _ = try control.send(.key(.down, keyCode: 4), to: id)

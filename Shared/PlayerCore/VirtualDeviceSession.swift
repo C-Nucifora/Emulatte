@@ -60,23 +60,43 @@ struct VirtualDeviceSession {
     case ended
   }
 
-  // Keep both request numbers until the release is acknowledged. A rejection for an
-  // earlier tap must never clear a new contact that already reused its pointer.
+  private typealias Point = (x: Int, y: Int)
+
+  private struct Input {
+    enum Action { case down, move, release }
+
+    let index: Int
+    let action: Action
+    var point: Point?
+  }
+
+  // Replies arrive in order. A new press can reuse an ID before the previous
+  // release succeeds, so keep what Android accepted alongside the latest requests.
   private struct Press {
-    let down: Int64
-    var release: Int64?
-    var point: (x: Int, y: Int)?
-    var held: Bool { release == nil }
+    private var confirmedHeld = false
+    private var confirmedPoint: Point?
+    private var pendingChange: (request: Int64, held: Bool)?
+    private var pendingPoint: (request: Int64, point: Point)?
+
+    var held: Bool { pendingChange?.held ?? confirmedHeld }
+    var point: Point? { pendingPoint?.point ?? confirmedPoint }
+
+    mutating func send(_ input: Input, request: Int64) {
+      if input.action != .move { pendingChange = (request, input.action == .down) }
+      if let point = input.point { pendingPoint = (request, point) }
+    }
 
     static func complete(
-      _ request: Int64, success: Bool, at index: Int, in presses: inout [Int: Press]
+      _ request: Int64, success: Bool, input: Input, in presses: inout [Int: Press]
     ) {
-      guard let press = presses[index] else { return }
-      if press.release == request {
-        if success { presses.removeValue(forKey: index) } else { presses[index]?.release = nil }
-      } else if !success && press.down == request {
-        presses.removeValue(forKey: index)
+      guard var press = presses[input.index] else { return }
+      if success {
+        if input.action != .move { press.confirmedHeld = input.action == .down }
+        press.confirmedPoint = press.confirmedHeld ? input.point : nil
       }
+      if press.pendingChange?.request == request { press.pendingChange = nil }
+      if press.pendingPoint?.request == request { press.pendingPoint = nil }
+      presses[input.index] = press.confirmedHeld || press.pendingChange != nil ? press : nil
     }
   }
 
@@ -112,7 +132,7 @@ struct VirtualDeviceSession {
 
   private enum Pending {
     case open(Int64, VirtualWindowGeometry)
-    case command(VirtualWindowID, VirtualDeviceEvent.Operation, input: Int?)
+    case command(VirtualWindowID, VirtualDeviceEvent.Operation, input: Input?)
   }
 
   private var phase = Phase.starting
@@ -170,33 +190,16 @@ struct VirtualDeviceSession {
           $0.density = geometry.density
         })
     case .key(let action, let code):
-      guard code >= 0, Int32(exactly: code) != nil else { throw VirtualDeviceError.invalidArgument }
-      if action == .down {
-        if window.keys[code]?.held != true { window.keys[code] = Press(down: nextRequest) }
-      } else {
-        guard window.keys[code]?.held == true else { throw VirtualDeviceError.invalidArgument }
-        window.keys[code]?.release = nextRequest
-      }
-      frames.append(
-        try issue(.key, for: id) {
-          $0.action = action.rawValue
-          $0.keyCode = code
-        })
+      guard code >= 0, Int32(exactly: code) != nil,
+        action == .down || window.keys[code]?.held == true
+      else { throw VirtualDeviceError.invalidArgument }
+      frames.append(try key(action, code: code, in: &window))
     case .touch(let action, let pointer, let x, let y):
       let touching = window.contacts[pointer]?.held == true
       guard (0...15).contains(pointer), (0..<window.geometry.width).contains(x),
         (0..<window.geometry.height).contains(y), action == .down ? !touching : touching
       else { throw VirtualDeviceError.invalidArgument }
-      if action == .down { window.contacts[pointer] = Press(down: nextRequest) }
-      window.contacts[pointer]?.point = (x, y)
-      if action == .up || action == .cancel { window.contacts[pointer]?.release = nextRequest }
-      frames.append(
-        try issue(.touch, for: id) {
-          $0.action = action.rawValue
-          $0.pointer = pointer
-          $0.x = x
-          $0.y = y
-        })
+      frames.append(try touch(action, pointer: pointer, at: (x, y), in: &window))
     case .ime(let policy):
       frames.append(try issue(.ime, for: id) { $0.ime = policy })
     case .releaseInput:
@@ -206,35 +209,55 @@ struct VirtualDeviceSession {
     return frames
   }
 
+  private mutating func key(_ action: VirtualKeyAction, code: Int, in window: inout Window) throws
+    -> Data
+  {
+    let input = Input(index: code, action: action == .down ? .down : .release)
+    window.keys[code, default: Press()].send(input, request: nextRequest)
+    return try issue(.key, for: window.id, input: input) {
+      $0.action = action.rawValue
+      $0.keyCode = code
+    }
+  }
+
+  private mutating func touch(
+    _ action: VirtualTouchAction, pointer: Int, at point: Point, in window: inout Window
+  ) throws -> Data {
+    let change: Input.Action =
+      switch action {
+      case .down: .down
+      case .move: .move
+      case .up, .cancel: .release
+      }
+    let input = Input(index: pointer, action: change, point: point)
+    window.contacts[pointer, default: Press()].send(input, request: nextRequest)
+    return try issue(.touch, for: window.id, input: input) {
+      $0.action = action.rawValue
+      $0.pointer = pointer
+      $0.x = point.x
+      $0.y = point.y
+    }
+  }
+
   private mutating func releaseInput(_ window: inout Window) throws -> [Data] {
     var frames: [Data] = []
     for code in window.keys.keys.sorted() where window.keys[code]?.held == true {
-      window.keys[code]?.release = nextRequest
-      frames.append(
-        try issue(.key, for: window.id) {
-          $0.action = "up"
-          $0.keyCode = code
-        })
+      frames.append(try key(.up, code: code, in: &window))
     }
     for pointer in window.contacts.keys.sorted() {
       guard let contact = window.contacts[pointer], contact.held, let point = contact.point else {
         continue
       }
-      window.contacts[pointer]?.release = nextRequest
-      frames.append(
-        try issue(.touch, for: window.id) {
-          $0.action = "cancel"
-          $0.pointer = pointer
-          // A surviving contact can lie outside the display after a shrink.
-          $0.x = min(point.x, window.geometry.width - 1)
-          $0.y = min(point.y, window.geometry.height - 1)
-        })
+      // A surviving contact can lie outside the display after a shrink.
+      let x = min(point.x, window.geometry.width - 1)
+      let y = min(point.y, window.geometry.height - 1)
+      frames.append(try touch(.cancel, pointer: pointer, at: (x, y), in: &window))
     }
     return frames
   }
 
   private mutating func issue(
-    _ operation: VirtualDeviceEvent.Operation, for id: VirtualWindowID,
+    _ operation: VirtualDeviceEvent.Operation, for id: VirtualWindowID, input: Input? = nil,
     fields: (inout VirtualDeviceRequest) -> Void = { _ in }
   ) throws -> Data {
     var request = VirtualDeviceRequest(op: operation.rawValue)
@@ -243,8 +266,7 @@ struct VirtualDeviceSession {
       request.generation = id.generation
     }
     fields(&request)
-    return try issue(
-      request, pending: .command(id, operation, input: request.pointer ?? request.keyCode))
+    return try issue(request, pending: .command(id, operation, input: input))
   }
 
   private mutating func issue(_ request: VirtualDeviceRequest, pending command: Pending) throws
@@ -370,9 +392,9 @@ struct VirtualDeviceSession {
       }
       if let input {
         if operation == .key {
-          Press.complete(request, success: success, at: input, in: &window.keys)
+          Press.complete(request, success: success, input: input, in: &window.keys)
         } else {
-          Press.complete(request, success: success, at: input, in: &window.contacts)
+          Press.complete(request, success: success, input: input, in: &window.contacts)
         }
         windows[id.window] = window
       }
