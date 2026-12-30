@@ -463,6 +463,34 @@ U-Boot the comparison covers each entire file.
 The hashes identify the binaries in this image. Keep the sources, build
 scripts and notices for each component with the release.
 
+### Collect kernel and bootloader sources for review
+
+Use the three input directories from the [phone](#rebuild-the-phone-kernel-and-drivers),
+[nested kernel](#rebuild-both-nested-kernels) and [U-Boot](#rebuild-the-stock-bootloader)
+instructions below. Set `PHONE`, `AVF` and `UBOOT` to their respective `WORK` paths.
+Choose a new directory `NEW` outside the checkout and the inputs. Its parent must exist.
+From the Emulatte checkout, run the [exporter](kernel_sources.py) offline.
+
+```sh
+python3 -B Android/Image/release/kernel_sources.py "$PHONE" "$AVF" "$UBOOT" "$NEW"
+```
+
+The export contains the source trees, four build manifests, build scripts and
+notices. In `manifest.json`, `sources` records SHA-256 hashes of individual files
+and Git tree IDs computed with SHA-256. Preserve symbolic links and executable
+bits when moving the trees. `buildFilesAndNotices` records file hashes.
+
+To test a rebuild, unpack a fresh copy and supply the tools listed under
+`requiredToolsNotIncluded` at their recorded paths. Use the tool versions and
+host dependencies below. Run the offline steps from the exported directory
+with `phone-build`, `avf` and `uboot` as the respective input directories.
+
+Keep this export private for review. It excludes build outputs, signing keys
+and images. For the binaries selected for release, retain the original
+`BUILD_INFO` records, expanded configurations, build rules and comparison
+reports separately. Check [the remaining source and licence requirements](../../../Docs/Licences.md#what-a-binary-distribution-of-the-image-has-to-provide)
+against the final build.
+
 ### Rebuild the phone kernel and drivers
 
 The [offline builder](rebuild_phone_kernel.py) reproduces the ARM64 build

@@ -595,6 +595,8 @@ Review the licence choice for each combined binary. Under the LGPLv3 static link
 4. Equivalent access to the corresponding source alongside the image download. Check each licence before relying on a written offer instead.
 5. The licence texts and notices, including the ones the image leaves out.
 
+The [offline source export](../Android/Image/release/README.md#collect-kernel-and-bootloader-sources-for-review) collects the pinned sources, manifests, scripts and notices for the three kernels, drivers and U-Boot. Check them against the binaries we choose to ship. Collect the userspace sources and relinking materials separately.
+
 Keep our own copy of the manifests and sources. A link to Google's servers can stop working. The APEX notices point readers to Google's [source request page](https://source.android.com/opensourcerequest). That is Google's offer and does not replace ours.
 
 ### Redistributing the CI build
