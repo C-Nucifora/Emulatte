@@ -78,6 +78,27 @@ struct OpenedBundleTests {
     }
   }
 
+  @Test(arguments: [false, true])
+  func aRemovalQuestionOnlyCoversTheOriginalContents(rebuilt: Bool) throws {
+    try withBundle { bundle in
+      let files = FileManager.default
+      let contents = bundle.appending(path: "Contents")
+      try files.createDirectory(at: contents, withIntermediateDirectories: false)
+      let opened = try #require(OpenedBundle(bundle))
+      if rebuilt {
+        // Publishing replaces Contents but keeps the .app folder for Dock pins.
+        let old = bundle.deletingLastPathComponent().appending(path: "Old")
+        try files.moveItem(at: contents, to: old)
+        try files.createDirectory(at: contents, withIntermediateDirectories: false)
+      }
+      var moved: [URL] = []
+      let done = try opened.move(
+        belongs: { true }, isCurrent: { true }, trash: { moved.append($0) })
+      #expect(done == !rebuilt)
+      #expect(moved == (rebuilt ? [] : [bundle]))
+    }
+  }
+
   @Test func aDuplicateMadeMeanwhileStays() throws {
     try withBundle { bundle in
       let folder = bundle.deletingLastPathComponent()
