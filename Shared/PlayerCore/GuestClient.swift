@@ -282,11 +282,12 @@ public struct GuestClient: Sendable {
       parts.allSatisfy({ $0.size > 0 && $0.size <= Int64.max })
     else { throw PlayerError("This archive contains invalid or duplicate APK parts.") }
     try Task.checkCancellation()
-    _ = try await call(
+    let reply = try await call(
       Request(
         op: "install", package: summary.packageName, parts: parts,
         installPrompt: prompt?.supported == true ? true : nil),
       archive: archive, prompt: prompt)
+    guard reply.event == nil else { throw GuestError.invalidReply }
     if !summary.obbFiles.isEmpty {
       try await installGameData(archive, resuming: earlier, progress: gameDataProgress)
     }

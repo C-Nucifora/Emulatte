@@ -94,6 +94,31 @@
       }
     }
 
+    @Test(arguments: ["installPrompt", "progress"], [false, true])
+    func rejectsUnrequestedInstallEvents(event: String, useFallback: Bool) async throws {
+      let base = try makeAPK()
+      try await withTemporaryFolder { folder in
+        let url = folder.appending(path: "example.apk")
+        try base.write(to: url)
+        let archive = try PackageArchive(url: url)
+        try await withGuest(
+          script: { guest in
+            let parts: [[String: Any]] = [["name": "base.apk", "size": base.count]]
+            try guest.expectRequest([
+              "v": 1, "op": "install", "package": playerPackage, "parts": parts,
+            ])
+            _ = try guest.read(base.count)
+            try guest.reply(#"{"v":1,"ok":true,"event":"\#(event)"}"#)
+          },
+          test: { client in
+            let prompt = useFallback ? GuestClient.InstallPrompt(supported: false) {} : nil
+            await expectError(GuestError.invalidReply) {
+              try await client.install(archive, prompt: prompt)
+            }
+          })
+      }
+    }
+
     @Test(arguments: [
       #"{"v":1,"ok":true,"event":"progress"}"#,
       #"{"v":1,"ok":true,"event":1}"#,
