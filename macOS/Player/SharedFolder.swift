@@ -227,7 +227,13 @@ struct SharedFolderSection: View {
     } footer: {
       if let availability { Text(availability) }
       Text(
-        "Android can read, change and add files in the folder and its subfolders. Let Android finish saving before you stop. Edits in place can be left incomplete. If Android loses contact just after replacing a file, Emulatte tries to keep the previous version in temporary storage and shows you where to find it."
+        """
+        Android can read, change and add files in this folder and its subfolders. \
+        Let Android finish saving before you stop sharing. Edits in place can be left incomplete. \
+        If the drive can’t replace a file in one step, save under a new name. \
+        If Android doesn’t confirm a replacement, sharing stops. \
+        If Emulatte kept the previous version, its temporary location appears below.
+        """
       )
       Text(
         "Android cannot delete or rename anything. Hidden files, links, executables and packages are not shared. Choose a folder again each time you start Android."

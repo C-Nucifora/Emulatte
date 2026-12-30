@@ -5,8 +5,8 @@ saves, closes and opens a file again must not be told that the file is busy. Hos
 tests use stand-ins for Android and the Mac. Only a real guest shows the order in
 which Android passes on closed files.
 
-On 27 December 2026 all six checks passed twice on a development instance, the second time
-in their present form, and no original was damaged. In that run half of the 100 reopens
+On 27 December 2026 the six Android checks in [Run](#run) passed twice on a
+development instance. No original was damaged. In that run half of the 100 reopens
 took 41 ms or less and the longest took 78 ms. A held file refused an open after 2,010 ms
 and the same app's next open after 12 ms.
 
@@ -159,10 +159,41 @@ ls -A | wc -l
 | `held.txt` on the Mac while the save is held | `original` | Anything else |
 | `complete:` | `complete` | The save was lost |
 | `passed:` and `held:` | `half of it, and the rest` | A part is missing |
-| Last number | `67` | A higher one means that an unfinished save was left behind |
+| Last number | `67` | The shared folder gained or lost entries. This count excludes temporary storage. |
 
 Report the lines in `results.txt`, the longest reopen time and any line that did not
 pass. If a check says that a file `was used before`, make the files again.
+
+## Check replacement warnings
+
+Run these tests from the checkout on a Mac. They use disposable files and
+simulate the drive refusing a swap or the guest losing a reply. They run
+separately from the six Android checks above.
+
+1. **Drive without atomic swaps.** Run the following command.
+
+   ```sh
+   swift test --filter 'aVolumeWithoutSwapsRefusesOnlyNonemptyReplacements|aRefusedSwapNeverFallsBackToRename|anUnavailableSwapReportsFailureAndKeepsSharing'
+   ```
+
+   Check that a refused `truncate`, `sync` or `close` leaves the original in
+   place and the share usable. An Android app may say it saved if the refusal
+   came at close. On a drive without swap support, also try replacing a
+   nonempty test file in an Android editor. Expect **Android couldn’t replace
+   a shared file** on the Mac. Save under a new name and check both files.
+
+2. **Missing confirmation after a successful swap.** Run the following command.
+
+   ```sh
+   swift test --filter 'anUnconfirmedSaveLeavesBothVersions|aFailedRecoveryDoesNotOfferAMissingPath|sameNamedSavesKeepTheirSharedPathsAfterDismissal|finderSkipsAMissingOrReusedLocation'
+   ```
+
+   The new file stays in place and sharing ends. If recovery succeeds, the
+   previous contents must be at the temporary path shown in the warning.
+   If recovery fails, the warning must say so. For a recovered file, dismiss
+   **Android didn’t confirm a shared file save** and find the same paths in
+   **Sharing > Temporary save locations**. Verify **Show in Finder**, then
+   click **Hide** and check that the file is still there.
 
 ## Prove that the first check needs the wait
 

@@ -166,6 +166,11 @@ Choose one Mac folder at a time. Android can read, edit and add files in that fo
 2. Once **Shared with Android** appears, open **Mac** in an Android app's file picker. Save an edit and verify it on the Mac.
 3. Wait for the save to finish, click **Stop Sharing** and reopen the picker. **Mac** should disappear and the edit should remain. Choose the folder again for each new session or reconnection.
 
+Check these two cases separately with disposable files. The [shared folder lab](../Tests/Lab/folder-saves.md#check-replacement-warnings) includes repeatable Mac tests.
+
+- On a drive without atomic swaps, try replacing a nonempty file. Expect **Android couldn’t replace a shared file**. Check that the original is unchanged and that Android can save under another name.
+- If Android loses the reply after a replacement, expect **Android didn’t confirm a shared file save**. Check the new file and the previous version if Emulatte kept it. Dismiss the alert and check **Sharing > Temporary save locations**. Share the folder again to reconnect.
+
 ### Public notifications
 
 Opting in grants Emulatte Guest Service broad notification access. It filters alerts before sending them to the Mac. The player remembers your choice per VM.

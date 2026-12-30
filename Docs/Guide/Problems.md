@@ -23,6 +23,8 @@ If you see **Couldn't save the file from Android**, read the message below it. I
 
 | What you see | What to try |
 | --- | --- |
+| **Android couldn’t replace a shared file** | The drive can't swap files in one step. The original is still in place. Save under a new name in Android, even if the app says it saved. |
+| **Android didn’t confirm a shared file save** | Check the new file on your Mac before saving again. If Emulatte kept the previous version, open **Sharing > Temporary save locations** and click **Show in Finder**. Move it somewhere safe. [Share the folder again](Folder.md) to reconnect. |
 | **Emulatte couldn't check the available space here. Android didn't report the file size.** | Choose another location for the file. |
 | **The file is larger than the `<size>` this disk has room for. Free up space or choose another disk.** | The size shown is the limit for this transfer. [Make room on your Mac](Storage.md#when-the-mac-disk-is-full), then try again. |
 | **The file is larger than Android reported. Emulatte couldn't check the available space here.** | Save to another location where Emulatte can check the free space. |
