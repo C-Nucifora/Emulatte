@@ -424,13 +424,13 @@
       }
     }
 
-    @Test(arguments: [false, true], [false, true])
-    func aCompletedSaveRemovesItsTemporaryDirectory(swaps: Bool, sync: Bool) throws {
+    @Test(arguments: [false, true])
+    func aCompletedSaveRemovesItsTemporaryDirectory(sync: Bool) throws {
       try withFolder { root, _ in
-        let path = try publishNote(in: root, swaps: swaps, sync: sync) { save, temporary in
+        let path = try publishNote(in: root, sync: sync) { save, temporary in
           let published = try Data(contentsOf: save.file)
           #expect(published == Data("new".utf8))
-          #expect(FileManager.default.fileExists(atPath: temporary.path) == swaps)
+          #expect(FileManager.default.fileExists(atPath: temporary.path))
           #expect(save.finish(.delivered) == nil)
           #expect(!FileManager.default.fileExists(atPath: temporary.path))
         }
@@ -441,7 +441,7 @@
     @Test(arguments: [false, true])
     func anUnlinkedOriginalLeavesNoEmptyFolder(sync: Bool) throws {
       try withFolder { root, _ in
-        let path = try publishNote(in: root, swaps: true, sync: sync) { save, temporary in
+        let path = try publishNote(in: root, sync: sync) { save, temporary in
           try FileManager.default.removeItem(at: temporary)
           #expect(save.finish(.delivered) == nil)
         }
@@ -453,7 +453,7 @@
 
     @Test func cleanupLeavesAnotherFolderAtTheSamePathAlone() throws {
       try withFolder { root, _ in
-        let path = try publishNote(in: root, swaps: true, sync: false) { save, temporary in
+        let path = try publishNote(in: root, sync: false) { save, temporary in
           let folder = temporary.deletingLastPathComponent()
           try FileManager.default.removeItem(at: folder)
           try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
@@ -463,10 +463,9 @@
       }
     }
 
-    @Test(arguments: [false, true])
-    func lostConfirmationNeverWritesIntoAReusedFolder(swaps: Bool) throws {
+    @Test func lostConfirmationNeverWritesIntoAReusedFolder() throws {
       try withFolder { root, _ in
-        let path = try publishNote(in: root, swaps: swaps, sync: false) { save, temporary in
+        let path = try publishNote(in: root, sync: false) { save, temporary in
           let folder = temporary.deletingLastPathComponent()
           try FileManager.default.removeItem(at: folder)
           try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
@@ -481,10 +480,10 @@
     }
 
     @Test(arguments: [false, true])
-    func aPlainRenameRecoversTheOldFileOnLostConfirmation(sync: Bool) throws {
+    func lostConfirmationKeepsTheOriginalAfterALaterMacSave(sync: Bool) throws {
       try withFolder { root, _ in
-        let path = try publishNote(in: root, swaps: false, sync: sync) { save, temporary in
-          #expect(!FileManager.default.fileExists(atPath: temporary.path))
+        let path = try publishNote(in: root, sync: sync) { save, temporary in
+          #expect(try Data(contentsOf: temporary) == original)
           try Data("later edit".utf8).write(to: save.file)
           let previous = save.finish(.lost)
           #expect(previous?.url == temporary)
@@ -496,10 +495,10 @@
       }
     }
 
-    @Test(arguments: [false, true], [false, true])
-    func anEditDuringReplacementSurvivesEvenWhenItsDateIsRestored(swaps: Bool, sync: Bool) throws {
+    @Test(arguments: [false, true])
+    func anEditDuringReplacementSurvivesEvenWhenItsDateIsRestored(sync: Bool) throws {
       for reply in [FolderAccess.Replacement.Reply.delivered, .lost] {
-        try checkOpenEditor(swaps: swaps, sync: sync, reply: reply, edit: .duringRename)
+        try checkOpenEditor(sync: sync, reply: reply, edit: .duringRename)
       }
     }
 
@@ -507,7 +506,7 @@
     func anInaccessibleFolderOnlyReportsTheOriginal(sync: Bool, replaced: Bool) throws {
       try withFolder { root, _ in
         let other = Data("unrelated".utf8)
-        let path = try publishNote(in: root, swaps: true, sync: sync) { save, temporary in
+        let path = try publishNote(in: root, sync: sync) { save, temporary in
           if replaced { try other.write(to: temporary, options: .atomic) }
           let folder = temporary.deletingLastPathComponent().path
           try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: folder)
@@ -526,18 +525,18 @@
       }
     }
 
-    @Test(arguments: [false, true], [false, true])
-    func recoveryKeepsAnEditThroughAnOpenMacFile(swaps: Bool, sync: Bool) throws {
+    @Test(arguments: [false, true])
+    func recoveryKeepsAnEditThroughAnOpenMacFile(sync: Bool) throws {
       for reply in [FolderAccess.Replacement.Reply.delivered, .lost] {
-        try checkOpenEditor(swaps: swaps, sync: sync, reply: reply, edit: .append)
-        try checkOpenEditor(swaps: swaps, sync: sync, reply: reply, edit: .restoreDate)
+        try checkOpenEditor(sync: sync, reply: reply, edit: .append)
+        try checkOpenEditor(sync: sync, reply: reply, edit: .restoreDate)
       }
     }
 
     private enum Edit { case append, restoreDate, duringRename }
 
     private func checkOpenEditor(
-      swaps: Bool, sync: Bool, reply: FolderAccess.Replacement.Reply, edit: Edit
+      sync: Bool, reply: FolderAccess.Replacement.Reply, edit: Edit
     ) throws {
       try withFolder { root, _ in
         var editor: FileHandle?
@@ -553,7 +552,7 @@
           try handle.close()
         }
         let path = try publishNote(
-          in: root, swaps: swaps, sync: sync,
+          in: root, sync: sync,
           beforeSave: { url in editor = try FileHandle(forWritingTo: url) },
           afterRename: { if edit == .duringRename { try writeEdit() } }
         ) { save, temporary in
@@ -572,13 +571,80 @@
       }
     }
 
+    @Test(arguments: ["w", "wt", "rwt"])
+    func aVolumeWithoutSwapsRefusesOnlyNonemptyReplacements(mode: String) throws {
+      try withFolder { root, _ in
+        let access = try FolderAccess(folder: root, supportsSwap: false) { _, _, _ in
+          Issue.record("Tried to swap files on a volume without swap support.")
+          return false
+        }
+        let note = try access.create(parent: access.root.id, name: "note.txt", directory: false)
+        let url = root.appending(path: note.name)
+        let first = try access.open(note.id, mode: mode, prepareTruncate: true)
+        try access.truncate(first) { false }
+        _ = try access.write(first, offset: 0, data: original)
+        #expect(try access.close(first) == nil)
+
+        let pending = try access.open(note.id, mode: mode, prepareTruncate: true)
+        let refusal = #expect(throws: FolderAccess.SwapUnavailable.self) {
+          try access.truncate(pending) { false }
+        }
+        #expect(refusal?.file == url)
+        try access.abandon(pending)
+        #expect(try Data(contentsOf: url) == original)
+
+        let edit = try access.open(note.id, mode: "rw", prepareTruncate: false)
+        _ = try access.write(edit, offset: 0, data: Data("X".utf8))
+        #expect(try access.sync(edit) == nil)
+        try access.close(edit)
+        let append = try access.open(note.id, mode: "wa", prepareTruncate: false)
+        _ = try access.write(append, offset: 0, data: Data("!".utf8))
+        try access.close(append)
+        #expect(try Data(contentsOf: url) == Data("Xbcd!".utf8))
+      }
+    }
+
+    @Test(arguments: [ENOTSUP, EOPNOTSUPP, EINVAL], [false, true])
+    func aRefusedSwapNeverFallsBackToRename(failure: Int32, sync: Bool) throws {
+      try withFolder { root, _ in
+        let url = root.appending(path: "note.txt")
+        try original.write(to: url)
+        var temporary: URL?
+        var attempts = 0
+        let access = try FolderAccess(folder: root) { source, _, _ in
+          temporary = URL(filePath: source)
+          attempts += 1
+          errno = failure
+          return false
+        }
+        let id = try #require(try access.list(access.root.id).first).id
+        let handle = try access.open(id, mode: "wt", prepareTruncate: true)
+        try access.truncate(handle) { false }
+        _ = try access.write(handle, offset: 0, data: Data("new".utf8))
+        let refusal = #expect(throws: FolderAccess.SwapUnavailable.self) {
+          _ = try sync ? access.sync(handle) : access.close(handle)
+        }
+        #expect(refusal?.file == url)
+        #expect(attempts == 1)
+        #expect(try Data(contentsOf: url) == original)
+        #expect(try access.stat(id).size == original.count)
+        let folder = try #require(temporary).deletingLastPathComponent()
+        #expect(!FileManager.default.fileExists(atPath: folder.path))
+        if sync {
+          #expect(throws: POSIXError(.EIO)) { try access.sync(handle) }
+          #expect(try access.close(handle) == nil)
+        }
+        #expect(attempts == 1)
+      }
+    }
+
     @Test(arguments: [false, true])
     func aMacSaveDuringAnUnsupportedSwapWins(atomic: Bool) throws {
       try withFolder { root, _ in
         let url = root.appending(path: "note.txt")
         let edited = Data("new Mac text".utf8)
         try original.write(to: url)
-        let access = try FolderAccess(folder: root) { _, _, _, _ in
+        let access = try FolderAccess(folder: root) { _, _, _ in
           do {
             try edited.write(to: url, options: atomic ? .atomic : [])
           } catch {
@@ -588,7 +654,7 @@
           return false
         }
         let id = try #require(try access.list(access.root.id).first).id
-        #expect(throws: POSIXError(.ESTALE)) {
+        #expect(throws: FolderAccess.SwapUnavailable.self) {
           try replace(id, in: access, with: Data("from Android".utf8))
         }
         #expect(try Data(contentsOf: url) == edited)
@@ -610,7 +676,7 @@
         try original.write(to: url)
         var temporary: URL?
         var swaps = 0
-        let access = try FolderAccess(folder: root) { source, folder, name, swap in
+        let access = try FolderAccess(folder: root) { source, folder, name in
           let path = URL(filePath: source)
           temporary = path
           do {
@@ -620,7 +686,7 @@
               try overwriteKeepingDate(editor, with: later)
               try editor.close()
             }
-            guard FolderAccess.renameFile(source, folder, name, swap: swap) else { return false }
+            guard FolderAccess.swapFiles(source, folder, name) else { return false }
             swaps += 1
             guard swaps == 1 else { return true }
             switch conflict {
@@ -663,13 +729,11 @@
       }
     }
 
-    @Test(arguments: [false, true], [FolderAccess.Replacement.Reply.delivered, .lost])
-    func recoveryNeverClaimsAnUnrelatedFile(
-      swaps: Bool, reply: FolderAccess.Replacement.Reply
-    ) throws {
+    @Test(arguments: [FolderAccess.Replacement.Reply.delivered, .lost])
+    func recoveryNeverClaimsAnUnrelatedFile(reply: FolderAccess.Replacement.Reply) throws {
       try withFolder { root, _ in
         let other = Data("another file".utf8)
-        let path = try publishNote(in: root, swaps: swaps, sync: false) { save, temporary in
+        let path = try publishNote(in: root, sync: false) { save, temporary in
           try other.write(to: temporary, options: .atomic)
           let previous = save.finish(reply)
           if reply == .lost, let copy = previous?.url, copy != temporary {
@@ -687,16 +751,14 @@
       }
     }
 
-    @Test(arguments: [false, true], [FolderAccess.Replacement.Reply.delivered, .lost])
-    func aDisplacedMacEditIsRecoveredUnderAnotherName(
-      swaps: Bool, reply: FolderAccess.Replacement.Reply
-    ) throws {
+    @Test(arguments: [FolderAccess.Replacement.Reply.delivered, .lost])
+    func aDisplacedMacEditGetsAnotherName(reply: FolderAccess.Replacement.Reply) throws {
       try withFolder { root, _ in
         var editor: FileHandle?
         let edited = Data("mine".utf8)
         let other = Data("unrelated".utf8)
         let path = try publishNote(
-          in: root, swaps: swaps, sync: true,
+          in: root, sync: true,
           beforeSave: { editor = try FileHandle(forWritingTo: $0) }
         ) { save, temporary in
           try other.write(to: temporary, options: .atomic)
@@ -721,9 +783,11 @@
       try withFolder { root, _ in
         var editor: FileHandle?
         let path = try publishNote(
-          in: root, swaps: false, sync: true,
+          in: root, sync: true,
           beforeSave: { editor = try FileHandle(forWritingTo: $0) }
         ) { save, temporary in
+          // Force recovery from the open descriptor and deny creation of the copy.
+          try FileManager.default.removeItem(at: temporary)
           try editor?.write(contentsOf: Data("A longer note from a Mac app".utf8))
           try editor?.close()
           let folder = temporary.deletingLastPathComponent().path
@@ -742,7 +806,7 @@
 
     @Test func aConfirmedSaveReportsAnOriginalItCouldNotRemove() throws {
       try withFolder { root, _ in
-        let path = try publishNote(in: root, swaps: true, sync: false) { save, temporary in
+        let path = try publishNote(in: root, sync: false) { save, temporary in
           let folder = temporary.deletingLastPathComponent().path
           try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder)
           defer {
@@ -757,21 +821,17 @@
       }
     }
 
-    /// Record the temporary path and exercise both swap and rename on the same volume.
+    /// Record the temporary path without changing how the swap works.
     private func publishNote(
-      in root: URL, swaps: Bool, sync: Bool, beforeSave: (URL) throws -> Void = { _ in },
+      in root: URL, sync: Bool, beforeSave: (URL) throws -> Void = { _ in },
       afterRename: @escaping () throws -> Void = {},
       check: (FolderAccess.Replacement, URL) throws -> Void
     ) throws -> URL {
       try original.write(to: root.appending(path: "note.txt"))
       var draftPath: String?
-      let access = try FolderAccess(folder: root) { source, folder, name, swap in
+      let access = try FolderAccess(folder: root) { source, folder, name in
         draftPath = source
-        if swap && !swaps {
-          errno = ENOTSUP
-          return false
-        }
-        guard FolderAccess.renameFile(source, folder, name, swap: swap) else { return false }
+        guard FolderAccess.swapFiles(source, folder, name) else { return false }
         do { try afterRename() } catch { Issue.record(error) }
         return true
       }

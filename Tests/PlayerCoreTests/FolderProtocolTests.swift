@@ -172,6 +172,54 @@
       }
     }
 
+    @Test(arguments: ["truncate", "sync", "close"])
+    func anUnavailableSwapReportsFailureAndKeepsSharing(op: String) async throws {
+      try await withTemporaryFolder { folder in
+        let selected = try selectedFolder(folder)
+        let file = selected.appending(path: "notes.txt")
+        try Data("old".utf8).write(to: file)
+        let warnings = Mutex<[GuestClient.SaveWarning]>([])
+        try await withGuest(
+          script: { guest in
+            guard let root = try guest.folderFrame().root else {
+              throw GuestPeerError("Expected a folder attachment.")
+            }
+            let handle = try guest.replaceNote(root.id, op: op)
+            try guest.expectRequest([
+              "v": 1, "ok": false, "error": "The Mac could not complete the file operation.",
+            ])
+            if op != "close" {
+              try guest.reply(#"{"v":1,"op":"abandon","handle":"\#(handle)"}"#)
+              try guest.expectRequest(["v": 1, "ok": true])
+            }
+            try guest.reply(#"{"v":1,"op":"list","id":"\#(root.id)"}"#)
+            _ = try guest.fileID(name: "notes.txt", size: 3)
+            try guest.expectRequest(["v": 1, "ok": true, "done": true])
+          },
+          test: { client in
+            await expectError(GuestError.transport(ECONNRESET)) {
+              try await client.shareFolder(
+                open: { _ in
+                  try FolderAccess(folder: selected, supportsSwap: op != "truncate") { _, _, _ in
+                    errno = ENOTSUP
+                    return false
+                  }
+                },
+                onSaveWarning: { warning in warnings.withLock { $0.append(warning) } }
+              ) {}
+            }
+          })
+        let received = warnings.withLock { $0 }
+        #expect(received.count == 1)
+        let warning = try #require(received.first)
+        #expect(warning.file == file)
+        #expect(warning.recoveryURL == nil)
+        #expect(warning.message.contains(file.path))
+        #expect(warning.message.contains("under a new name"))
+        #expect(try Data(contentsOf: file) == Data("old".utf8))
+      }
+    }
+
     @Test(arguments: ["sync", "close"], [false, true])
     func aConflictingMacSaveWarnsEvenIfTheErrorReplyFails(op: String, stop: Bool) async throws {
       try await withTemporaryFolder { folder in
@@ -201,13 +249,13 @@
             await expectError(end) {
               try await client.shareFolder(
                 open: { socket in
-                  try FolderAccess(folder: selected) { source, directory, name, swap in
+                  try FolderAccess(folder: selected) { source, directory, name in
                     do {
                       try Data("Mac edit".utf8).write(to: file, options: .atomic)
                     } catch {
                       Issue.record(error)
                     }
-                    let saved = FolderAccess.renameFile(source, directory, name, swap: swap)
+                    let saved = FolderAccess.swapFiles(source, directory, name)
                     if stop { socket.cancel() }
                     return saved
                   }
@@ -460,6 +508,7 @@
       try expectRequest(["v": 1, "ok": true, "done": true])
       let handle = try openFile(id, mode: "wt", op: "prepare")
       try reply(#"{"v":1,"op":"truncate","handle":"\#(handle)"}"#)
+      if op == "truncate" { return handle }
       try expectRequest(["v": 1, "ok": true])
       try writeFile(Data("new".utf8), to: handle)
       try expectRequest(["v": 1, "ok": true, "size": 3])

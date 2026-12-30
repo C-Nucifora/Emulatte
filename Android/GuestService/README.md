@@ -796,13 +796,15 @@ For a truncating open, `prepare` leaves the file intact. The pending handle repo
 
 From `truncate` on, the Mac collects the new contents beside the original. `close` puts them in its place, and so does `sync`. Until then, an app that reads the file sees the new contents as far as they go, and Android's listing gives their size and date. If they are dropped, that app gets an error and finds the original when it opens the file again. A file that was empty has nothing to keep, so its new contents go straight into it. So do edits with `rw` or `wa`.
 
+Replacing a nonempty file requires an atomic swap. If the volume reports that it lacks this operation, `truncate` fails before the guest receives a writable descriptor. Otherwise the Mac attempts `RENAME_SWAP` at `sync` or `close`. If the swap fails, the Mac discards the draft and leaves the shared name in place. It never retries with a plain rename. The guest gets a file error without a receipt. A refusal because the drive can't swap files also warns the person on the Mac to save under another name. Sharing continues.
+
 The guest asks for confirmation with `"confirm":true` on `sync` and `close`. Only a successful replacement gets a fresh `receipt` string. Before sending another request, the guest returns that string in a single frame such as `{"v":1,"receipt":"8D95F576-A56F-4947-88C7-8A6356FF65DA"}`. This frame has no `op` and gets no reply. Closing after a successful `sync` does not replace the file again.
 
 After confirmation, the Mac discards the old file unless it detects that an editor changed it through an open handle. In that case it tries to keep the edited version in temporary storage, warns the person on the Mac and continues sharing.
 
 If a Mac save overlaps the swap, the Mac restores the original only if it can identify both files and the new file is unchanged. Otherwise it leaves the files in place. The Mac warning shows the temporary folder when Emulatte can verify its location. The guest gets a file error without a receipt or a Mac path.
 
-If the volume lacks atomic swaps or the old file loses its temporary name, the Mac can still copy from the open descriptor. It does this only when it detects an edit or the reply fails. If another file occupies the temporary name, the Mac tries a fresh temporary directory and leaves the other file alone.
+If the old file loses its temporary name after a swap, the Mac can still copy from the open descriptor. It does this only when it detects an edit or the reply fails. If another file occupies the temporary name, the Mac tries a fresh temporary directory and leaves the other file alone.
 
 If the reply fails or the confirmation is missing or invalid when the share ends, the new file stays in place. The Mac tries to keep the old file in temporary storage and tells the person where to find it. Neither path goes over the wire. An older Mac ignores `confirm`, so the guest sends no confirmation. With an older guest, the Mac can detect a failed write but cannot tell whether the guest read a reply that the socket accepted.
 

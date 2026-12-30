@@ -93,6 +93,11 @@ final class FolderAccess {
     let finish: (Reply) -> Previous?
   }
 
+  /// The old file is still in place. Retrying with a plain rename could lose a Mac save.
+  struct SwapUnavailable: Error {
+    let file: URL
+  }
+
   /// A swap succeeded, but neither version was safe to discard.
   struct SaveConflict: Error {
     let file: URL
@@ -128,7 +133,7 @@ final class FolderAccess {
     }
   }
 
-  /// Rename and swap both change ctime. Watch the open file for writes
+  /// A swap changes ctime. Watch the open file for writes
   /// across that step, even if the writer restores its size and date.
   private struct WriteWatch {
     private let queue: FileHandle
@@ -196,15 +201,13 @@ final class FolderAccess {
     /// Watch the open file until Android answers. Another rename can
     /// take away the only name we had for it.
     func finish(
-      _ reply: Replacement.Reply, replaced: FileHandle, swapped: Bool, atPublication: Darwin.stat?,
+      _ reply: Replacement.Reply, replaced: FileHandle, atPublication: Darwin.stat,
       writes: WriteWatch?, destination: URL
     ) -> Replacement.Previous? {
       var written = writes?.unchanged != true
-      // A swap or unlink can change ctime. Compare it only across the wait
-      // for Android's reply. Keep the file if we couldn't take that reading.
+      // Compare ctime only across the wait for Android's reply.
       func hasEdits(_ info: Darwin.stat) -> Bool {
-        guard let atPublication else { return true }
-        return written || !matches(info) || !Self.unchanged(info, since: atPublication)
+        written || !matches(info) || !Self.unchanged(info, since: atPublication)
       }
 
       func recoverFromHandle() -> Replacement.Previous? {
@@ -212,7 +215,7 @@ final class FolderAccess {
           Identity(source) == Identity(original)
         else { return written ? .init(url: nil, edited: true) : nil }
         // Simply losing the temporary name also changes ctime.
-        let edited = swapped ? (written || !matches(source)) : hasEdits(source)
+        let edited = written || !matches(source)
         guard reply == .lost || edited else { return nil }
         let copy = copyOriginal(replaced, source: source, destination: destination)
         return .init(url: copy, edited: edited)
@@ -220,7 +223,7 @@ final class FolderAccess {
 
       // From here on, cleanup must never retry deleting the old file on its own.
       canDiscard = false
-      guard swapped, temporary.verifiedFolder != nil else { return recoverFromHandle() }
+      guard temporary.verifiedFolder != nil else { return recoverFromHandle() }
       guard let found = try? FolderAccess.status(at: AT_FDCWD, name: url.path) else {
         // The directory can become inaccessible. Use the descriptor to report
         // the old file's location, never to authorise deleting it by name.
@@ -311,25 +314,29 @@ final class FolderAccess {
   private var drafts: [String: Draft] = [:]
   private let maximumHandles: Int
   private let maximumNodes: Int
-  private let rename: (String, Int32, String, Bool) -> Bool
+  private let supportsSwap: Bool?
+  private let swap: (String, Int32, String) -> Bool
   let root: Entry
 
-  static func renameFile(_ source: String, _ folder: Int32, _ name: String, swap: Bool) -> Bool {
-    if swap { return renameatx_np(AT_FDCWD, source, folder, name, UInt32(RENAME_SWAP)) == 0 }
-    return renameat(AT_FDCWD, source, folder, name) == 0
+  static func swapFiles(_ source: String, _ folder: Int32, _ name: String) -> Bool {
+    renameatx_np(AT_FDCWD, source, folder, name, UInt32(RENAME_SWAP)) == 0
   }
 
   init(
     folder: URL, maximumHandles: Int = GuestLimits.folderHandles,
-    maximumNodes: Int = GuestLimits.folderNodes,
-    rename: @escaping (String, Int32, String, Bool) -> Bool = FolderAccess.renameFile
+    maximumNodes: Int = GuestLimits.folderNodes, supportsSwap: Bool? = nil,
+    swap: @escaping (String, Int32, String) -> Bool = FolderAccess.swapFiles
   ) throws {
-    self.rename = rename
+    self.swap = swap
     self.maximumHandles = maximumHandles
     self.maximumNodes = maximumNodes
     guard folder.isFileURL, !folder.path.utf8.contains(0) else { throw POSIXError(.EINVAL) }
     anchor = try Self.file(Darwin.open(folder.path, O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY))
     let url = URL(fileURLWithPath: try Self.path(anchor), isDirectory: true)
+    // All shared files stay on this volume. If it doesn't report the capability,
+    // the swap itself still has to succeed before we acknowledge a replacement.
+    let volume = try? url.resourceValues(forKeys: [.volumeSupportsSwapRenamingKey])
+    self.supportsSwap = supportsSwap ?? volume?.volumeSupportsSwapRenaming
     let info = try Self.status(anchor)
     base = Node(parent: nil, url: url, identity: Identity(info), directory: true)
     root = try base.entry(UUID().uuidString, info)
@@ -506,6 +513,7 @@ final class FolderAccess {
   /// folder that macOS keeps on the same volume for this purpose.
   private func makeDraft(of id: String, owner: String) throws -> Draft {
     guard let node = nodes[id], let parent = node.parent else { throw POSIXError(.ENOENT) }
+    guard supportsSwap != false else { throw SwapUnavailable(file: node.url) }
     // A draft holds a descriptor of its own.
     guard handles.count + drafts.count < maximumHandles else { throw POSIXError(.EMFILE) }
     // Find out now, and not once the new contents are complete.
@@ -588,48 +596,36 @@ final class FolderAccess {
       draft.canDiscard = false
       throw POSIXError(.ESTALE)
     }
-    let atPublication: Darwin.stat?
     let draftWrites = WriteWatch(draft.file)
-    let swapped = rename(draft.url.path, folder.fileDescriptor, name, true)
-    if swapped {
-      // Whatever was there is in the draft's folder now. A program on the Mac may
-      // have put something else there a moment ago, which is not Android's to replace.
+    guard swap(draft.url.path, folder.fileDescriptor, name) else {
+      let failure = errno
+      if failure == ENOTSUP || failure == EOPNOTSUPP || failure == EINVAL {
+        throw SwapUnavailable(file: node.url)
+      }
+      throw Self.error()
+    }
+    // A Mac save just before the swap can leave a different file at the temporary name.
+    guard draft.temporary.verifiedFolder != nil,
+      let replaced = try? Self.status(at: AT_FDCWD, name: draft.url.path),
+      draft.matches(replaced)
+    else {
+      // Either name can have changed during the swap. Only put back the
+      // original, and only while the shared file still matches our draft.
+      draft.canDiscard = false
       guard draft.temporary.verifiedFolder != nil,
-        let replaced = try? Self.status(at: AT_FDCWD, name: draft.url.path),
-        draft.matches(replaced)
+        let previous = try? Self.status(at: AT_FDCWD, name: draft.url.path),
+        Identity(previous) == node.identity,
+        let current = try? Self.status(at: folder.fileDescriptor, name: name),
+        Draft.matches(current, info), draftWrites?.unchanged == true,
+        swap(draft.url.path, folder.fileDescriptor, name),
+        let restored = try? Self.status(at: folder.fileDescriptor, name: name),
+        Identity(restored) == node.identity,
+        draftInPlace(), draftWrites?.unchanged == true
       else {
-        // Either name can have changed during the swap. Only put back the
-        // original, and only while the shared file still matches our draft.
-        draft.canDiscard = false
-        guard draft.temporary.verifiedFolder != nil,
-          let previous = try? Self.status(at: AT_FDCWD, name: draft.url.path),
-          Identity(previous) == node.identity,
-          let current = try? Self.status(at: folder.fileDescriptor, name: name),
-          Draft.matches(current, info), draftWrites?.unchanged == true,
-          rename(draft.url.path, folder.fileDescriptor, name, true),
-          let restored = try? Self.status(at: folder.fileDescriptor, name: name),
-          Identity(restored) == node.identity,
-          draftInPlace(), draftWrites?.unchanged == true
-        else {
-          // An atomic Mac save just before the swap looks like a new file
-          // at the temporary name just after it. Never guess which one it is.
-          throw SaveConflict(file: node.url, folder: draft.temporary.verifiedFolder)
-        }
-        draft.canDiscard = true
-        throw POSIXError(.ESTALE)
+        throw SaveConflict(file: node.url, folder: draft.temporary.verifiedFolder)
       }
-      atPublication = replaced
-    } else {
-      // A Mac save could have finished while the volume rejected the swap.
-      // Plain rename has no atomic compare, so check again just before it.
-      guard errno == ENOTSUP || errno == EINVAL else { throw Self.error() }
-      guard draftInPlace(),
-        try draft.canReplace(Self.status(at: folder.fileDescriptor, name: name))
-      else { throw POSIXError(.ESTALE) }
-      guard rename(draft.url.path, folder.fileDescriptor, name, false) else {
-        throw Self.error()
-      }
-      atPublication = try? Self.status(original)
+      draft.canDiscard = true
+      throw POSIXError(.ESTALE)
     }
     let published = Node(parent: parent, url: node.url, identity: Identity(info), directory: false)
     ids[node] = nil
@@ -637,7 +633,7 @@ final class FolderAccess {
     nodes[id] = published
     return Replacement(file: node.url) {
       draft.finish(
-        $0, replaced: original, swapped: swapped, atPublication: atPublication,
+        $0, replaced: original, atPublication: replaced,
         writes: writes, destination: node.url)
     }
   }

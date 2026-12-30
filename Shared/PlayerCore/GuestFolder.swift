@@ -7,6 +7,7 @@ extension GuestClient {
       case unconfirmed(edited: Bool)
       case macEdit
       case cleanup
+      case swapUnavailable
       case conflict(folder: URL?)
     }
 
@@ -24,6 +25,7 @@ extension GuestClient {
       case .unconfirmed: "Android didn’t confirm a shared file save"
       case .macEdit: "A Mac app may have edited the previous version"
       case .cleanup: "Emulatte couldn’t remove the previous version"
+      case .swapUnavailable: "Android couldn’t replace a shared file"
       case .conflict: "The shared file changed during the save"
       }
     }
@@ -43,6 +45,11 @@ extension GuestClient {
       case .cleanup:
         detail =
           "Android saved “\(file.path)”. The previous version is still in temporary storage."
+      case .swapUnavailable:
+        return """
+          The drive couldn’t swap “\(file.path)” with the new file in one step. \
+          Emulatte left the shared file in place. Save your changes under a new name in Android.
+          """
       case .conflict(let folder):
         detail =
           "Check “\(file.path)” before saving again. It may already contain the Android changes."
@@ -224,6 +231,10 @@ private struct FolderChannel {
         let warning = GuestClient.SaveWarning(
           file: conflict.file, original: nil, reason: .conflict(folder: conflict.folder))
         // The error reply can fail too. Queue the warning before touching the socket.
+        DispatchQueue.main.async { onSaveWarning(warning) }
+      } else if let refused = error as? FolderAccess.SwapUnavailable {
+        let warning = GuestClient.SaveWarning(
+          file: refused.file, original: nil, reason: .swapUnavailable)
         DispatchQueue.main.async { onSaveWarning(warning) }
       }
       let busy = (error as? POSIXError)?.code == .EBUSY
