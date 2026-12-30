@@ -54,6 +54,31 @@ struct GuestAppIdentityTests {
     #expect(composed.hashValue == decomposed.hashValue)
   }
 
+  @Test func libraryOrderBreaksLabelTiesByExactComponent() {
+    let first = GuestApp(package: "org.notes", activity: ".Cafe\u{301}", label: "Notes 2")
+    let second = GuestApp(package: "org.notes", activity: ".Café", label: "Notes 2")
+    let last = GuestApp(package: "org.notes", activity: ".Main", label: "Notes 10")
+    let ordered = [first, second, last]
+
+    #expect([last, second, first].sorted(by: GuestApp.inLibraryOrder) == ordered)
+    #expect([first, last, second].sorted(by: GuestApp.inLibraryOrder) == ordered)
+  }
+
+  @Test func onlyTheVisibleComponentKeepsItsSelectionAfterRefresh() {
+    let original = GuestApp(package: "org.notes", activity: ".Main", label: "Journal", category: 7)
+    let updated = GuestApp(package: "org.notes", activity: "Main", label: "Board", category: 0)
+    let sibling = GuestApp(package: "org.notes", activity: ".Editor", label: "Journal", category: 7)
+    let id = original.id
+
+    #expect(GuestApp.hiddenSelection(id, in: [], search: "") == id)
+    #expect(GuestApp.hiddenSelection(id, in: [sibling], search: "") == id)
+    #expect(GuestApp.hiddenSelection(id, in: [updated, sibling], search: "Journal") == id)
+    #expect(GuestApp.hiddenSelection(id, in: [updated, sibling], search: "Productivity") == id)
+    for search in ["", "BOar", "Notes", "ORG.notes", "games"] {
+      #expect(GuestApp.hiddenSelection(id, in: [updated, sibling], search: search) == nil)
+    }
+  }
+
   @Test func transportPreservesComponentBytesAndOmitsTheDerivedID() throws {
     let app = GuestApp(
       package: "org.notes", activity: ".Cafe\u{301}", label: "Notes", category: 7,

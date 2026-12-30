@@ -1616,7 +1616,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   private nonisolated static func sortedLibrary(_ result: GuestClient.Library) async -> GuestClient.Library {
     await Task.detached(priority: .userInitiated) {
       let apps = GuestApp.distinctComponents(in: result.apps)
-        .sorted { $0.label.localizedStandardCompare($1.label) == .orderedAscending }
+        .sorted(by: GuestApp.inLibraryOrder)
       return (result.sdk, apps, result.installPrompt)
     }.value
   }

@@ -1,4 +1,5 @@
 import AppLaunchers
+import Foundation
 
 public struct GuestApp: Codable, Hashable, Identifiable, Sendable {
   public let package: String
@@ -43,6 +44,26 @@ public struct GuestApp: Codable, Hashable, Identifiable, Sendable {
       versionName: try values.decodeIfPresent(String.self, forKey: .versionName) ?? "",
       versionCode: try values.decodeIfPresent(Int64.self, forKey: .versionCode) ?? 0,
       system: try values.decodeIfPresent(Bool.self, forKey: .system))
+  }
+
+  package static func inLibraryOrder(_ lhs: Self, _ rhs: Self) -> Bool {
+    switch lhs.label.localizedStandardCompare(rhs.label) {
+    case .orderedAscending: true
+    case .orderedDescending: false
+    case .orderedSame: lhs.id.text.utf8.lexicographicallyPrecedes(rhs.id.text.utf8)
+    }
+  }
+
+  package func matchesLibrarySearch(_ search: String) -> Bool {
+    search.isEmpty || label.localizedCaseInsensitiveContains(search)
+      || package.localizedCaseInsensitiveContains(search)
+      || AndroidCategory(android: category).title.localizedCaseInsensitiveContains(search)
+  }
+
+  /// The view clears this ID only if it is still selected when the change arrives.
+  package static func hiddenSelection(_ selection: ID?, in apps: [Self], search: String) -> ID? {
+    guard let selection else { return nil }
+    return apps.contains { $0.id == selection && $0.matchesLibrarySearch(search) } ? nil : selection
   }
 
   /// Keep the first entry for each component in the order Android sent it.

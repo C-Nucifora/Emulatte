@@ -17,6 +17,8 @@ struct LibraryView: View {
   @State private var showingError = false
 
   var body: some View {
+    let hiddenSelection = GuestApp.hiddenSelection(
+      model.appManagement.selectedID, in: session.library, search: search)
     NavigationSplitView {
       List(selection: $model.page) {
         ForEach(LibraryPage.allCases) { page in
@@ -110,6 +112,10 @@ struct LibraryView: View {
     .frame(minWidth: 720, minHeight: 470)
     .sheet(item: $model.appManagement.sheet) { selection in
       AppInfoSheet(selection: selection, model: model, session: session)
+    }
+    // Refreshes can remove the last tile or arrive while another page is open.
+    .onChange(of: hiddenSelection, initial: true) { _, hidden in
+      if let hidden, hidden == model.appManagement.selectedID { model.appManagement.selectedID = nil }
     }
     .onChange(of: errors, initial: true) { updateAlert() }
     .onChange(of: showingError) { if !showingError { alertClosed() } }
@@ -241,18 +247,7 @@ struct LibraryView: View {
   }
 
   private var results: [GuestApp] {
-    session.library.filter {
-      search.isEmpty || $0.label.localizedCaseInsensitiveContains(search)
-        || $0.package.localizedCaseInsensitiveContains(search)
-        || AndroidCategory(android: $0.category).title.localizedCaseInsensitiveContains(search)
-    }
-    .sorted {
-      switch $0.label.localizedStandardCompare($1.label) {
-      case .orderedAscending: true
-      case .orderedDescending: false
-      case .orderedSame: $0.id.text.utf8.lexicographicallyPrecedes($1.id.text.utf8)
-      }
-    }
+    session.library.filter { $0.matchesLibrarySearch(search) }.sorted(by: GuestApp.inLibraryOrder)
   }
 
   /// Labels that more than one app uses. Those apps show their package too.
@@ -319,11 +314,6 @@ struct LibraryView: View {
           model.launch(app)
           return .handled
         }
-      }
-    }
-    .onChange(of: results.map(\.id)) {
-      if let id = model.appManagement.selectedID, !results.contains(where: { $0.id == id }) {
-        model.appManagement.selectedID = nil
       }
     }
     .onChange(of: focusedApp) {
