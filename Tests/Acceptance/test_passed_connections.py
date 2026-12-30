@@ -77,8 +77,19 @@ class PassedConnections(unittest.TestCase):
                         dict(op="launch", package="a", activity="b", display=ids[1]),
                         dict(op="text.attach", port=2),
                         dict(op="display.density", display=ids[2], port=1, density=200)):
-            self.assertEqual(ask(**request)["error"], "not allowed", request)
+            self.assertEqual(ask(**request)["error"], "unknown operation", request)
         self.assertTrue(self.request(self.connect("guest", "manager")[0], op="list")["ok"])
+
+    def test_text_can_attach_after_a_window_gets_its_display(self):
+        def attach():
+            guest, _ = self.connect("guest", "window", 2, 1)
+            return self.request(guest, op="text.attach", port=2)
+
+        # The window retries this specific refusal when its display arrives.
+        self.assertEqual(attach(), dict(v=1, ok=False, error="unknown operation"))
+        window, _ = self.connect("control", "window", 2, 1)
+        self.assertEqual(self.ask(window, "display 2 640 480"), "ok")
+        self.assertEqual(attach(), dict(v=1, ok=True, event="ready"))
 
     def test_the_end_of_a_lease_ends_its_connections(self):
         old, _ = self.connect("control", "window", 1, 1)

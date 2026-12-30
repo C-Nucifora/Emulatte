@@ -208,7 +208,9 @@ class Service(socketserver.StreamRequestHandler):
                 with sim.lock:
                     allowed = may_ask(sim, window, req)
                 if not allowed:
-                    self.reply(dict(ok=False, error="not allowed"))
+                    # Match GuestAccess.denied(), including while a window is
+                    # waiting for Android to discover its display.
+                    self.reply(dict(ok=False, error="unknown operation"))
                     return
             if op in ("vdm.session", "vdm.frames"):
                 if sim.vdm is None:
