@@ -242,6 +242,40 @@ struct WindowPanelsTests {
     #expect(await panels.linkCount == 0)
   }
 
+  @Test func cancellingADropDuringDisplayLookupSkipsTheOffer() async throws {
+    let panels = WindowPanels<String> { _ in }
+    await panels.add("a")
+    _ = try await panels.fix(3, for: "a")
+    let files = DropFiles()
+    let drop = files.current
+    #expect(files.arrived("one.txt", for: drop))
+    #expect(files.arrived("two.txt", for: drop))
+    let names = files.end()
+    #expect(names == ["one.txt", "two.txt"])
+    let lookup = Lookup()
+    let offered = Mutex<[String]>([])
+    let delivery = Task {
+      do {
+        try await panels.run(
+          for: "a", looking: { _ in try await lookup.findStubbornly() },
+          then: { _ in offered.withLock { $0 = names } })
+      } catch is CancellationError {
+        return
+      } catch { Issue.record(error) }
+    }
+    atTimeLimit { delivery.cancel() }
+    files.track(delivery, for: .deliver(text: nil), in: drop)
+    while !lookup.started.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(1)) }
+    // The window cancels the drop before it gives up the panel.
+    files.end()
+    lookup.answer.finish(.success(17))
+    try await unlessCancelled { await delivery.value }
+    #expect(offered.withLock { $0 }.isEmpty)
+    #expect(await panels.lease(of: "a") != nil)
+    #expect(files.arrived("next.txt", for: files.current))
+    #expect(files.end() == ["next.txt"])
+  }
+
   @Test func anImportThatOutlivesItsDropIsNotOffered() {
     let drop = DropFiles()
     let cancelled = Mutex(0)

@@ -251,9 +251,9 @@ final class LauncherHost: Sendable {
       }
     }
     // The launcher has its answer then and waits no longer.
-    if let task { reply.whenLate { task.cancel() } }
-    if case .importFile = request, let task {
-      launcher.drop.onEnd(of: drop) { task.cancel() }
+    if let task {
+      reply.whenLate { task.cancel() }
+      launcher.drop.track(task, for: request, in: drop)
     }
   }
 

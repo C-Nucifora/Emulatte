@@ -25,6 +25,19 @@ public final class DropFiles: Sendable {
     if isOver { cancel() }
   }
 
+  /// Called in request order, after taking the names for a delivery.
+  package func track(_ task: Task<Void, Never>, for request: LinkRequest, in drop: Int) {
+    switch request {
+    case .importFile:
+      onEnd(of: drop) { task.cancel() }
+    case .deliver(text: nil):
+      // Taking the names ended the imports. A later cancel must still stop the
+      // display lookup. WindowPanels lets an offer already sent to Android finish.
+      onEnd(of: current) { task.cancel() }
+    default: break
+    }
+  }
+
   /// False if that drop is over.
   public func arrived(_ name: String, for drop: Int) -> Bool {
     state.withLock { state in
@@ -34,7 +47,7 @@ public final class DropFiles: Sendable {
     }
   }
 
-  /// Stops what still copies and returns the files that arrived.
+  /// Stops pending copies or a display lookup and returns the files that arrived.
   @discardableResult public func end() -> [String] {
     let old = state.withLock { state in
       defer { state = State(number: state.number + 1) }
