@@ -166,7 +166,10 @@ final class FileExport {
         String error = null;
         try {
             AssetFileDescriptor asset = stream.open(() -> open(context, uri));
-            if (!stream.copy(asset.createInputStream(), out, limit,
+            // The picker's size can be stale. Check the open asset, which can still shrink
+            // during a read. Pipes without a declared length report -1.
+            long length = stream.call(asset::getLength);
+            if (!stream.copy(stream.call(asset::createInputStream), length, out, limit,
                     () -> requireUnlocked(context))) {
                 error = SIZE_ERROR;
             }

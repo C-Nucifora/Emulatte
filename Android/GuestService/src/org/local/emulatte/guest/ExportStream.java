@@ -2,6 +2,7 @@ package org.local.emulatte.guest;
 
 import java.io.Closeable;
 import java.io.DataOutputStream;
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.concurrent.Callable;
@@ -105,20 +106,23 @@ final class ExportStream implements AutoCloseable {
     }
 
     /** Sends the chunks but not the final zero length. Returns false if there is more than limit. */
-    boolean copy(InputStream file, DataOutputStream out, long limit, Wire.AccessCheck access)
-            throws IOException, RequestException {
+    boolean copy(InputStream file, long length, DataOutputStream out, long limit,
+            Wire.AccessCheck access) throws IOException, RequestException {
         byte[] buffer = new byte[Wire.MAX_REQUEST_BYTES];
-        long remaining = limit;
+        long sent = 0;
         while (true) {
             access.check();
             int count = call(() -> file.read(buffer));
             if (count < 0) {
+                if (sent < length) {
+                    throw new EOFException("The document ended before its original length.");
+                }
                 return true;
             }
             // The user can lock Android or the Mac can cancel while the app prepares its answer.
             access.check();
             mConnected.run();
-            if (count > remaining) {
+            if (count > limit - sent) {
                 return false;
             }
             if (count > 0) {
@@ -128,7 +132,7 @@ final class ExportStream implements AutoCloseable {
                 } catch (IOException e) {
                     throw new Disconnected();
                 }
-                remaining -= count;
+                sent += count;
             }
         }
     }

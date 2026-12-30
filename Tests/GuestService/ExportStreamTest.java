@@ -4,6 +4,7 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
 import java.io.DataOutputStream;
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -29,7 +30,7 @@ final class ExportStreamTest {
             try (ExportStream stream = new ExportStream(GONE)) {
                 InputStream opened = stream.open(() -> file);
                 fails(ExportStream.Disconnected.class, () -> stream.copy(
-                        opened, new DataOutputStream(out), Long.MAX_VALUE, ALLOWED));
+                        opened, -1, new DataOutputStream(out), Long.MAX_VALUE, ALLOWED));
             }
             check(out.size() == 0);
             // Closing wakes a reader that waits on a pipe.
@@ -57,12 +58,31 @@ final class ExportStreamTest {
             for (int spare : new int[] {0, -1}) {
                 ByteArrayOutputStream out = new ByteArrayOutputStream();
                 try (ExportStream stream = new ExportStream(CONNECTED)) {
-                    boolean complete = stream.copy(new ByteArrayInputStream(data),
+                    boolean complete = stream.copy(new ByteArrayInputStream(data), data.length,
                             new DataOutputStream(out), data.length + spare, ALLOWED);
                     check(complete == (spare == 0));
                 }
                 // The first chunk fits either way. Each chunk has a 4-byte length.
                 check(out.size() == 4 + Wire.MAX_REQUEST_BYTES + (spare == 0 ? 4 + 5 : 0));
+            }
+        });
+        test("copy: early EOF is a read error even after complete chunks", () -> {
+            byte[] data = {1, 2, 3};
+            for (long length : new long[] {5, (1L << 32) + data.length}) {
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                try (ExportStream stream = new ExportStream(CONNECTED)) {
+                    fails(EOFException.class, () -> stream.copy(new ByteArrayInputStream(data),
+                            length, new DataOutputStream(out), Long.MAX_VALUE, ALLOWED));
+                }
+                check(out.size() == Integer.BYTES + data.length);
+            }
+        });
+        test("copy: empty files and streams of unknown length end normally", () -> {
+            for (int size : new int[] {0, 3}) {
+                try (ExportStream stream = new ExportStream(CONNECTED)) {
+                    check(stream.copy(new ByteArrayInputStream(new byte[size]), size == 0 ? 0 : -1,
+                            new DataOutputStream(OutputStream.nullOutputStream()), size, ALLOWED));
+                }
             }
         });
         test("limit: a stream without an end stops", () -> {
@@ -79,7 +99,7 @@ final class ExportStreamTest {
             };
             CountingOutput out = new CountingOutput();
             try (ExportStream stream = new ExportStream(CONNECTED)) {
-                check(!stream.copy(endless, new DataOutputStream(out), 10L << 20, ALLOWED));
+                check(!stream.copy(endless, -1, new DataOutputStream(out), 10L << 20, ALLOWED));
             }
             check(out.mCount == (10L << 20) + 10 * 4);
         });
@@ -104,7 +124,7 @@ final class ExportStreamTest {
             };
             try (ExportStream stream = new ExportStream(CONNECTED)) {
                 fails(ExportStream.Disconnected.class, () -> stream.copy(
-                        new ByteArrayInputStream(new byte[1]), new DataOutputStream(broken),
+                        new ByteArrayInputStream(new byte[1]), 1, new DataOutputStream(broken),
                         Long.MAX_VALUE, ALLOWED));
             }
         });
@@ -119,7 +139,7 @@ final class ExportStreamTest {
             };
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             try (ExportStream stream = new ExportStream(CONNECTED)) {
-                fails(RequestException.class, () -> stream.copy(file, new DataOutputStream(out),
+                fails(RequestException.class, () -> stream.copy(file, -1, new DataOutputStream(out),
                         Long.MAX_VALUE, () -> {
                             if (locked[0]) {
                                 throw new RequestException("locked");
