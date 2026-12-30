@@ -1,3 +1,4 @@
+import EngineClient
 import Foundation
 
 /// Both clipboard.watch and content.offer can be absent on older guests.
@@ -9,31 +10,87 @@ enum SharingError: Error {
 extension GuestClient {
   /// True for a rejected local clip or a fully written request. If the
   /// reply is lost, sending the same change again could overwrite a newer one.
+  @MainActor
   package func forwardClipboardText(
     _ text: String, isCurrent: @MainActor @Sendable () -> Bool
   ) async -> Bool {
-    guard !text.isEmpty,
-      let data = try? sharingData(Request(op: "clipboard.set", text: text))
-    else { return true }
-    let socket = GuestSocket()
-    let deadline = socket.expire(after: replyTimeout)
-    defer { deadline?.cancel() }
+    guard !text.isEmpty else { return true }
     do {
-      try await withTaskCancellationHandler {
-        try await sharingIO { try socket.connect(route) }
-      } onCancel: {
-        socket.cancel()
-      }
-      guard await isCurrent() else { return false }
-      // Once we start writing, let Android answer before another write can
-      // overtake this one. The socket deadline still ends a stalled exchange.
-      try await sharingIO(keepResultOnCancellation: true) {
-        try writeSharingFrame(data, to: socket)
+      try await writeClipboard(text, validate: {
+        guard isCurrent() else { throw CancellationError() }
+      }) { socket in
         _ = try? Self.checkReply(SharingReply.frame(socket), operation: "clipboard.set")
       }
       return true
+    } catch is PlayerError, is EncodingError {
+      return true  // The local clip could not be encoded for Android.
     } catch {
       return false
+    }
+  }
+
+  // The Edit command and automatic sync get separate clients for the same
+  // engine. Reserve the turn before either can start connecting.
+  private struct ClipboardWaiter {
+    let id: UUID
+    let ready: CheckedContinuation<Void, any Error>
+  }
+  @MainActor private static var clipboardWaiters: [EngineRoute: [ClipboardWaiter]] = [:]
+
+  @MainActor
+  func writeClipboard(
+    _ text: String, validate: @MainActor () throws -> Void,
+    reply: @escaping @Sendable (GuestSocket) throws -> Void
+  ) async throws {
+    let queued = Self.clipboardWaiters[route] != nil
+    if queued {
+      let id = UUID()
+      try await withTaskCancellationHandler {
+        try await withCheckedThrowingContinuation { ready in
+          Self.clipboardWaiters[route, default: []].append(ClipboardWaiter(id: id, ready: ready))
+        }
+      } onCancel: {
+        Task { @MainActor in
+          guard let index = Self.clipboardWaiters[route]?.firstIndex(where: { $0.id == id }) else {
+            return  // Already handed the turn. The new owner checks for cancellation below.
+          }
+          Self.clipboardWaiters[route]?.remove(at: index).ready.resume(throwing: CancellationError())
+        }
+      }
+    } else {
+      Self.clipboardWaiters[route] = []
+    }
+    defer {
+      if Self.clipboardWaiters[route]?.isEmpty == true {
+        Self.clipboardWaiters[route] = nil
+      } else {
+        Self.clipboardWaiters[route]?.removeFirst().ready.resume()
+      }
+    }
+    try Task.checkCancellation()
+    if queued { try validate() }
+    try await sendClipboard(text, validate: validate, reply: reply)
+  }
+
+  private func sendClipboard(
+    _ text: String, validate: @MainActor () throws -> Void,
+    reply: @escaping @Sendable (GuestSocket) throws -> Void
+  ) async throws {
+    let data = try sharingData(Request(op: "clipboard.set", text: text))
+    let socket = GuestSocket()
+    let deadline = socket.expire(after: replyTimeout)
+    defer { deadline?.cancel() }
+    try await withTaskCancellationHandler {
+      try await sharingIO { try socket.connect(route) }
+    } onCancel: {
+      socket.cancel()
+    }
+    try await validate()
+    // Once we start writing, let Android answer before another write can
+    // overtake this one. The socket deadline still ends a stalled exchange.
+    try await sharingIO(keepResultOnCancellation: true) {
+      try writeSharingFrame(data, to: socket)
+      try reply(socket)
     }
   }
 

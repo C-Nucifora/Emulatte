@@ -40,9 +40,12 @@ enum TextTransfer {
         throw PlayerError(
           "Copy one plain text item on the Mac. Private clips and files cannot be sent.")
       }
-      guard !Task.isCancelled, isCurrent() else { throw CancellationError() }
-      guard board.changeCount == original else { throw changed }
-      try await guest.setClipboardText(text)
+      func validate() throws {
+        guard !Task.isCancelled, isCurrent() else { throw CancellationError() }
+        guard board.changeCount == original else { throw changed }
+      }
+      try validate()
+      try await guest.setClipboardText(text, validate: validate)
     case .mac:
       let text = try await guest.clipboardText()
       guard !Task.isCancelled, isCurrent() else { throw CancellationError() }

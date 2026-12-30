@@ -224,9 +224,14 @@ public struct GuestClient: Sendable {
     return text
   }
 
-  public func setClipboardText(_ text: String) async throws {
+  @MainActor
+  public func setClipboardText(
+    _ text: String, validate: @MainActor () throws -> Void = {}
+  ) async throws {
     guard !text.isEmpty else { throw PlayerError("Copy text on this Mac first.") }
-    _ = try await call(Request(op: "clipboard.set", text: text))
+    try await writeClipboard(text, validate: validate) { socket in
+      _ = try Self.decodeReply(Self.readFrame(socket), operation: "clipboard.set")
+    }
   }
 
   public func icon(package: String) async throws -> Data {

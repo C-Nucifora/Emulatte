@@ -70,6 +70,140 @@
         })
     }
 
+    @Test func aManualCopyRechecksThePasteboardAfterConnecting() async throws {
+      let connected = Mutex(false)
+      let changed = PlayerError("The clip changed.")
+      try await withGuest(
+        handshake: "",
+        script: { guest in
+          connected.withLock { $0 = true }
+          try guest.write(Data("OK 1024\n".utf8))
+          try guest.waitForClose()
+        },
+        test: { client in
+          await expectError(changed) {
+            try await client.setClipboardText("A") {
+              if connected.withLock({ $0 }) { throw changed }
+            }
+          }
+        })
+    }
+
+    @Test func aCancelledCopyDoesNotWaitForTheEarlierReply() async throws {
+      let (held, hold) = AsyncStream.makeStream(of: GuestConnection.self)
+      defer { hold.finish() }
+      try await withGuest(
+        script: { guest in
+          try guest.expectRequest(["v": 1, "op": "clipboard.set", "text": "A"])
+          hold.yield(guest)
+        },
+        test: { client in
+          try await bounded { @MainActor in
+            let first = Task { try await client.setClipboardText("A") }
+            defer { first.cancel() }
+            var arrivals = held.makeAsyncIterator()
+            let a = try #require(await arrivals.next())
+            let (started, start) = AsyncStream.makeStream(of: Void.self)
+            let queued = Task {
+              start.finish()
+              try await client.setClipboardText("cancelled") {
+                Issue.record("A cancelled copy was allowed to start")
+              }
+            }
+            for await _ in started {}
+            queued.cancel()
+            await #expect(throws: CancellationError.self) { try await queued.value }
+            try a.reply(#"{"v":1,"ok":true}"#)
+            try await first.value
+          }
+        })
+    }
+
+    @Test(arguments: [true, false], [true, false])
+    func manualAndAutomaticCopiesWaitForEachOther(manualFirst: Bool, atConnect: Bool) async throws {
+      let greeting = Data("OK 1024\n".utf8)
+      let ok = #"{"v":1,"ok":true}"#
+      let writes = Mutex<[String]>([])
+      let (held, hold) = AsyncStream.makeStream(of: GuestConnection.self)
+      defer { hold.finish() }
+      try await withTemporaryFolder { runtime in
+        try await withGuest(
+          in: runtime, connections: 2, handshake: "",
+          script: { guest in
+            if atConnect { hold.yield(guest) } else { try guest.write(greeting) }
+            guard let text = try guest.request()["text"] as? String else {
+              throw GuestPeerError("Missing clipboard text.")
+            }
+            writes.withLock { $0.append(text) }
+            if atConnect { try guest.reply(ok) } else { hold.yield(guest) }
+          },
+          test: { client in
+            try await bounded { @MainActor in
+              func release(_ guest: GuestConnection) throws {
+                if atConnect { try guest.write(greeting) } else { try guest.reply(ok) }
+              }
+              let first = Task {
+                if manualFirst {
+                  try await client.setClipboardText("A")
+                } else {
+                  #expect(await client.forwardClipboardText("A") { true })
+                }
+              }
+              defer { first.cancel() }
+              var arrivals = held.makeAsyncIterator()
+              let a = try #require(await arrivals.next())
+
+              // On this actor the second copy gets to its first suspension
+              // before the test can release the first connection.
+              let (started, start) = AsyncStream.makeStream(of: Void.self)
+              var released = false
+              let next = Task {
+                let other = GuestClient(runtime: runtime)
+                start.finish()
+                if manualFirst {
+                  var checks = 0
+                  let handled = await other.forwardClipboardText("B") {
+                    #expect(released)
+                    checks += 1
+                    return true
+                  }
+                  // Recheck after waiting, then again after connecting.
+                  #expect(checks == 2)
+                  #expect(handled)
+                } else {
+                  try await other.setClipboardText("B") { #expect(released) }
+                }
+              }
+              defer { next.cancel() }
+              for await _ in started {}
+              try await checkOtherGuest()
+              if !atConnect { first.cancel() }  // A submitted write still needs its reply.
+              try release(a)
+              released = true
+              try await first.value
+              let b = try #require(await arrivals.next())
+              try release(b)
+              try await next.value
+              #expect(writes.withLock { $0 } == ["A", "B"])
+            }
+          })
+      }
+    }
+
+    // A different instance must be able to answer while A is still held.
+    private func checkOtherGuest() async throws {
+      try await withGuest(
+        script: { guest in
+          try guest.expectRequest(["v": 1, "op": "clipboard.set", "text": "C"])
+          try guest.reply(#"{"v":1,"ok":false,"error":"refused"}"#)
+        },
+        test: { client in
+          await expectError(GuestError.rejected("refused")) {
+            try await client.setClipboardText("C")
+          }
+        })
+    }
+
     @Test func pausingAfterSubmissionStillLetsTheGuestConfirmTheWrite() async throws {
       let sending = Mutex<Task<Bool, Never>?>(nil)
       try await withGuest(
