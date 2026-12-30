@@ -95,15 +95,26 @@ package struct VirtualScroll {
 
   /// During live resize the same guest frame moves before Android gets a new size.
   private mutating func refit(from old: CGRect, to content: CGRect) {
+    // Guest pixels count down and right from the top left. Rounding towards
+    // that corner in either step can move a boundary into the previous pixel.
     func offset(_ value: CGFloat, from: CGFloat, to: CGFloat) -> CGFloat {
-      // Multiply first to preserve pixel boundaries when switching between 1x and 2x.
       let scaled = value * to
-      return scaled.isFinite ? scaled / from : value / from * to
+      guard scaled.isFinite else { return value / from * to }
+      let result = scaled / from
+      // Subtract the same rounded product from both sides so the comparison
+      // keeps the low bits through repeated resizes.
+      let wanted = (-scaled).addingProduct(value, to)
+      let actual = (-scaled).addingProduct(result, from)
+      return actual < wanted ? result.nextUp : result
     }
     func point(_ p: CGPoint) -> CGPoint {
-      CGPoint(
-        x: content.minX + offset(p.x - old.minX, from: old.width, to: content.width),
-        y: content.maxY - offset(old.maxY - p.y, from: old.height, to: content.height))
+      let dx = offset(p.x - old.minX, from: old.width, to: content.width)
+      let dy = offset(old.maxY - p.y, from: old.height, to: content.height)
+      let x = content.minX + dx
+      let y = content.maxY - dy
+      return CGPoint(
+        x: x - content.minX < dx ? x.nextUp : x,
+        y: content.maxY - y < dy ? y.nextDown : y)
     }
     switch state {
     case .pending(let start, let current):

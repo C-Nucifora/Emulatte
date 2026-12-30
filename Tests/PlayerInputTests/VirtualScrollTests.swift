@@ -43,6 +43,26 @@ struct VirtualScrollTests {
     #expect(send(.cancelled) == [.cancel(CGPoint(x: 64.5, y: 189))])
   }
 
+  @Test(arguments: [false, true])
+  mutating func liftingAfterAFractionalResizeKeepsTheLastPixel(repeated: Bool) throws {
+    // On a 400 by 800 panel the last move lands on pixel (26, 510).
+    let start = CGPoint(x: 63, y: 110)
+    let moved = CGPoint(x: 63, y: 120)
+    #expect(send(.began, dy: -10, at: start) == [.down(start), .move(moved)])
+    if repeated {
+      let step = CGRect(x: 0, y: 0, width: 203, height: 406)
+      #expect(scroll.handle(.changed, at: .zero, in: step, dx: 0, dy: 0, precise: true) == [])
+    }
+    let larger = CGRect(x: 10, y: 0, width: 201, height: 402)
+    let end = scroll.handle(.ended, at: .zero, in: larger, dx: 0, dy: 0, precise: true)
+    guard case .up(let point) = try #require(end.first) else {
+      Issue.record("Expected the finger to lift")
+      return
+    }
+    #expect(Int((point.x - larger.minX) * 400 / larger.width) == 26)
+    #expect(Int((larger.maxY - point.y) * 800 / larger.height) == 510)
+  }
+
   @Test mutating func movingThePictureDoesNotStartADrag() {
     let shifted = content.offsetBy(dx: 300, dy: 0)
     #expect(send(.began, dy: -2) == [])
