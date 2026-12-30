@@ -112,9 +112,17 @@ public struct InstanceTools: Sendable {
     package let folder: InstanceFolder
   }
 
+  /// After a command, its result on disk decides what goes in the record,
+  /// even if the caller cancelled while the engine was working.
+  enum CompletedChange: Sendable {
+    case update, revert
+  }
+
   func snapshot(
     of id: UUID, known: [InstanceRecord.Release] = [], holding lock: InstanceLock?,
-    missingDisks: MissingDisks = .inspect, revertFinished: Bool = false, runningHere: Bool = false
+    missingDisks: MissingDisks = .inspect, after change: CompletedChange? = nil,
+    runningHere: Bool = false,
+    readState: (InstanceEngine, URL) throws -> InstanceState = { try $0.state(of: $1) }
   ) throws -> InstanceSnapshot {
     guard features.contains(EngineWord.instanceState) else {
       throw PlayerError(InstanceText.engineTooOld)
@@ -124,7 +132,10 @@ public struct InstanceTools: Sendable {
     try directory?.check(folder)
     let opened = try store.record(of: id)
     var record = opened.record
-    let state = try engine.state(of: folder)
+    if change == nil { try Task.checkCancellation() }
+    let state = try readState(engine, folder)
+    // A state reply can arrive before the helper notices cancellation.
+    if change == nil { try Task.checkCancellation() }
     try directory?.check(folder)
     // A slow read can outlive the process and its lock. Only our running engine
     // can report a hold that still lets us reconcile the record.
@@ -142,7 +153,7 @@ public struct InstanceTools: Sendable {
     if !inUse, InstanceText.cannotStart(state.kind) == nil {
       func reconcile(_ record: inout InstanceRecord) {
         record.follow(state, known: known)
-        if revertFinished && state.kind == .pending { record.returning = nil }
+        if change == .revert && state.kind == .pending { record.returning = nil }
       }
       reconcile(&record)
       if state.kind != .none, !opened.saved || record != opened.record {
@@ -151,6 +162,7 @@ public struct InstanceTools: Sendable {
         if let lock {
           try lock.whileHeld {
             try lock.directory.check(folder)
+            if change == nil { try Task.checkCancellation() }
             if opened.saved {
               record = try InstanceRecord.update(in: folder, reconcile) ?? record
             } else {
@@ -159,7 +171,8 @@ public struct InstanceTools: Sendable {
           }
         } else if let writer = try? InstanceLock(folder: folder) {
           return try snapshot(
-            of: id, known: known, holding: writer, missingDisks: missingDisks, revertFinished: revertFinished)
+            of: id, known: known, holding: writer, missingDisks: missingDisks, after: change,
+            readState: readState)
         }
       }
     }
@@ -259,10 +272,10 @@ public struct InstanceTools: Sendable {
       }
     } catch {
       // Stopped halfway. The engine says which release is there now.
-      _ = try? snapshot(of: id, known: [waiting], holding: lock)
+      _ = try? snapshot(of: id, known: [waiting], holding: lock, after: .update)
       throw error
     }
-    return (refusal, try snapshot(of: id, known: [waiting], holding: lock))
+    return (refusal, try snapshot(of: id, known: [waiting], holding: lock, after: .update))
   }
 
   /// Runs `update --revert`, with Android stopped. It holds the instance's own lock. `defaults`
@@ -313,10 +326,10 @@ public struct InstanceTools: Sendable {
           ifUnstarted: automatic ? current : nil)
       }
     } catch {
-      _ = try? snapshot(of: id, holding: lock, revertFinished: true)
+      _ = try? snapshot(of: id, holding: lock, after: .revert)
       throw error
     }
-    let after = try snapshot(of: id, holding: lock, revertFinished: true)
+    let after = try snapshot(of: id, holding: lock, after: .revert)
     if refusal?.confirmsRevertRefusal == true, after.state.kind == .pending,
       after.state.current == before.state.current,
       after.state.previous == before.state.previous

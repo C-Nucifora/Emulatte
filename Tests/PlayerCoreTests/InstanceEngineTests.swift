@@ -1094,6 +1094,40 @@ struct InstanceEngineTests {
     }
   }
 
+  @Test(arguments: [InstanceTools.CompletedChange?.none, .update, .revert])
+  func cancellationPreservesOnlyCommandRecovery(_ change: InstanceTools.CompletedChange?) async throws {
+    let (engine, folder) = try engine("""
+      case "$1" in
+        --features) echo 'instance-state' ;;
+        state) echo 'state=confirmed current=1 boot=orange' ;;
+      esac
+      """)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = InstanceStore(support: folder.appending(path: "Support"))
+    let record = try store.create(release: TestRelease.make(1))
+    let tools = try InstanceTools(binary: engine.binary, boot: .developer, store: store)
+    let instance = store.directory(record.id)
+    let lock = try InstanceLock(folder: instance)
+    let read = Task.detached(executorPreference: OwnThreadExecutor.shared) {
+      try tools.snapshot(of: record.id, holding: lock, after: change) { engine, folder in
+        let state = try engine.state(of: folder)
+        // The helper exited in the last poll, just as the caller cancelled.
+        withUnsafeCurrentTask { $0?.cancel() }
+        return state
+      }
+    }
+    let result = try await bounded { await read.result }
+    if change == nil {
+      #expect(throws: CancellationError.self) { try result.get() }
+      #expect(try InstanceRecord.read(in: instance) == record)
+      #expect(try tools.snapshot(of: record.id, holding: lock).record.release == nil)
+    } else {
+      let after = try result.get()
+      #expect(after.record.release == nil)
+      #expect(try InstanceRecord.read(in: instance) == after.record)
+    }
+  }
+
   @Test func aStateReadCannotUndoTheUpdatersRecord() throws {
     try withInstance { tools, first, _, release in
       let folder = tools.store.directory(first.id)
