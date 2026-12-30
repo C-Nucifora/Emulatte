@@ -41,7 +41,7 @@ struct ResourceConfig {
       let c = (first & 0x7C) >> 2
       return String(decoding: [base + a, base + b, base + c], as: UTF8.self)
     }
-    language = try localeCode(u8(8), u8(9), base: 97)
+    language = try BundleTarget.currentCode(localeCode(u8(8), u8(9), base: 97))
     region = try localeCode(u8(10), u8(11), base: 48)
     density = try u16(14)
     sdkVersion = try u16(24)
@@ -268,7 +268,8 @@ struct Resources {
     return resolve(id) { candidates in
       let plain = candidates.filter { !$0.config.hasOtherQualifiers && !$0.config.night }
       for components in wanted {
-        guard let language = components.first else { continue }
+        guard let code = components.first else { continue }
+        let language = BundleTarget.currentCode(String(code))
         let matches = plain.filter { $0.config.language == language }
         if let region = components.dropFirst().first(where: { $0.count == 2 || $0.count == 3 }),
           let exact = matches.first(where: { $0.config.region.lowercased() == region })

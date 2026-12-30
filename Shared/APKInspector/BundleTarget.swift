@@ -47,7 +47,7 @@ struct BundleTarget {
       guard let path = try description.string(2) else { throw PackageError.noBaseAPK }
       // ApkTargeting.language_targeting = 3, SplitApkMetadata.split_id = 1.
       if let language = try description.messages(1).first?.messages(3).first,
-        language.hasContent(1), try preferred.isDisjoint(with: language.strings(1).map(currentCode)),
+        try skipLanguage(language, preferred: preferred),
         let id = try description.messages(3).first?.string(1), !id.isEmpty
       {
         skipped.append(id)
@@ -58,10 +58,19 @@ struct BundleTarget {
     candidates.removeAll { !selected.contains($0.path) }
   }
 
+  private static func skipLanguage(_ target: ProtoMessage, preferred: Set<String>) throws -> Bool {
+    if target.hasContent(1) {
+      return try preferred.isDisjoint(with: target.strings(1).map(currentCode))
+    }
+    // Bundletool's other_lang assets are needed if any preferred language lacks its own split.
+    guard !preferred.isEmpty, target.hasContent(2) else { return false }
+    return try preferred.isSubset(of: target.strings(2).map(currentCode))
+  }
+
   /// Android and its build tools still use codes that ISO 639 replaced for these languages.
   private static let replacedCodes = ["iw": "he", "in": "id", "ji": "yi"]
 
-  private static func currentCode(_ language: String) -> String {
+  static func currentCode(_ language: String) -> String {
     let code = language.lowercased()
     return replacedCodes[code] ?? code
   }
