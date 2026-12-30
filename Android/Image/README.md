@@ -56,12 +56,21 @@ mkdir -p vendor &&
   cp -R "$PLAYER/Android/Image" "$PLAYER/Android/GuestService" vendor/emulatte/
 ```
 
-The following function checks each upstream commit and recognises an already applied patch. It refuses a partial patch. Keep the function available in the current shell for the reversal step.
+The function checks all revisions and patches before editing either checkout. It skips patches already in the requested state. If a later Git command fails, it tries to undo only the changes it made this time. Check any reported rollback failure with `git diff` before continuing. Keep the function in the current shell for the reversal step.
 
 ```bash
 player_patches() (
-  set -e
-  mode=$1
+  if [[ $# -lt 1 || $# -gt 2 || ( $1 != apply && $1 != remove ) ||
+        ( $# == 2 && $2 != reduced-virt && $2 != microg ) ]]; then
+    echo "Usage: player_patches apply|remove [reduced-virt|microg]" >&2
+    exit 1
+  fi
+  forward=()
+  backward=(--reverse)
+  if [[ $1 == remove ]]; then
+    forward=(--reverse)
+    backward=()
+  fi
   entries=(
     'device/google/cuttlefish 2258630a0f683a875b0d84c387e9c4cddd69c406 cuttlefish'
     'device/generic/goldfish 6d6774dfaa9afa24226c088e2a454e864b253c28 goldfish-hwc3'
@@ -80,6 +89,7 @@ player_patches() (
       'frameworks/base 008444ab4b0b846a884dcbe6de97d8d5cd4e7451 microg/frameworks-base-microg'
     )
   fi
+  pending=()
   for entry in "${entries[@]}"; do
     read -r project pin name <<< "$entry"
     if [[ $(git -C "$project" rev-parse HEAD) != "$pin" ]]; then
@@ -87,11 +97,22 @@ player_patches() (
       exit 1
     fi
     patch="$PWD/vendor/emulatte/Image/$name.patch"
-    if git -C "$project" apply --reverse --check "$patch" 2>/dev/null; then
-      if [[ $mode == remove ]]; then git -C "$project" apply --reverse "$patch"; fi
-    else
-      git -C "$project" apply --check "$patch"
-      if [[ $mode == apply ]]; then git -C "$project" apply "$patch"; fi
+    if git -C "$project" apply "${backward[@]}" --check "$patch" 2>/dev/null; then
+      continue
+    fi
+    git -C "$project" apply "${forward[@]}" --check "$patch" || exit 1
+    pending+=("$entry")
+  done
+  for ((i=0; i<${#pending[@]}; i++)); do
+    read -r project pin name <<< "${pending[i]}"
+    if ! git -C "$project" apply "${forward[@]}" "$PWD/vendor/emulatte/Image/$name.patch"; then
+      echo "Could not $1 $name in $project" >&2
+      for ((j=i-1; j>=0; j--)); do
+        read -r project pin name <<< "${pending[j]}"
+        git -C "$project" apply "${backward[@]}" "$PWD/vendor/emulatte/Image/$name.patch" ||
+          echo "Rollback failed for $name in $project" >&2
+      done
+      exit 1
     fi
   done
 )
