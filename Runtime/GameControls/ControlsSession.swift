@@ -261,7 +261,8 @@ public final class ControlsSession {
     }
     if event.hasCommand || Self.commandKeys.contains(event.code) {
       // AppKit sends no key up while Command is held.
-      for code in heldKeys.sorted() { run(.keyUp(code), at: event.time) }
+      let keys = heldKeys.sorted()
+      if !keys.isEmpty { run(.keysUp(keys), at: event.time) }
       return false
     }
     if event.isRepeat {

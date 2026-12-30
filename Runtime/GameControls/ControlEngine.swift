@@ -126,8 +126,9 @@ public struct ControlEngine: Sendable {
     output = []
     if time.isFinite { now = max(now, time) }
     switch input {
-    case .focusLost: break
-    case .controller: advance(startGestures: false)
+    // Reserving or lifting the pointer must not start a pending touch.
+    case .focusLost, .reserveContacts: break
+    case .controller, .keyUp, .keysUp, .mouseUp: advance(startGestures: false)
     default: advance()
     }
     let consumed = apply(input)
@@ -138,6 +139,11 @@ public struct ControlEngine: Sendable {
     switch input {
     case .keyDown(let code): return press(.key(code))
     case .keyUp(let code): return release(.key(code))
+    case .keysUp(let codes):
+      // Drop every direction before updating a shared joystick.
+      let ends = codes.compactMap { claims.removeValue(forKey: .key($0)) }
+      for claim in ends { finishRelease(claim) }
+      return !ends.isEmpty
     case .mouseDown(let button): return press(.mouse(button))
     case .mouseUp(let button): return release(.mouse(button))
     case .pointerDelta(let dx, let dy):

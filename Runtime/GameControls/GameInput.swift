@@ -104,6 +104,8 @@ public enum GesturePhase: Equatable, Sendable {
 public enum GameInput: Equatable, Sendable {
   case keyDown(UInt16)
   case keyUp(UInt16)
+  /// Keys released together when Command takes over.
+  case keysUp([UInt16])
   case mouseDown(MouseButton)
   case mouseUp(MouseButton)
   /// Raw pointer movement in points. Right and down are positive.

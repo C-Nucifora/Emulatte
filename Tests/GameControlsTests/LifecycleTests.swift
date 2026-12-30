@@ -98,6 +98,14 @@ struct LifecycleTests {
     #expect(joined.phases == [.down, .move])
   }
 
+  @Test func releasingAWaitingJoystickDoesNotStartADrag() throws {
+    var rig = try Rig(buttons + [joystick(travelTime: 0)])
+    for key in 100..<110 { rig.send(.keyDown(UInt16(key))) }
+    rig.send(.keyDown(Keys.w))
+    rig.send(.keyUp(100))
+    #expect(rig.send(.keyUp(Keys.w)).isEmpty)
+  }
+
   @Test func pinchNeedsTwoFreeContacts() throws {
     var rig = try Rig(buttons + [pinchControl()])
     for key in 100..<109 { rig.send(.keyDown(UInt16(key))) }

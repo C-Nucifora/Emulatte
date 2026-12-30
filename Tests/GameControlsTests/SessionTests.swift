@@ -407,6 +407,44 @@ struct SessionTests {
     #expect(session.isEnabled)
   }
 
+  @Test func commandReleasesADiagonalWithoutTurningOrLiftingTheTrigger() throws {
+    let session = try makeSession()
+    _ = press(session, Keys.w)
+    _ = press(session, Keys.d)
+    _ = session.handle(ControllerState(rightTrigger: 1), at: 0)
+    sink.sent = []
+    #expect(!press(session, 55))
+    #expect(sink.sent == [[3: Spot(0.9, 0.8)]])
+  }
+
+  @Test func liftingThePointerBeforeFocusLossDoesNotStartAMacroStep() throws {
+    let body = MacroControl(
+      bindings: [.key(Keys.r)], steps: [.wait(duration: 0), .tap(at: point(0, 0), duration: 1)])
+    let session = try makeSession([Control(id: "a", label: "Tap", kind: .macro(body))])
+    #expect(session.reservePointerContact())
+    #expect(press(session, Keys.r))
+    session.releasePointerContact()
+    session.focusLost()
+    session.tick(at: 1)
+    #expect(sink.sent.isEmpty)
+  }
+
+  @Test func aWaitingStickCannotTakeThePointersContact() throws {
+    let buttons = (0..<10).map {
+      tapButton("b\($0)", Double($0) / 20, 0.5, .key(UInt16(100 + $0)))
+    }
+    let session = try makeSession(buttons + [joystick()])
+    for code in 100..<110 { _ = press(session, UInt16(code)) }
+    _ = press(session, Keys.w)
+    _ = lift(session, 100)
+    #expect(session.reservePointerContact())
+    session.tick(at: 0.1)
+    #expect(session.contactCount == 9)
+    session.releasePointerContact()
+    session.tick(at: 0.2)
+    #expect(session.contactCount == 10)
+  }
+
   @Test func keepsOneContactForTheWindow() throws {
     let buttons = (0..<12).map {
       tapButton("b\($0)", Double($0) / 20, 0.5, .key(UInt16(100 + $0)))
