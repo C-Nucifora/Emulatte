@@ -306,6 +306,59 @@ struct InstanceEngineTests {
     #expect(try InstanceRecord.read(in: entry.folder) == record)
   }
 
+  @Test func aRecordRestoredWhileReadingTheDisksKeepsItsSettings() throws {
+    let (engine, folder) = try engine("""
+      case "$1" in
+        --features) echo 'instance-state instance-held' ;;
+        state) echo 'state=confirmed current=1 boot=orange' ;;
+      esac
+      """)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = InstanceStore(support: folder.appending(path: "Support"))
+    let tools = try InstanceTools(binary: engine.binary, boot: .developer, store: store)
+    var restored = InstanceRecord(name: "Games")
+    try restored.set(true, for: "camera")
+    let instance = store.directory(restored.id)
+    try PlayerPaths.privateDirectory(instance)
+    let lock = try InstanceLock(folder: instance)
+    defer { lock.unlock() }
+    #expect(throws: PlayerError.self) {
+      try restored.write(in: instance) { _, _ in throw POSIXError(.ENOSPC) }
+    }
+    let read = try tools.snapshot(of: restored.id, holding: lock, missingDisks: .refuse) { engine, path in
+      // The record was missing at startup. It comes back before the state reply.
+      try restored.write(in: path)
+      return try engine.state(of: path)
+    }
+    #expect(read.record == restored)
+    #expect(try InstanceRecord.read(in: instance) == restored)
+  }
+
+  @Test(arguments: [true, false])
+  func firstSetupStopsIfTheDisksReturnWhileCheckingImages(reportsHeld: Bool) throws {
+    let (engine, folder) = try engine("""
+      case "$1" in
+        --features) echo 'instance-state verified-boot\(reportsHeld ? " instance-held" : "")' ;;
+        state) cat "$folder/state" ;;
+      esac
+      """)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = InstanceStore(support: folder.appending(path: "Support"))
+    let tools = try InstanceTools(binary: engine.binary, boot: .release(Data([1])), store: store)
+    let made = try store.createForSetup(release: TestRelease.make(1))
+    let instance = store.directory(made.record.id)
+    let lock = try InstanceLock(folder: instance, checking: made.folder)
+    defer { lock.unlock() }
+    let state = folder.appending(path: "state")
+    try Data("state=none".utf8).write(to: state)
+    let empty = try tools.snapshot(of: made.record.id, holding: lock)
+    try Data(InstanceStateTests.confirmed(label: "images-1").utf8).write(to: state)
+    #expect(throws: PlayerError.self) {
+      try tools.willInstall(TestRelease.make(2), in: empty, checking: lock.directory)
+    }
+    #expect(try InstanceRecord.read(in: instance) == made.record)
+  }
+
   @Test func aHoldDuringSetupNeverReplacesTheFirstReleaseOrPromptsForStorage() throws {
     let (engine, folder) = try engine("""
       case "$1" in

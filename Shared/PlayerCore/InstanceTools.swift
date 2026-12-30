@@ -162,16 +162,14 @@ public struct InstanceTools: Sendable {
         if let lock {
           try lock.whileHeld {
             try lock.directory.check(folder)
-            if opened.saved {
-              record = try InstanceRecord.update(in: folder) { latest in
-                // An edit to any instance can hold the record lock while we wait.
-                if change == nil { try Task.checkCancellation() }
-                reconcile(&latest)
-              } ?? record
-            } else {
+            // A missing record can be restored while the engine checks the disks.
+            record = try InstanceRecord.update(
+              in: folder, recoveringIn: nil, creating: opened.saved ? nil : opened.record
+            ) { latest in
+              // An edit to any instance can hold the record lock while we wait.
               if change == nil { try Task.checkCancellation() }
-              try record.write(in: folder)
-            }
+              reconcile(&latest)
+            } ?? record
           }
         } else if let writer = try? InstanceLock(folder: folder) {
           return try snapshot(
@@ -194,12 +192,11 @@ public struct InstanceTools: Sendable {
     guard !snapshot.inUse else { throw InstanceStore.engineBusy }
     guard snapshot.state.kind == .none else { throw changed }
     // Verifying the images can take time. Check again before writing the first release.
-    if features.contains(EngineWord.instanceHeld) {
-      let current = try engine.state(of: snapshot.folder)
-      guard current.held != true else { throw InstanceStore.engineBusy }
-      guard current.kind == .none else { throw changed }
-      try directory?.check(snapshot.folder)
-    }
+    try Task.checkCancellation()
+    let current = try engine.state(of: snapshot.folder)
+    guard !current.isHeld(by: features) else { throw InstanceStore.engineBusy }
+    guard current.kind == .none else { throw changed }
+    try directory?.check(snapshot.folder)
     let initial = InstanceRecord(id: snapshot.id, name: "Android", created: snapshot.record.created)
     guard let record = try InstanceRecord.update(
       in: snapshot.folder, recoveringIn: nil, creating: initial,
