@@ -1042,13 +1042,21 @@ before distributing them.
 
 ### Collect supplemental notices
 
-The export collects the WebView credits, the guest service licence and the
-Protobuf, Guava, [libfuse](../../../ThirdParty/Android/libfuse/) and
-[FEC](../../../ThirdParty/Android/FEC/NOTICE) notices.
-Keep the [V8 supplement](../../../ThirdParty/Android/WebView/V8/NOTICE)
-and both licence files with the WebView credits. It identifies six
-tables in each of the two native libraries.
-It also preserves the [copyright statements in the system fonts](../../../ThirdParty/Android/Fonts/NOTICE)
+The export includes the [Emulatte contributor credit](../../GuestService/NOTICE)
+and licence for both guest APKs and their JNI library. The source build
+lists these files in [Android.bp](../../GuestService/Android.bp). The
+repack keeps Android's original index, which omits the added binaries.
+The export also includes notices for Protobuf, Guava,
+[libfuse](../../../ThirdParty/Android/libfuse/) and
+[FEC](../../../ThirdParty/Android/FEC/NOTICE).
+
+Keep the original WebView credits with the [FreeType and CLDR notices](../../../ThirdParty/Android/WebView/NOTICE),
+the [better_any credit and licence](../../../ThirdParty/Android/WebView/Rust/better_any/)
+and the [V8 supplement](../../../ThirdParty/Android/WebView/V8/NOTICE)
+with its two licence files. The V8 supplement identifies six tables in
+each of the two native libraries.
+
+The export preserves the [copyright statements in the system fonts](../../../ThirdParty/Android/Fonts/NOTICE)
 and the [Roboto licence](../../../ThirdParty/Android/Fonts/Roboto-OFL.txt).
 The system notice index gives the Apache text for `Roboto-Regular.ttf`
 and `RobotoStatic-Regular.ttf`, but

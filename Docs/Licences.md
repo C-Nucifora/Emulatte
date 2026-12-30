@@ -514,7 +514,19 @@ Commits are the first 12 characters of the revision in `manifest_17174557.xml`. 
 | Other code inside APEX modules | Several | `manifest_17174557.xml` | **LGPL** texts appear in the notices. Which files they cover is **not established**. | Re-signed | **Not established** |
 | Nine eBPF programs in UprobeStats | `packages/modules/UprobeStats` | `f5f7b57e52aa` | Apache-2.0 headers and `GPL` loader tags | Programs unchanged | **Not established** |
 
-The FFmpeg revision that this Chromium tag pins, `4d96f67ec9ee`, sets its Android arm64 licence to "LGPL version 2.1 or later". The AOSP project for the prebuilt APK declares only a Unicode licence. WebView has no exact path in the partition index.
+The AOSP project for the prebuilt WebView APK declares only a Unicode licence.
+WebView has no exact path in the partition index.
+
+Chromium [pins FFmpeg](https://chromium.googlesource.com/chromium/src/+/e11828fd7b797af0ed52d4c775057d590240f2d5/DEPS#519)
+at `4d96f67ec9ee`. Both Android configurations specify LGPL 2.1 or later.
+In the prebuilt, the decoder, parser and demuxer tables match the Chrome
+lists for [ARM64](https://chromium.googlesource.com/chromium/third_party/ffmpeg/+/4d96f67ec9ee29071a096ff222edc03b80326b04/chromium/config/Chrome/android/arm64/)
+(15, 7 and 7 entries) and [ARM Neon](https://chromium.googlesource.com/chromium/third_party/ffmpeg/+/4d96f67ec9ee29071a096ff222edc03b80326b04/chromium/config/Chrome/android/arm-neon/)
+(14, 6 and 7). Both include AAC. Only ARM64 lists the H.264 decoder and
+parser. The decoded FFmpeg credit matches all 46,468 bytes of
+[CREDITS.chromium](https://chromium.googlesource.com/chromium/third_party/ffmpeg/+/4d96f67ec9ee29071a096ff222edc03b80326b04/CREDITS.chromium).
+The [generator](https://chromium.googlesource.com/chromium/src/+/e11828fd7b797af0ed52d4c775057d590240f2d5/media/ffmpeg/scripts/generate_gn.py#1069)
+combines sources across configurations.
 
 The [WebView comparison](../Android/Image/release/README.md#save-webview-credits)
 matched all 882 non-signature entries in the AOSP prebuilt, the target files
@@ -524,6 +536,33 @@ The HTML is identical in all three copies, 20,685,530 bytes with SHA-256
 `d60dfd89d622bc601f9d90cddce9c5c01e6206a6190c90e29a968904b8f70fa3`.
 Chromium's [credits generator](https://chromium.googlesource.com/chromium/src/+/refs/tags/149.0.7827.5/components/resources/BUILD.gn#153)
 scans directories. A credit alone cannot tell us which code went into the APK.
+
+Review `webview-credits.bin` from the [supplemental export](../Android/Image/release/README.md#collect-supplemental-notices)
+offline as UTF-8 text. Run
+`grep -nF '<span class="title">' webview-credits.bin` to list titles by line
+number. Read the next `<pre>` block for each match. Decode HTML character
+references once in both fields. Twelve titles repeat and six have different
+texts. The [show and hide controls](https://chromium.googlesource.com/chromium/src/+/e11828fd7b797af0ed52d4c775057d590240f2d5/components/webui/about/resources/about_credits.css#114)
+need a `chrome://` stylesheet. Of the 843 homepage links, 819 use HTTP or
+HTTPS and 24 contain placeholders.
+
+Check missing or damaged text against the pinned sources. The original
+HTML contains 129 `U+FFFD` replacement characters in 17 entries. Sixteen
+[Android dependency files](https://chromium.googlesource.com/chromium/src/+/e11828fd7b797af0ed52d4c775057d590240f2d5/third_party/android_deps/autorolled/committed/libs/)
+already contain 128 of them. Chromium's [UTF-8 reader](https://chromium.googlesource.com/chromium/src/+/e11828fd7b797af0ed52d4c775057d590240f2d5/tools/licenses/licenses.py#469)
+replaced byte `0xA9` in the second [FreeType entry](https://pdfium.googlesource.com/pdfium/+/d5960c8270a7d06203316c2d6f0ba606547fdb07/third_party/freetype/FTL.TXT#51).
+The [`better_any` entry](https://chromium.googlesource.com/chromium/src/+/e11828fd7b797af0ed52d4c775057d590240f2d5/third_party/rust/chromium_crates_io/vendor/better_any-v0_2/LICENCE-Apache)
+contains only the path `../LICENCE-Apache`. The supplement includes
+[the upstream text and its source record](../ThirdParty/Android/WebView/Rust/better_any/NOTICE).
+
+Rebuilding [ICU 78.2](https://chromium.googlesource.com/chromium/src/+/e11828fd7b797af0ed52d4c775057d590240f2d5/DEPS#2288)
+with [Chromium's Android filters](https://chromium.googlesource.com/chromium/deps/icu/+/ff7995a708a10ab44db101358083c7f74752da9f/filters/android.json)
+reproduced all 2,423 entries in the prebuilt's `icudtl.dat` byte for byte.
+The 9,334,064 bytes have SHA-256
+`6bedcab676021e90a07eb9adbb58f01181502437c2d1ceab4ee0e09f76ef7f5f`.
+The ICU credit matches the [upstream licence](https://chromium.googlesource.com/chromium/deps/icu/+/ff7995a708a10ab44db101358083c7f74752da9f/LICENSE).
+The [supplement](../ThirdParty/Android/WebView/NOTICE) preserves the separate
+CLDR 48 copyright years and the original copyright sign in FreeType's example.
 
 Both WebView libraries contain six tables from the
 [pinned V8 sources](https://chromium.googlesource.com/v8/v8/+/5a0cd8bf1802ad5130b3e21808a947bfe595c254/third_party/).

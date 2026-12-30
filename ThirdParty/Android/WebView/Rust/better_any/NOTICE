@@ -1,0 +1,27 @@
+better_any 0.2.1 in Android WebView 149.0.7827.5 credits
+Android CI build 17174557, /product/app/webview/webview.apk
+
+Keep the original WebView credits with this supplement. In resource 41561,
+the licence text for better_any is just "../LICENCE-Apache" and a newline.
+The crate contains the same path. The accompanying LICENCE-Apache is a
+verbatim copy of the file at the root of the upstream repository.
+
+Chromium selects Apache-2.0. Cargo.toml offers MIT OR Apache-2.0 and lists
+Konstantin Anisimov as the author. Neither the crate nor the upstream
+licence files give a project-specific copyright line. The bracketed
+copyright line in the Apache appendix is a template.
+
+Chromium metadata and vendored file
+https://chromium.googlesource.com/chromium/src/+/e11828fd7b797af0ed52d4c775057d590240f2d5/third_party/rust/better_any/v0_2/README.chromium
+https://chromium.googlesource.com/chromium/src/+/e11828fd7b797af0ed52d4c775057d590240f2d5/third_party/rust/chromium_crates_io/vendor/better_any-v0_2/LICENCE-Apache
+SHA-256 e1729c45718e1d0bf960e6f93405a4b8549b56d011ee486f92ffd011a3147445
+
+All 18 files in the published crate match Chromium's copies byte for byte.
+https://static.crates.io/crates/better_any/better_any-0.2.1.crate
+SHA-256 4372b9543397a4b86050cc5e7ee36953edf4bac9518e8a774c2da694977fb6e4
+
+The crate's .cargo_vcs_info.json records the revision below and marks
+the checkout dirty. The only difference in the Rust sources is one
+blank line missing from the published src/lib.rs.
+https://github.com/rrevenantt/better_typeid/blob/66802eb68397c7dbdaf3be9f5ab51e7506d238ed/LICENCE-Apache
+SHA-256 769f80b5bcb42ed0af4e4d2fd74e1ac9bf843cb80c5a29219d1ef3544428a6bb

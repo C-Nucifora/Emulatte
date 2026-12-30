@@ -154,6 +154,9 @@ class NoticeTests(unittest.TestCase):
             "ThirdParty/Android/Microdroid/Rust/protobuf/NOTICE",
             "ThirdParty/Android/Microdroid/Rust/shared_child/NOTICE",
             "ThirdParty/Android/Microdroid/Rust/zip/NOTICE",
+            "ThirdParty/Android/WebView/NOTICE",
+            "ThirdParty/Android/WebView/Rust/better_any/LICENCE-Apache",
+            "ThirdParty/Android/WebView/Rust/better_any/NOTICE",
             "ThirdParty/Android/WebView/V8/NOTICE",
             "ThirdParty/Android/WebView/V8/glibc/LICENSE",
             "ThirdParty/Android/WebView/V8/utf8-decoder/LICENSE",
@@ -202,6 +205,20 @@ class NoticeTests(unittest.TestCase):
         bp = (ROOT / "Android/GuestService/Android.bp").read_text()
         self.assertIn('default_applicable_licenses: ["player_guest_service_license"]', bp)
         self.assertRegex(bp, r'license_text:\s*\[\s*"LICENSE",\s*"NOTICE",?\s*\]')
+
+    def test_webview_supplements_preserve_missing_text_and_placeholders(self):
+        self.webview_report("--supplemental-notices", "review")
+        webview = self.fs / "review/ThirdParty/Android/WebView"
+        credit = (webview / "NOTICE").read_text(encoding="utf-8")
+        self.assertIn("Copyright © 2004-2025 Unicode, Inc.", credit)
+        self.assertIn("copyright © <year> The FreeType", credit)
+        self.assertNotIn("\ufffd", credit)
+        crate = webview / "Rust/better_any"
+        notice = (crate / "NOTICE").read_text(encoding="utf-8")
+        licence = (crate / "LICENCE-Apache").read_bytes()
+        self.assertIn("better_any 0.2.1", notice)
+        self.assertIn(hashlib.sha256(licence).hexdigest(), notice)
+        self.assertIn(b"Copyright [yyyy] [name of copyright owner]", licence)
 
     def test_font_credits_match_the_installed_faces_and_roboto_licence(self):
         fonts = ROOT / "ThirdParty/Android/Fonts"
@@ -431,6 +448,9 @@ class NoticeTests(unittest.TestCase):
                      "ThirdParty/Android/Microdroid/Rust/protobuf/NOTICE",
                      "ThirdParty/Android/Microdroid/Rust/shared_child/NOTICE",
                      "ThirdParty/Android/Microdroid/Rust/zip/NOTICE",
+                     "ThirdParty/Android/WebView/NOTICE",
+                     "ThirdParty/Android/WebView/Rust/better_any/LICENCE-Apache",
+                     "ThirdParty/Android/WebView/Rust/better_any/NOTICE",
                      "ThirdParty/Android/WebView/V8/NOTICE",
                      "ThirdParty/Android/WebView/V8/glibc/LICENSE",
                      "ThirdParty/Android/WebView/V8/utf8-decoder/LICENSE",

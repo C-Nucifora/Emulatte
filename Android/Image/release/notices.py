@@ -78,6 +78,12 @@ SUPPLEMENTS = {
         "bbea97dea12bcbda034d042f30c075f520d76d8d887edb1a22fe299c670a789e",
     "ThirdParty/Android/Microdroid/Rust/zip/NOTICE":
         "b1f6381c2a2fb8b2126281b655245d1a48cb30a0383d00d1f462951fbc44a487",
+    "ThirdParty/Android/WebView/NOTICE":
+        "677ed0b6e745e2fe0fe1d31d36d5fb035382359032437377f4cb0ce8fa68182a",
+    "ThirdParty/Android/WebView/Rust/better_any/LICENCE-Apache":
+        "769f80b5bcb42ed0af4e4d2fd74e1ac9bf843cb80c5a29219d1ef3544428a6bb",
+    "ThirdParty/Android/WebView/Rust/better_any/NOTICE":
+        "016e9601eece6c48812a24c7a1a74e03425312337c5921793b9f8230b393e1c2",
     "ThirdParty/Android/WebView/V8/NOTICE":
         "badf566f61cb597deb47c2e7333be03c292b2b81360eecae09032f8392f5854b",
     "ThirdParty/Android/WebView/V8/glibc/LICENSE":
