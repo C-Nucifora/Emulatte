@@ -114,10 +114,14 @@ package struct ProfileFiles: Sendable {
   /// A crash after reopening must not cost the draft. Nor should a window
   /// with no further edits recreate a draft another activity already saved.
   package func keepDraft(
-    _ profile: ControlProfile, replacing opened: ProfileStore.OpenedProfile?
+    _ profile: ControlProfile, replacing opened: ProfileStore.OpenedProfile?,
+    afterFailedSave: Bool = false
   ) async throws {
-    guard profile != opened?.profile else { return }
+    // After a failed Save, rewrite even the original draft. Another
+    // editor may still be about to remove the file it opened.
+    guard afterFailedSave || profile != opened?.profile else { return }
     try await Self.perform {
+      if afterFailedSave, (try? profiles.userProfile(for: package)) == profile { return }
       do {
         if try drafts.updateDraft(profile, for: package, replacing: opened) { return }
       } catch {

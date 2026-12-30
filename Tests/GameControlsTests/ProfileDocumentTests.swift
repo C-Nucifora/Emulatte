@@ -96,6 +96,31 @@ struct ProfileDocumentTests {
     }
   }
 
+  @Test(arguments: [false, true], [false, true])
+  func aRejectedSaveSurvivesDraftCleanup(undo: Bool, cleanupFirst: Bool) async throws {
+    defer { remove() }
+    try await bounded { @MainActor in
+      try await files.save(saved)
+      try await files.keepDraft(edited, replacing: nil)
+      let first = await open()
+      let second = await files.openEditor()
+      let draft = try #require(second.draft)
+      let newer = ControlProfile(name: "Newer")
+      // The other editor writes the profile and removes its draft in separate steps.
+      try await files.save(newer, ifUnchangedFrom: second.savedFile)
+      if cleanupFirst { try await files.discard(draft) }
+
+      if undo { first.history.undo() }
+      first.save { _ in Issue.record("A conflicting save reached the game") }
+      try await first.keepUnsavedChanges()
+      #expect(first.message != nil && first.hasUnsavedChanges)
+      if !cleanupFirst { try await files.discard(draft) }
+      let reopened = await open()
+      #expect(reopened.history.saved == newer)
+      #expect(reopened.history.current == (undo ? saved : edited))
+    }
+  }
+
   @Test func aPresetCanBeSavedAndUpdatedWithoutAConflict() async throws {
     defer { remove() }
     try await bounded { @MainActor in

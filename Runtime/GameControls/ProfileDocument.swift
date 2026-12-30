@@ -13,6 +13,7 @@ package final class ProfileDocument {
   private var savedFile: ProfileStore.FileState
   private var restored: ProfileStore.OpenedProfile?
   private var savedWithDraft = false
+  private var requestedSave: ControlProfile?
   package private(set) var pending: Task<Bool, Never>?
 
   package init(files: ProfileFiles, contents: ProfileFiles.Contents) {
@@ -48,7 +49,9 @@ package final class ProfileDocument {
     let profile = history.current
     let saved = savedFile
     perform { [self] in
+      requestedSave = profile
       try await files.save(profile, ifUnchangedFrom: saved)
+      requestedSave = nil
       history.markSaved(profile)
       savedFile = .saved(profile)
       savedWithDraft = restored != nil
@@ -60,6 +63,7 @@ package final class ProfileDocument {
   package func revert() {
     perform { [self] in
       try await removeDraft()
+      requestedSave = nil
       history.revert()
     }
   }
@@ -108,8 +112,11 @@ package final class ProfileDocument {
   /// still unsaved. The editor can already be closed while this runs.
   package func keepUnsavedChanges() async throws {
     _ = await pending?.value
-    guard history.hasUnsavedChanges else { return }
-    try await files.keepDraft(history.current, replacing: restored)
+    // A rejected Save can refer to the draft another window removed or
+    // the previous saved layout the user chose with Undo.
+    let failed = requestedSave == history.current
+    guard history.hasUnsavedChanges || failed else { return }
+    try await files.keepDraft(history.current, replacing: restored, afterFailedSave: failed)
   }
 
   private func perform(_ operation: @escaping @MainActor () async throws -> Void) {
