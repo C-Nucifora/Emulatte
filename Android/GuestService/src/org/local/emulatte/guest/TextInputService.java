@@ -144,8 +144,10 @@ public final class TextInputService extends InputMethodService {
     private String mEditor;
     private String mCaret;
     private A11yEditor mAccessibilityEditor;
-    /** The session whose composing text the editor holds, or null. */
-    private TextInputSession mComposer;
+    /** Only a word reopened over previous typing can have a suffix to put back. */
+    private record Mark(TextInputSession session, TextInputSession.Operation edit, boolean reopened) {}
+    private Mark mComposer;
+    private Mark mRepositioned;
     /** The editor's connection, or null while no editor has input. */
     private EditorLink mLink;
 
@@ -229,39 +231,57 @@ public final class TextInputService extends InputMethodService {
     static void detached(TextInputSession session) {
         sSessions.remove(session);
         finishIfDetached(session);
+        if (sService != null && sService.mRepositioned != null
+                && sService.mRepositioned.session() == session && !deferFinish(session, false)) {
+            sService.mRepositioned = null;
+        }
     }
 
     // A socket can close with edits still waiting for a key or an editor.
     private static void finishIfDetached(TextInputSession session) {
         TextInputService service = sService;
-        if (service != null && service.mComposer == session && !sSessions.contains(session)
-                && session.accepts(service.mEditorDisplay)) {
-            finishWordFirst(session);
-            if (!deferFinish(session)) {
-                service.settle();
+        if (service != null && service.mComposer != null && service.mComposer.session() == session
+                && !sSessions.contains(session) && session.accepts(service.mEditorDisplay)) {
+            finishWordFirst(session, false);
+            if (!deferFinish(session, true)) {
+                service.settle(service.mLink);
             }
         }
     }
 
     // The Mac may unmark a word with FINISH followed by a commit of its suffix.
-    // Complete the closed window's word before another window types over the mark.
-    // Only plain edits on this port have interchangeable slots in TextInputOrder.
-    private static void finishWordFirst(TextInputSession owner) {
+    // Complete the current window's word before another window types over the mark.
+    // Only plain slots are interchangeable. On APPLY, the first slot's raw
+    // keys have already passed, so every edit below still follows those keys.
+    private static void finishWordFirst(TextInputSession owner, boolean ready) {
         if (sPending.size() < 2) {
             return;
         }
         ArrayDeque<Pending> word = new ArrayDeque<>();
+        boolean finished = false;
         for (var it = sPending.iterator(); it.hasNext();) {
             Pending next = it.next();
             TextInputSession.Operation edit = next.operation();
-            if (next.session().port() != owner.port() || edit.keys().length != 0
-                    || edit.skipped() != 0 || edit.settle()
+            if (next.session().port() != owner.port() || edit.settle()
+                    || (!ready && (edit.keys().length != 0 || edit.skipped() != 0))
                     || (edit.kind() != TextInputSession.Kind.FINISH && !replacesMark(edit))) {
                 break;
             }
+            ready = false;
             if (next.session() == owner) {
+                if (finished && edit.kind() != TextInputSession.Kind.COMMIT) {
+                    break;
+                }
                 word.addLast(next);
                 it.remove();
+                if (edit.kind() == TextInputSession.Kind.FINISH) {
+                    if (!edit.suffix()) {
+                        break;
+                    }
+                    finished = true;
+                } else if (edit.kind() == TextInputSession.Kind.COMMIT || edit.text().isEmpty()) {
+                    break;
+                }
             }
         }
         while (!word.isEmpty()) {
@@ -271,11 +291,11 @@ public final class TextInputService extends InputMethodService {
 
     // A replacement or cancellation can be behind another window's edit. A finish
     // or deletion can settle the mark itself only if it is next in line.
-    private static boolean deferFinish(TextInputSession session) {
+    private static boolean deferFinish(TextInputSession session, boolean canFinishNext) {
         for (Pending next : sPending) {
             if (next.session() == session) {
                 TextInputSession.Operation edit = next.operation();
-                return replacesMark(edit) || (next == sPending.getFirst()
+                return replacesMark(edit) || (canFinishNext && next == sPending.getFirst()
                         && (edit.kind() == TextInputSession.Kind.FINISH || edit.replace() > 0));
             }
         }
@@ -349,6 +369,11 @@ public final class TextInputService extends InputMethodService {
         while (true) {
             switch (sOrder.next(now)) {
                 case APPLY -> {
+                    // The editor can answer before the socket's close reaches us.
+                    Mark mark = sService == null ? null : sService.mComposer;
+                    if (mark != null) {
+                        finishWordFirst(mark.session(), true);
+                    }
                     Pending next = sPending.removeFirst();
                     next.session().taken(next.operation());
                     A11yWatch.Commit commit = apply(next);
@@ -451,24 +476,60 @@ public final class TextInputService extends InputMethodService {
                 || !session.accepts(service.mEditorDisplay)) {
             return null;
         }
-        // A late finish or cancellation can belong to the window that closed or
-        // the one taking over. Neither should end the other window's mark.
-        if (service.mComposer != null && service.mComposer != session && operation.text().isEmpty()
-                && (operation.kind() == TextInputSession.Kind.FINISH || replacesMark(operation))
-                && (!sSessions.contains(session) || !sSessions.contains(service.mComposer))) {
-            return null;
-        }
         try {
             EditorLink link = service.mLink;
-            if (link != null && GuestApplication.sharingAllowed(service)
-                    && service.stillEditing(link) && session.accepts(service.getDisplayId())
-                    && service.mLink == link && session.targets(next.target(), sFocus)) {
-                A11yWatch.Commit commit = service.perform(link.connection, next);
-                if (service.mLink == link) {
-                    service.mComposer = service.mTracker.composing() ? session : null;
-                }
-                return commit;
+            if (link == null || !GuestApplication.sharingAllowed(service)
+                    || !service.stillEditing(link) || !session.accepts(service.getDisplayId())
+                    || service.mLink != link || !session.targets(next.target(), sFocus)) {
+                return null;
             }
+            Mark moved = service.mRepositioned;
+            if (moved != null && moved.session() == session) {
+                service.mRepositioned = null;
+                if (operation.kind() == TextInputSession.Kind.COMPOSE && operation.replace() == 0
+                        && operation.selectionStart() == operation.text().length()
+                        && operation.text().equals(moved.edit().text())) {
+                    return null;
+                }
+            }
+            boolean closesWord = session.closesWord(operation, sFocus);
+            Mark mark = service.mComposer;
+            boolean other = mark != null && mark.session() != session;
+            if (other && operation.text().isEmpty()
+                    && (operation.kind() == TextInputSession.Kind.FINISH || replacesMark(operation))) {
+                // A late finish or cancellation must never end another window's mark.
+                return null;
+            }
+            if (other && replacesMark(operation)) {
+                boolean active = mark.session().accepts(service.mEditorDisplay);
+                if (service.mLink != link) {
+                    return null;
+                }
+                if (active && closesWord) {
+                    // A late suffix replaces the new candidate. Put it back in the same
+                    // batch so its owner can keep composing.
+                    return service.perform(link, next, mark);
+                }
+                if (!active || !deferFinish(mark.session(), false)) {
+                    if (active) {
+                        service.endWord(link.connection, mark);
+                    }
+                    if (!service.settle(link) || !service.stillEditing(link)) {
+                        return null;
+                    }
+                }
+            }
+            A11yWatch.Commit commit = service.perform(link, next, null);
+            if (service.mLink == link && service.mTracker.composing()
+                    && operation.kind() == TextInputSession.Kind.COMPOSE) {
+                boolean reopened = operation.replace() > 0
+                        || (!other && mark != null && mark.reopened());
+                service.mComposer = new Mark(session, operation, reopened);
+                session.marked(sFocus);
+            } else if (service.mLink == link && !service.mTracker.composing()) {
+                service.mComposer = null;
+            }
+            return commit;
         } catch (RuntimeException e) {
             // The exception can hold what the Mac typed.
             Log.w(TAG, "text input failed: " + e.getClass().getSimpleName());
@@ -609,6 +670,11 @@ public final class TextInputService extends InputMethodService {
                 candidatesStart, candidatesEnd);
         if (mPort != NONE
                 && mTracker.reported(newSelStart, newSelEnd, SystemClock.uptimeMillis())) {
+            if (candidatesStart < 0) {
+                mComposer = null;
+                mRepositioned = null;
+                mTracker.finished();
+            }
             moved(candidatesStart >= 0);
         }
     }
@@ -670,6 +736,7 @@ public final class TextInputService extends InputMethodService {
         }
         // A new editor has no composing text, and one that started over kept it as ordinary text.
         mComposer = null;
+        mRepositioned = null;
         mPort = port;
         mEditorDisplay = display;
         mCaret = null;
@@ -704,6 +771,7 @@ public final class TextInputService extends InputMethodService {
         mLink = null;
         // Finishing input already turned the composing text into ordinary text.
         mComposer = null;
+        mRepositioned = null;
         mMain.post(mSendIdle);
     }
 
@@ -799,24 +867,49 @@ public final class TextInputService extends InputMethodService {
     }
 
     /** Only a successfully dispatched Mac commit can ask for a refresh on confirmation. */
-    private A11yWatch.Commit perform(InputConnection connection, Pending next) {
+    private A11yWatch.Commit perform(EditorLink link, Pending next, Mark restore) {
+        InputConnection connection = link.connection;
         TextInputSession.Operation operation = next.operation();
         long now = SystemClock.uptimeMillis();
         switch (operation.kind()) {
             case COMMIT -> {
                 A11yWatch.Commit commit = A11yWatch.committing(mAccessibilityEditor, mEditorDisplay);
                 connection.beginBatchEdit();
-                boolean replaced = replace(connection, operation.replace(), now);
-                boolean committed = connection.commitText(operation.text(), 1);
-                mTracker.committed(operation.text().length(), now);
-                connection.endBatchEdit();
-                return replaced && committed ? commit : null;
+                try {
+                    boolean replaced = replace(connection, operation.replace(), now);
+                    if (mLink != link || !connection.commitText(operation.text(), 1)
+                            || mLink != link) {
+                        return null;
+                    }
+                    mTracker.committed(operation.text().length(), now);
+                    if (restore != null && mComposer == restore) {
+                        // A failure here leaves the commit in place and no live mark.
+                        mComposer = null;
+                        restore.session().clearWord();
+                        if (stillEditing(link) && restore.session().accepts(mEditorDisplay)
+                                && mLink == link) {
+                            compose(link, restore.edit(), now);
+                            if (mLink == link && mTracker.composing()) {
+                                mComposer = restore;
+                                restore.session().marked(sFocus);
+                            }
+                        }
+                    }
+                    return replaced ? commit : null;
+                } finally {
+                    connection.endBatchEdit();
+                }
             }
             case COMPOSE -> {
                 connection.beginBatchEdit();
-                replace(connection, operation.replace(), now);
-                compose(connection, operation, now);
-                connection.endBatchEdit();
+                try {
+                    replace(connection, operation.replace(), now);
+                    if (mLink == link) {
+                        compose(link, operation, now);
+                    }
+                } finally {
+                    connection.endBatchEdit();
+                }
             }
             case FINISH -> {
                 connection.finishComposingText();
@@ -864,13 +957,15 @@ public final class TextInputService extends InputMethodService {
         return false;
     }
 
-    private void compose(InputConnection connection, TextInputSession.Operation operation,
+    private void compose(EditorLink link, TextInputSession.Operation operation,
             long now) {
+        InputConnection connection = link.connection;
         String text = operation.text();
         if (text.isEmpty()) {
             // Removes the composing text and ends the composition.
-            connection.commitText("", 1);
-            mTracker.committed(0, now);
+            if (connection.commitText("", 1) && mLink == link) {
+                mTracker.committed(0, now);
+            }
             return;
         }
         int start = operation.selectionStart();
@@ -885,35 +980,63 @@ public final class TextInputService extends InputMethodService {
             spans.setSpan(new BackgroundColorSpan(SELECTED_CLAUSE_COLOR), start, end, flags);
             marked = spans;
         }
-        connection.setComposingText(marked, 1);
+        boolean accepted = connection.setComposingText(marked, 1);
+        if (mLink != link) {
+            return;
+        }
+        if (!accepted) {
+            mComposer = null;
+            mTracker.finished();
+            return;
+        }
         mTracker.composed(text.length(), now);
         int origin = mTracker.composingStart();
         if (start == end && end < text.length() && origin >= 0) {
             // The caret sits inside the composing text. Only absolute offsets can put it there.
-            connection.setSelection(origin + end, origin + end);
-            mTracker.selected(origin + end, origin + end, now);
+            if (connection.setSelection(origin + end, origin + end) && mLink == link) {
+                mTracker.selected(origin + end, origin + end, now);
+            }
+        }
+    }
+
+    // With a suffix the Mac first repeats the mark with its caret at the end.
+    // Do this before the next window types, and ignore that repeat when it arrives.
+    private void endWord(InputConnection connection, Mark mark) {
+        TextInputSession.Operation edit = mark.edit();
+        if (mark.reopened() && edit.selectionStart() == edit.selectionEnd()
+                && edit.selectionEnd() < edit.text().length()) {
+            mRepositioned = mark;
+            int start = mTracker.composingStart();
+            int end = start + edit.text().length();
+            if (start >= 0 && connection.setSelection(end, end)) {
+                mTracker.selected(end, end, SystemClock.uptimeMillis());
+            }
         }
     }
 
     /**
-     * The session that had composing text open has gone, so nothing will finish that text. Left
-     * open, it would be replaced by whatever any session commits next. This makes it ordinary
-     * text, as the Mac does when its window stops being key.
+     * Make the old window's mark ordinary text before the new window replaces it.
+     * The Mac does the same when its window stops being key.
      */
-    private void settle() {
-        mComposer = null;
+    private boolean settle(EditorLink link) {
+        if (mLink != link) {
+            return false;
+        }
         if (mPort == NONE || !mTracker.composing()) {
-            return;
+            mComposer = null;
+            return true;
         }
         try {
-            InputConnection connection = editorConnection();
-            if (connection != null) {
-                connection.finishComposingText();
+            if (link != null && stillEditing(link) && link.connection.finishComposingText()
+                    && mLink == link) {
+                mComposer = null;
+                mTracker.finished();
+                return true;
             }
         } catch (RuntimeException e) {
             Log.w(TAG, "text input could not settle: " + e.getClass().getSimpleName());
         }
-        mTracker.finished();
+        return false;
     }
 
     private void moved(boolean composing) {

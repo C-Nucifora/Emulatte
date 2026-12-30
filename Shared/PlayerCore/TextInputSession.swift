@@ -135,10 +135,11 @@ public final class TextInputSession {
     send(.compose(text: text, selection: selection, replacing: units))
   }
 
-  /// Makes the composing text ordinary text.
+  /// Makes the composing text ordinary text. The next commit can restore
+  /// the remainder of a word that was reopened in the middle.
   @discardableResult
-  public func finishComposing() -> UInt64 {
-    send(.finish)
+  public func finishComposing(restoringSuffix: Bool = false) -> UInt64 {
+    send(.finish(suffix: restoringSuffix))
   }
 
   /// Asks the guest to answer once input has settled after a key, a click or an editor action.

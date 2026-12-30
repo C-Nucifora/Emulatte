@@ -168,13 +168,12 @@ final class TextTyping {
     // The last change to the open text may still be on its way, and then it opens that text in
     // this editor. Whatever is typed next would replace it. An editor without open text does
     // nothing with this.
-    let finish: [TextComposer.Edit] = composer.hasMarkedText ? [.finish] : []
     dropMarkedText()
     if restarted, had {
       // The app changed its own text. It keeps what was being composed as ordinary text.
-      send(finish + composer.abandonMarkedText())
+      send(composer.abandonMarkedText())
     } else {
-      send(finish)
+      if composer.hasMarkedText { send([.finish(suffix: false)]) }
       composer = TextComposer()
       caret = nil
     }
@@ -246,7 +245,7 @@ final class TextTyping {
     composer.displaced(through: sequence)
     guard composer.hasMarkedText, !composing else { return }
     dropMarkedText()
-    send(composer.unmark())
+    send(composer.abandonMarkedText())
     composer.forget()
   }
 
@@ -490,8 +489,8 @@ final class TextTyping {
         }
       case .compose(let text, let selection, let replacing):
         operations.append(.compose(text, selection: selection, replacing: replacing))
-      case .finish:
-        operations.append(.finish)
+      case .finish(let suffix):
+        operations.append(.finish(suffix: suffix))
       case .delete(let units):
         operations.append(.delete(units))
       }
@@ -565,8 +564,8 @@ final class TextTyping {
       return channel.commit(text, replacing: replacing)
     case .compose(let text, let selection, let replacing):
       return channel.compose(text, selection: selection, replacing: replacing)
-    case .finish:
-      return channel.finishComposing()
+    case .finish(let suffix):
+      return channel.finishComposing(restoringSuffix: suffix)
     case .settle:
       return channel.settle()
     case .delete(let units):

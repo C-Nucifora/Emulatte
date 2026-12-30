@@ -269,14 +269,14 @@
     @Test func unmarkingKeepsTheText() {
       let composer = Document()
       _ = composer.mark("ni", selection: range(2, 0), replacing: noRange)
-      #expect(composer.unmark() == [.finish])
+      #expect(composer.unmark() == [.finish(suffix: false)])
       #expect(!composer.hasMarkedText)
       #expect(composer.selectedRange == range(2, 0))
       #expect(composer.unmark().isEmpty)
 
       // With the caret inside, only the part before it stays before the caret.
       _ = composer.mark("hao", selection: range(1, 0), replacing: noRange)
-      #expect(composer.unmark() == [.finish])
+      #expect(composer.unmark() == [.finish(suffix: false)])
       #expect(composer.selectedRange == range(3, 0))
       #expect(composer.substring(in: range(0, 9))?.text == "nih")
     }
@@ -284,7 +284,7 @@
     @Test func anEditorThatStartsOverKeepsTheTextItself() {
       let composer = Document()
       _ = composer.mark("ni", selection: range(2, 0), replacing: noRange)
-      #expect(composer.abandonMarkedText().isEmpty)
+      #expect(composer.abandonMarkedText() == [.finish(suffix: false)])
       #expect(!composer.hasMarkedText)
       #expect(composer.substring(in: range(0, 9))?.text == "ni")
     }
@@ -334,7 +334,8 @@
       _ = composer.mark("pq", selection: range(1, 0), replacing: range(1, 1))
       #expect(
         composer.unmark() == [
-          .compose("pq", selection: 2..<2, replacing: 0), .finish, .commit("cd", replacing: 0),
+          .compose("pq", selection: 2..<2, replacing: 0), .finish(suffix: true),
+          .commit("cd", replacing: 0),
         ])
       #expect(composer.substring(in: range(0, 9))?.text == "apqcd")
     }
@@ -345,12 +346,12 @@
       _ = composer.mark("cd", selection: range(2, 0), replacing: noRange)
       #expect(
         composer.insert("X", replacing: range(0, 1))
-          == [.finish, .commit("Xbcd", replacing: 4)])
+          == [.finish(suffix: false), .commit("Xbcd", replacing: 4)])
       #expect(composer.substring(in: range(0, 9))?.text == "Xbcd")
       _ = composer.mark("e", selection: range(1, 0), replacing: noRange)
       #expect(
         composer.mark("f", selection: range(1, 0), replacing: range(3, 1))
-          == [.finish, .compose("f", selection: 1..<1, replacing: 2)])
+          == [.finish(suffix: false), .compose("f", selection: 1..<1, replacing: 2)])
       #expect(composer.substring(in: range(0, 9))?.text == "Xbcfe")
     }
 
@@ -759,6 +760,29 @@
       typing.displaced(through: 1, composing: false)
       #expect(typing.composer.substring(in: NSRange(location: 0, length: 9))?.text == "cd")
       #expect(discards.values.isEmpty)
+    }
+
+    @Test func onlyTheOriginalFieldReceivesTheRestOfAWord() {
+      for change in ["restart", "moved", "replacement", "unmark"] {
+        typing.editorChanged(notes, restarted: false)
+        typing.insert("abcd", replacing: noRange)
+        typing.mark("pq", selection: NSRange(location: 1, length: 0),
+          replacing: NSRange(location: 1, length: 1))
+        let start = channel.calls.count
+        switch change {
+        case "restart": typing.editorChanged(notes, restarted: true)
+        case "moved": typing.displaced(through: channel.sequence, composing: false)
+        case "replacement": typing.editorChanged(search, restarted: false)
+        default: typing.unmark()
+        }
+        let sent = Array(channel.calls.dropFirst(start))
+        if change == "replacement" {
+          #expect(sent == [.finish])
+        } else {
+          let caret: [RecordingChannel.Call] = change == "unmark" ? [.compose("pq", 2..<2, 0)] : []
+          #expect(sent == caret + [.finishBeforeSuffix, .commit("cd", 0)])
+        }
+      }
     }
 
     @Test func aCompositionEndsOnlyIfAndroidLostItsText() {

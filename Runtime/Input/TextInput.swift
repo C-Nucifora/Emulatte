@@ -22,7 +22,7 @@ public protocol TextInputChannel: AnyObject {
   /// the part of it that the input method has selected.
   func compose(_ text: String, selection: Range<Int>, replacing units: Int) -> UInt64
   /// Makes the composing text ordinary text.
-  func finishComposing() -> UInt64
+  func finishComposing(restoringSuffix: Bool) -> UInt64
   /// Asks the guest to report this as applied once input has settled. It reports a new editor
   /// before that. There is no composing text when this is called.
   func settle() -> UInt64
@@ -43,7 +43,7 @@ public protocol TextInputChannel: AnyObject {
 enum TextOperation: Equatable {
   case commit(String, replacing: Int)
   case compose(String, selection: Range<Int>, replacing: Int)
-  case finish
+  case finish(suffix: Bool)
   case settle
   case delete(Int)
   case action(Int)

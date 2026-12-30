@@ -14,7 +14,7 @@ struct TextComposer {
     /// the caret.
     case commit(String, replacing: Int)
     case compose(String, selection: Range<Int>, replacing: Int)
-    case finish
+    case finish(suffix: Bool)
     case delete(Int)
   }
 
@@ -174,7 +174,8 @@ struct TextComposer {
         edits.append(.compose(text, selection: caret..<caret, replacing: 0))
       }
     }
-    if inAndroid { edits.append(.finish) }
+    // An earlier compose can still arrive after the editor started over.
+    edits.append(.finish(suffix: !tail.isEmpty))
     // With the caret inside the text, only the part before it sits before the caret.
     append(Array(marked[..<caret]))
     if !tail.isEmpty {

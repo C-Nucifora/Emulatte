@@ -27,6 +27,7 @@ final class RecordingChannel: TextInputChannel {
     case commit(String, Int)
     case compose(String, Range<Int>, Int)
     case finish
+    case finishBeforeSuffix
     case delete(Int)
     case action(Int)
     case key(Int, Int)
@@ -47,7 +48,9 @@ final class RecordingChannel: TextInputChannel {
   func compose(_ text: String, selection: Range<Int>, replacing units: Int) -> UInt64 {
     record(.compose(text, selection, units))
   }
-  func finishComposing() -> UInt64 { record(.finish) }
+  func finishComposing(restoringSuffix: Bool) -> UInt64 {
+    record(restoringSuffix ? .finishBeforeSuffix : .finish)
+  }
   func delete(before units: Int) -> UInt64 { record(.delete(units)) }
   func performEditorAction(_ action: Int) -> UInt64 { record(.action(action)) }
   func sendKey(_ keyCode: Int, metaState: Int) -> UInt64 { record(.key(keyCode, metaState)) }

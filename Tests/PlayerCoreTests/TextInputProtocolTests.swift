@@ -28,7 +28,7 @@
           try guest.expectRequest([
             "v": 1, "op": "compose", "seq": 6, "text": "하", "selection": [0, 0], "replace": 1,
           ])
-          try guest.expectRequest(["v": 1, "op": "finish", "seq": 7])
+          try guest.expectRequest(["v": 1, "op": "finish", "seq": 7, "suffix": true])
           try guest.expectRequest(["v": 1, "op": "delete", "seq": 8, "before": 4])
           try guest.expectRequest(["v": 1, "op": "action", "seq": 9, "id": 3])
           try guest.expectRequest(["v": 1, "op": "key", "seq": 10, "code": 66])
@@ -46,7 +46,7 @@
             .compose(text: "ni", selection: 2..<2, replacing: 0),
             .compose(text: "にほんご", selection: 0..<2, replacing: 0),
             .compose(text: "하", selection: 0..<0, replacing: 1),
-            .finish,
+            .finish(suffix: true),
             .delete(before: 4),
             .action(id: 3),
             .key(code: 66, meta: 0),
@@ -78,10 +78,9 @@
       let frame = try #require(try JSONSerialization.jsonObject(with: body) as? NSDictionary)
       #expect(
         frame == ["v": 1, "op": "commit", "seq": 4, "text": "a", "keys": [14, -14], "skipped": 3])
-      // Without keys the frame is as before.
-      let plain = try TextInputOperation.finish.frame(sequence: 5, keys: [], skipped: 0)
+      let plain = try TextInputOperation.finish(suffix: false).frame(sequence: 5, keys: [], skipped: 0)
       let other = try #require(try JSONSerialization.jsonObject(with: plain) as? NSDictionary)
-      #expect(other == ["v": 1, "op": "finish", "seq": 5])
+      #expect(other == ["v": 1, "op": "finish", "seq": 5, "suffix": false])
       let question = try TextInputOperation.settle.frame(sequence: 6, keys: [15], skipped: 0)
       let last = try #require(try JSONSerialization.jsonObject(with: question) as? NSDictionary)
       #expect(last == ["v": 1, "op": "finish", "seq": 6, "settle": true, "keys": [15]])

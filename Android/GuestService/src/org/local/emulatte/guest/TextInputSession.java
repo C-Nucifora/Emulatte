@@ -32,10 +32,11 @@ final class TextInputSession {
      * are empty or zero. {@code keys} are the raw keys the Mac sent before this operation and
      * after its last one, as the engine's key codes, negative for a release. {@code skipped}
      * counts older ones that it left out. {@code settle} asks to be told once input has settled.
+     * A {@code finish} with {@code suffix} restores the end of the word in the next commit.
      */
     record Operation(Kind kind, long seq, String text, int replace,
             int selectionStart, int selectionEnd, int code, int meta, int[] keys, int skipped,
-            boolean settle) {
+            boolean settle, boolean suffix) {
         boolean sendsCommand() {
             return kind == Kind.KEY || kind == Kind.ACTION;
         }
@@ -64,6 +65,9 @@ final class TextInputSession {
     /** How far the reader can count on focus having settled. Written by the main thread. */
     private volatile long mSettled;
     private long mLastCommand;
+    /** A second window can start composing before this one finishes its word. */
+    private Object mMarkedOn;
+    private Object mSuffixOn;
 
     private TextInputSession(int port, Displays displays, FileInputStream in, OutputStream out) {
         mPort = port;
@@ -171,6 +175,25 @@ final class TextInputSession {
         mLastCommand = operation.seq();
     }
 
+    void marked(Object focus) {
+        mMarkedOn = focus;
+    }
+
+    void clearWord() {
+        mMarkedOn = null;
+        mSuffixOn = null;
+    }
+
+    /** Call only for an edit that reached its original field. A finish can keep
+     * one more commit with the word, even if the mark now belongs to someone else. */
+    boolean closesWord(Operation operation, Object focus) {
+        boolean closes = (mMarkedOn == focus || mSuffixOn == focus)
+                && operation.kind() == Kind.COMMIT && operation.replace() == 0;
+        mSuffixOn = operation.suffix() && mMarkedOn == focus ? focus : null;
+        mMarkedOn = null;
+        return closes;
+    }
+
     /** Main thread. The operation goes to the editor now, or is dropped. */
     void taken(Operation operation) {
         mApplied = operation.seq();
@@ -236,7 +259,7 @@ final class TextInputSession {
                 ? (int) count(frame.opt("skipped"), 0, Integer.MAX_VALUE, "skipped") : 0;
         return switch (RequestHandler.requireString(frame, "op")) {
             case "commit" -> new Operation(Kind.COMMIT, seq, text(frame), replace(frame),
-                    0, 0, 0, 0, keys, skipped, false);
+                    0, 0, 0, 0, keys, skipped, false, false);
             case "compose" -> {
                 String composing = text(frame);
                 int start = composing.length();
@@ -248,16 +271,17 @@ final class TextInputSession {
                     throw new RequestException("selection must be an array");
                 }
                 yield new Operation(Kind.COMPOSE, seq, composing, replace(frame),
-                        start, end, 0, 0, keys, skipped, false);
+                        start, end, 0, 0, keys, skipped, false, false);
             }
+            // Older Macs left out suffix. Keep their first plain commit with the finish.
             case "finish" -> new Operation(Kind.FINISH, seq, "", 0, 0, 0, 0, 0, keys, skipped,
-                    settle(frame));
+                    bool(frame, "settle", false), bool(frame, "suffix", true));
             case "delete" -> new Operation(Kind.DELETE, seq, "",
                     (int) count(frame.opt("before"), 1, TextInputRules.MAX_TEXT, "before"),
-                    0, 0, 0, 0, keys, skipped, false);
+                    0, 0, 0, 0, keys, skipped, false, false);
             case "action" -> new Operation(Kind.ACTION, seq, "", 0, 0, 0,
                     (int) count(frame.opt("id"), Integer.MIN_VALUE, Integer.MAX_VALUE, "id"), 0,
-                    keys, skipped, false);
+                    keys, skipped, false, false);
             case "key" -> {
                 long code = RequestHandler.requireInteger(frame, "code");
                 long meta = frame.has("meta") ? RequestHandler.requireInteger(frame, "meta") : 0;
@@ -265,7 +289,7 @@ final class TextInputSession {
                     throw new RequestException("code or meta is not a key");
                 }
                 yield new Operation(Kind.KEY, seq, "", 0, 0, 0, (int) code, (int) meta,
-                        keys, skipped, false);
+                        keys, skipped, false, false);
             }
             default -> throw new RequestException("unknown operation");
         };
@@ -294,14 +318,15 @@ final class TextInputSession {
         return keys;
     }
 
-    private static boolean settle(JSONObject frame) throws RequestException {
-        if (!frame.has("settle")) {
-            return false;
+    private static boolean bool(JSONObject frame, String name, boolean fallback)
+            throws RequestException {
+        if (!frame.has(name)) {
+            return fallback;
         }
-        if (frame.opt("settle") instanceof Boolean settle) {
-            return settle;
+        if (frame.opt(name) instanceof Boolean value) {
+            return value;
         }
-        throw new RequestException("settle must be true or false");
+        throw new RequestException(name + " must be true or false");
     }
 
     /** Unlike other request strings, typed text may be empty. That clears the composing text. */

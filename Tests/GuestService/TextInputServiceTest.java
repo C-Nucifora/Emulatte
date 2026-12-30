@@ -3,6 +3,7 @@ package org.local.emulatte.guest;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.system.Os;
+import android.util.Log;
 import android.view.KeyEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
@@ -48,12 +49,16 @@ final class TextInputServiceTest {
         }
     }
 
+    private enum Refusal { NONE, COMMIT, RESTORE, INTERRUPT }
+
     private static final class Editor implements InputConnection {
         String text = "";
         String marked = "";
         boolean renew = true;
         boolean refuse;
         boolean batch;
+        Refusal refusal = Refusal.NONE;
+        int selection;
         int action;
         int keys;
 
@@ -64,14 +69,26 @@ final class TextInputServiceTest {
         public boolean endBatchEdit() { batch = false; return false; }
         public boolean commitText(CharSequence value, int cursor) {
             check(batch && cursor == 1);
-            if (refuse) return false;
+            if (refuse || refusal == Refusal.COMMIT) return false;
             marked = "";
             text += value;
             return true;
         }
         public boolean setComposingText(CharSequence value, int cursor) {
             check(batch && cursor == 1);
+            if (refusal == Refusal.RESTORE) return false;
+            if (refusal == Refusal.INTERRUPT) throw new IllegalStateException(value.toString());
             marked = value.toString();
+            return true;
+        }
+        public boolean deleteSurroundingText(int before, int after) {
+            check(batch && after == 0 && marked.isEmpty());
+            text = text.substring(0, text.length() - before);
+            return true;
+        }
+        public boolean setSelection(int start, int end) {
+            check(start == end && end <= text.length() + marked.length());
+            selection = end;
             return true;
         }
         public boolean finishComposingText() {
@@ -411,7 +428,7 @@ final class TextInputServiceTest {
         }
     }
 
-    private enum Finish { NONE, PLAIN, AFTER_KEY, SETTLE }
+    private enum Finish { NONE, PLAIN, AFTER_KEY, SETTLE, BEFORE_CLOSE, LATE, THEN_TYPE, ORDINARY }
 
     private void typeAndClose(String mark, String commit) throws Exception {
         typeAndClose(mark, Finish.NONE, commit);
@@ -421,6 +438,15 @@ final class TextInputServiceTest {
             throws Exception {
         FakeMac.Pipe keys = new FakeMac.Pipe();
         int seq = 0;
+        if (finish == Finish.LATE) {
+            // Reopen the word with its caret inside. Unmark repeats it with the caret at the end.
+            String word = mark + commit;
+            Wire.writeReply(keys.output, new JSONObject(Map.of("v", 1, "op", "commit",
+                    "seq", ++seq, "text", word)).toString());
+            Wire.writeReply(keys.output, new JSONObject(Map.of("v", 1, "op", "compose",
+                    "seq", ++seq, "text", mark, "replace", word.length(),
+                    "selection", new JSONArray().put(1).put(1))).toString());
+        }
         if (mark != null) {
             Wire.writeReply(keys.output, new JSONObject(Map.of("v", 1, "op", "compose",
                     "seq", ++seq, "text", mark)).toString());
@@ -433,11 +459,17 @@ final class TextInputServiceTest {
             JSONObject end = new JSONObject(Map.of("v", 1, "op", "finish", "seq", ++seq));
             if (finish == Finish.AFTER_KEY) end.put("keys", new JSONArray().put(30));
             if (finish == Finish.SETTLE) end.put("settle", true);
+            if (finish == Finish.ORDINARY) end.put("suffix", false);
+            if (finish == Finish.THEN_TYPE || finish == Finish.LATE) end.put("suffix", true);
             Wire.writeReply(keys.output, end.toString());
         }
         if (commit != null) {
             Wire.writeReply(keys.output, new JSONObject(Map.of("v", 1, "op", "commit",
                     "seq", ++seq, "text", commit)).toString());
+        }
+        if (finish == Finish.THEN_TYPE) {
+            Wire.writeReply(keys.output, new JSONObject(Map.of("v", 1, "op", "commit",
+                    "seq", ++seq, "text", "!")).toString());
         }
         keys.end();
         try (FakeMac.Input input = new FakeMac.Input(keys)) {
@@ -474,6 +506,11 @@ final class TextInputServiceTest {
     }
 
     private void overlap(boolean composing, Finish finish, String replacement) throws Exception {
+        overlap(composing, finish, replacement, Refusal.NONE);
+    }
+
+    private void overlap(boolean composing, Finish finish, String replacement, Refusal refusal)
+            throws Exception {
         ime.display = ime.displays.getDisplay(0);
         ime.onCreate();
         try {
@@ -492,41 +529,78 @@ final class TextInputServiceTest {
             new Thread(windows).start();
             windows.get(5, TimeUnit.SECONDS);
             Looper.take().run(); // Attach the first window.
+            if (finish == Finish.LATE) Looper.take().run(); // Type the original word.
             Looper.take().run(); // Compose the draft.
+            Runnable reposition = finish == Finish.LATE ? Looper.take() : null;
             Runnable unmark = finish != Finish.NONE ? Looper.take() : null;
             Runnable commit = replacement == null ? null : Looper.take();
+            Runnable more = finish == Finish.THEN_TYPE ? Looper.take() : null;
             Runnable close = Looper.take();
             Looper.take().run(); // Attach the second window.
             Looper.take().run(); // Type before the first window finishes.
             if (composing) Looper.take().run(); // Replace the first mark with a candidate.
+            Runnable closeSecond = Looper.take();
+            if (finish == Finish.LATE) {
+                // The second window has already typed when the first socket sends FINISH.
+                probe.run();
+                Looper.drain();
+                check(first.selection == "draft".length());
+                first.refusal = refusal;
+                reposition.run();
+            }
             if (unmark != null) unmark.run();
-            if (commit != null) commit.run();
-            close.run();
-            probe.run();
+            if (refusal == Refusal.INTERRUPT) {
+                Log.expected = true;
+                try {
+                    commit.run();
+                    check(Log.warnings.equals(List.of("text input failed: IllegalStateException")));
+                } finally {
+                    Log.expected = false;
+                    Log.warnings.clear();
+                }
+            } else if (commit != null) {
+                commit.run();
+            }
+            if (more != null) more.run();
+            if (finish != Finish.BEFORE_CLOSE) close.run();
+            if (finish == Finish.LATE) Looper.take().run(); // Confirm the earlier edits.
+            else probe.run();
             Looper.drain();
-            check(first.marked.equals(composing ? "猫" : ""));
+            if (finish == Finish.BEFORE_CLOSE) close.run();
+            boolean lost = refusal == Refusal.RESTORE || refusal == Refusal.INTERRUPT;
+            check(!first.batch && first.marked.equals(composing && !lost ? "猫" : ""));
             boolean waits = finish == Finish.SETTLE || finish == Finish.AFTER_KEY;
+            String before = composing ? "draft" : "draft猫";
             if (finish == Finish.AFTER_KEY) {
-                check(first.text.equals("draft猫")); // The suffix must still wait.
+                check(first.text.equals(before)); // The suffix must still wait.
                 ime.onKeyDown(29, new KeyEvent(0, 0, KeyEvent.ACTION_DOWN, 29, 0,
                         0, 1, 30, 0, 0));
                 Looper.drain();
             }
-            Looper.take().run(); // The second window closes.
+            if (!waits || !composing) closeSecond.run();
             if (waits) {
                 // A raw key starts its wait after the confirmation already in flight.
                 int replies = TextInputOrder.SETTLES + (finish == Finish.AFTER_KEY ? 1 : 0);
                 for (int i = 0; i < replies; i++) {
-                    check(first.text.equals("draft猫"));
+                    check(first.text.equals(before));
                     Looper.take().run();
                     Looper.drain();
                 }
             }
             Looper.take().run(); // The editor confirms the edits.
             Looper.drain();
+            if (waits && composing) {
+                check(first.marked.equals("猫"));
+                closeSecond.run();
+            }
             String kept = (finish == Finish.NONE ? "" : "draft")
                     + (replacement == null ? "" : replacement);
-            check(first.text.equals(waits ? "draft猫ing" : kept + "猫") && first.marked.isEmpty());
+            boolean typedFirst = (waits || finish == Finish.LATE) && !composing;
+            String expected = typedFirst ? "draft猫ing" : kept + "猫";
+            if (finish == Finish.ORDINARY) expected = "draft猫!";
+            if (refusal == Refusal.COMMIT) expected = "draft猫";
+            if (lost) expected = "drafting";
+            check(first.text.equals(expected + (more == null ? "" : "!")) && first.marked.isEmpty());
         } finally {
             ime.onDestroy();
             Looper.drain();
@@ -540,9 +614,17 @@ final class TextInputServiceTest {
             new TextInputServiceTest().overlap(composing, Finish.PLAIN, null);
             // Unmarking in the middle of a word sends finish, then restores its suffix.
             new TextInputServiceTest().overlap(composing, Finish.PLAIN, "ing");
+            new TextInputServiceTest().overlap(composing, Finish.BEFORE_CLOSE, "ing");
+            new TextInputServiceTest().overlap(composing, Finish.LATE, "ing");
+            new TextInputServiceTest().overlap(composing, Finish.AFTER_KEY, "ing");
+            new TextInputServiceTest().overlap(composing, Finish.SETTLE, "ing");
         }
-        new TextInputServiceTest().overlap(false, Finish.AFTER_KEY, "ing");
-        new TextInputServiceTest().overlap(false, Finish.SETTLE, "ing");
+        // A later commit is ordinary typing. It must stay after the second window's commit.
+        new TextInputServiceTest().overlap(false, Finish.THEN_TYPE, "ing");
+        new TextInputServiceTest().overlap(false, Finish.ORDINARY, "!");
+        for (Refusal refusal : List.of(Refusal.COMMIT, Refusal.RESTORE, Refusal.INTERRUPT)) {
+            new TextInputServiceTest().overlap(true, Finish.LATE, "ing", refusal);
+        }
         new TextInputServiceTest().reopen("é");
         new TextInputServiceTest().reopen("");
         new TextInputServiceTest().reopen(null);

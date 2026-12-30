@@ -9,7 +9,7 @@ enum TextInputOperation: Equatable, Sendable {
   case commit(text: String, replacing: Int)
   /// As `commit`, but the text stays open. `selection` lies within it.
   case compose(text: String, selection: Range<Int>, replacing: Int)
-  case finish
+  case finish(suffix: Bool)
   /// Asks to hear once input has settled. A change of editor that a key, a click or an editor
   /// action caused is reported before the guest answers this.
   case settle
@@ -37,8 +37,9 @@ enum TextInputOperation: Equatable, Sendable {
       let end = text.utf16.count
       body.selection =
         selection == end..<end ? nil : [selection.lowerBound, selection.upperBound]
-    case .finish:
+    case .finish(let suffix):
       body.op = "finish"
+      body.suffix = suffix
     case .settle:
       // An older guest does not know the field, and then this only finishes composing text.
       body.op = "finish"
@@ -65,6 +66,7 @@ enum TextInputOperation: Equatable, Sendable {
     var replace: Int?
     var selection: [Int]?
     var settle: Bool?
+    var suffix: Bool?
     var before: Int?
     var id: Int?
     var code: Int?
