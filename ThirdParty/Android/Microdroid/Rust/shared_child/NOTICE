@@ -1,0 +1,61 @@
+shared_child 1.1.1 in Microdroid
+Android CI build 17174557, aosp_cf_arm64_only_phone-userdebug
+
+com.android.virt.apex
+etc/fs/microdroid.img!/system/bin/authfs_service
+ELF SHA-256
+4311b1dada6651396588a4020e6c8eb83d2c2b2064e4c19c768e85b54f74a759
+
+The executable's .gnu_debugdata names the shared_child::SharedChild
+methods kill, wait and try_wait. The MIT text below also appears in
+the APEX's assets/NOTICE.html.gz under ID 782062f483381c1f7f16b83733cf63a9.
+
+Android projects in manifest_17174557.xml
+
+platform/packages/modules/Virtualization at
+52a278e3355aeffb1bd87e355a17a76a75d228a6
+build/microdroid/Android.bp includes authfs_service. In module-info.json,
+authfs_service depends on libshared_child.rlib-std.
+The service calls SharedChild::spawn in guest/authfs_service/src/authfs.rs.
+
+platform/external/rust/android-crates-io at
+c364c9c79ebd6ab6a82de3af4175ee0a1528649f
+crates/shared_child/Android.bp assigns the MIT licence to libshared_child.
+
+Upstream commit from crates/shared_child/.cargo_vcs_info.json
+b05e69fabfe0a04deb7db5313bb5a627a0cb65f2
+
+https://static.crates.io/crates/shared_child/shared_child-1.1.1.crate
+SHA-256 from crates/shared_child/.cargo-checksum.json
+1e362d9935bc50f019969e2f9ecd66786612daae13e8f277be7bfb66e8bed3f7
+
+crates/shared_child/Cargo.toml.orig (lines 1-6)
+
+[package]
+name = "shared_child"
+version = "1.1.1"
+authors = ["jacko"]
+license = "MIT"
+repository = "https://github.com/oconnor663/shared_child.rs"
+
+crates/shared_child/LICENSE
+
+The MIT License (MIT)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.

@@ -1,0 +1,7 @@
+# Keep the original indentation on line 373 and the spaces on line 504.
+NOTICE -text whitespace=-space-before-tab,-blank-at-eol
+CREDITS -text
+# The author credit and template retain their trailing spaces.
+ERROR-TABLES -text whitespace=-blank-at-eol
+lib/et/com_right.NOTICE -text
+lib/uuid/COPYING -text

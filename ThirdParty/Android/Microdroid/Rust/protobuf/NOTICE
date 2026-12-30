@@ -1,0 +1,51 @@
+Rust protobuf 3.7.2 and protobuf-support 3.7.2 for Microdroid
+Android CI build 17174557, aosp_cf_arm64_only_phone-userdebug
+
+Android packages/modules/Virtualization at
+52a278e3355aeffb1bd87e355a17a76a75d228a6
+
+build/microdroid/Android.bp lists authfs and microdroid_manager.
+guest/authfs/Android.bp and guest/microdroid_manager/Android.bp both
+list libprotobuf. These rules identify source candidates for review.
+
+Android external/rust/android-crates-io at
+c364c9c79ebd6ab6a82de3af4175ee0a1528649f
+
+crates/protobuf/Android.bp lists libprotobuf_support as a dependency
+of libprotobuf. In both crates, LICENSE is a symlink to LICENSE.txt.
+
+The two files share the MIT text below. Android's patch at
+crates/protobuf-support/patches/LICENSE.patch adds the Google
+section. Neither crate contains the directory named in its heading
+at this revision.
+
+crates/protobuf/LICENSE.txt
+crates/protobuf-support/LICENSE.txt
+
+Copyright (c) 2019 Stepan Koltsov
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE
+OR OTHER DEALINGS IN THE SOFTWARE.
+
+-----
+
+The following applies to src/proto/google/
+
+See ThirdParty/Android/Protobuf/LICENSE for Google's BSD-3-Clause
+terms and the note on generated code. Android's addition omits the
+final newline of that file.

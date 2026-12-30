@@ -1,0 +1,113 @@
+ZIP support in Microdroid
+Android CI build 17174557, aosp_cf_arm64_only_phone-userdebug, arm64
+SYSTEM/apex/com.android.virt.apex!/apex_payload.img!/etc/fs/microdroid.img
+
+Executable                     ELF build ID
+system/bin/zipfuse             276d202a62bf773771154a399240d364
+system/bin/microdroid_manager  d25be167f09b4465cc96035ec72dac28
+
+Both executables name zip/src/read.rs, flate2/src/ffi/zlib_rs.rs and
+zlib-rs/src/inflate.rs under external/rust/android-crates-io/crates/.
+The APEX's assets/NOTICE.html.gz contains the zip and zlib-rs licences.
+Its entry for microdroid.img links only to the Android licence.
+
+AOSP projects in manifest_17174557.xml
+platform/packages/modules/Virtualization  52a278e3355aeffb1bd87e355a17a76a75d228a6
+platform/external/rust/android-crates-io  c364c9c79ebd6ab6a82de3af4175ee0a1528649f
+
+Build dependencies in module-info.json (.rlib-std suffix omitted)
+zipfuse -> libzip
+microdroid_manager -> libapexutil_rust -> libzip
+microdroid_manager -> libapkmanifest -> libapkzip -> libzip
+microdroid_manager -> libapkverify -> libapkzip -> libzip
+libzip -> libflate2 -> libzlib_rs
+
+apkdmverity also depends on libapkverify. Its executable lacks the
+three source paths above, so the module list alone cannot confirm
+which ZIP code survived linking.
+
+Soong modules, crate versions and features in crates/<name>/Android.bp
+libzip      zip 0.6.6       deflate-zlib, flate2
+libflate2   flate2 1.1.9    any_impl, any_zlib, zlib-rs
+libzlib_rs  zlib-rs 0.6.6   __internal-api, c-allocator, default, rust-allocator, std
+
+In Cargo, zip's deflate-zlib feature requests flate2/zlib. Soong sets
+libflate2's features separately. With zlib-rs enabled and any_c_zlib
+absent, crates/flate2/src/ffi/mod.rs selects the Rust backend. Both
+executables also name zlib-rs/src/crc32/acle.rs, which credits the
+ARMCRC32 implementation in stock zlib.
+
+For flate2, Android selects the Apache License, Version 2.0. See
+Android/GuestService/LICENSE for the terms. Both executables name
+the following file.
+
+crates/flate2/src/bufreader.rs
+
+// Copyright 2013 The Rust Project Developers. See the COPYRIGHT
+// file at the top-level directory of this distribution and at
+// <https://github.com/rust-lang/rust/blob/HEAD/COPYRIGHT>.
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// https://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+The following texts match the LICENSE files in the published crates
+and the upstream revisions in their .cargo_vcs_info.json files.
+
+zip 0.6.6 (MIT)
+https://github.com/zip-rs/zip/blob/21a20584bc9e05dfa4f3c5b0bc420a1389fae2c3/LICENSE
+zip-0.6.6.crate SHA-256
+760394e246e4c28189f19d488c058bf16f564016aefac5d32bb1f3b51d5e9261
+
+zlib-rs 0.6.6 (Zlib)
+https://github.com/trifectatechfoundation/zlib-rs/blob/9909ff1b97ee1ec775e7337e8de63211afbd78aa/LICENSE
+zlib-rs-0.6.6.crate SHA-256
+b142a20ec14a91d5bc708c1dc21b080c550113d8aa77afa29635673a65dd02c5
+
+crates/zip/LICENSE
+
+The MIT License (MIT)
+
+Copyright (c) 2014 Mathijs van de Nes
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+crates/zlib-rs/LICENSE
+
+(C) 2024 Trifecta Tech Foundation 
+
+This software is provided 'as-is', without any express or implied
+warranty. In no event will the authors be held liable for any damages
+arising from the use of this software.
+
+Permission is granted to anyone to use this software for any purpose,
+including commercial applications, and to alter it and redistribute it
+freely, subject to the following restrictions:
+
+1. The origin of this software must not be misrepresented; you must not
+   claim that you wrote the original software. If you use this software
+   in a product, an acknowledgment in the product documentation would be
+   appreciated but is not required.
+
+2. Altered source versions must be plainly marked as such, and must not be
+   misrepresented as being the original software.
+
+3. This notice may not be removed or altered from any source distribution.

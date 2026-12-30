@@ -1,0 +1,44 @@
+crosvm's Rust FUSE library in Microdroid
+Android CI build 17174557, aosp_cf_arm64_only_phone-userdebug
+
+Microdroid's authfs and zipfuse use libfuse_rust (fuse 0.1.0, BSD-3-Clause).
+These headers cover the seven Rust source files in the crate.
+https://android.googlesource.com/platform/external/crosvm/+/bf4364a7e23ef770fa980db2ba75d2fbb813414d/fuse/src/
+
+fuse/src/filesystem.rs
+fuse/src/fuzzing.rs
+fuse/src/server.rs
+fuse/src/sys.rs
+
+// Copyright 2019 The ChromiumOS Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+fuse/src/lib.rs
+fuse/src/mount.rs
+fuse/src/worker.rs
+
+// Copyright 2020 The ChromiumOS Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+The stock com.android.virt.apex notice lists only the Android entry for
+etc/fs/microdroid.img. The same notice contains the 2017 crosvm licence
+under 4777ca8ce9fd4f089e88af15fce91131. It omits both headers above.
+
+crosvm licence
+https://android.googlesource.com/platform/external/crosvm/+/bf4364a7e23ef770fa980db2ba75d2fbb813414d/LICENSE
+SHA-256 c1d1dea1a52ff09809c990efd95cbcd0dd98f9bd52a58d5c09cfbac218e32511
+
+Android CI target files
+https://ci.android.com/builds/submitted/17174557/aosp_cf_arm64_only_phone-userdebug/1
+aosp_cf_arm64_only_phone-target_files-17174557.zip
+SYSTEM/apex/com.android.virt.apex
+assets/NOTICE.html.gz
+SHA-256 2ce19f8fbad62f85112f5a1a956126c9ed0b25257e1d33ca6de7754f2ce605ae
+
+Android build rules
+https://android.googlesource.com/platform/packages/modules/Virtualization/+/52a278e3355aeffb1bd87e355a17a76a75d228a6/build/microdroid/Android.bp#127
+https://android.googlesource.com/platform/packages/modules/Virtualization/+/52a278e3355aeffb1bd87e355a17a76a75d228a6/guest/authfs/Android.bp#20
+https://android.googlesource.com/platform/packages/modules/Virtualization/+/52a278e3355aeffb1bd87e355a17a76a75d228a6/guest/zipfuse/Android.bp#15
+https://android.googlesource.com/platform/external/crosvm/+/bf4364a7e23ef770fa980db2ba75d2fbb813414d/fuse/Android.bp#44

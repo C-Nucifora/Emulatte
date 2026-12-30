@@ -9,6 +9,12 @@ ThirdParty/Android/FEC/** -text
 ThirdParty/Android/Fonts/Roboto-OFL.txt -text whitespace=-blank-at-eol
 ThirdParty/Android/Kernel/** -text
 ThirdParty/Android/Microdroid/LLVM/NOTICE -text
+ThirdParty/Android/Microdroid/FUSE/NOTICE -text
+ThirdParty/Android/Microdroid/strace/** -text
+ThirdParty/Android/Microdroid/Rust/** -text
+# The first line of the zlib-rs licence ends with one space.
+ThirdParty/Android/Microdroid/Rust/zip/NOTICE whitespace=-blank-at-eol
+ThirdParty/Android/WebView/V8/** -text
 ThirdParty/Android/Terminal/** -text
 ThirdParty/Android/U-Boot/** -text
 ThirdParty/Android/Kernel/LICENSES/exceptions/Linux-syscall-note whitespace=-blank-at-eof
