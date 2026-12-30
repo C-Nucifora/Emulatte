@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 
 import observations as obs
+from transfer_folders import watch_runner_folders
 from updates import check
 from sim.guest import icon
 
@@ -34,7 +35,11 @@ def contents(path, data=None, *, original=False):
     files = list(path.parent.iterdir())
     check(files == ([] if data is None else [path]), f"Unexpected files beside {path}: {files}")
     if data is not None:
-        check(not path.is_symlink() and path.read_bytes() == data, f"Wrong bytes at {path}")
+        check(not path.is_symlink(), f"Unexpected link at {path}")
+        actual = path.read_bytes()
+        digest = hashlib.sha256(actual).hexdigest()
+        check(actual == data and digest == hashlib.sha256(data).hexdigest(),
+              f"Wrong bytes at {path}, SHA-256 {digest}")
     if original:
         check(path.stat().st_mtime_ns == OLD_NS, f"Changed the date of {path}")
 
@@ -56,6 +61,9 @@ def check_import(rows, name, data, *, image):
     receipt = dict(v=1, ok=True, name="Android " + name, size=len(data),
                    sha256=hashlib.sha256(data).hexdigest())
     check(rows == [dict(fileImport=request, receipt=receipt)], f"Wrong import for {name}: {rows}")
+    # Python treats 123.0 and 123 as equal. Android requires a JSON integer.
+    if image:
+        check(type(rows[0]["fileImport"]["modified"]) is int, f"Expected integer milliseconds for {name}")
 
 
 def select_upload(driver, state, current, act, wait):
@@ -208,9 +216,11 @@ def walk(driver, manager, tool, wait, events, guest, env, reads):
         with obs.pressed(tool, "close", manager, "Android System"):
             wait("Back to Sharing after receive", idle)
 
-    send("picture.png", base64.b64decode(icon(48)["png"]), image=True)
-    send("note.txt", NOTE, image=False)
-    for mode in ("save", "existing", "cancel", "occupied", "oversize"):
-        receive(mode)
-    # Leave a second partial file for Stop Android to interrupt.
-    return receive("cancel", stop_android=True)
+    with watch_runner_folders() as verify:
+        send("picture.png", base64.b64decode(icon(48)["png"]), image=True)
+        send("note.txt", NOTE, image=False)
+        for mode in ("save", "existing", "cancel", "occupied", "oversize"):
+            receive(mode)
+            verify()
+        # Leave a second partial file for Stop Android to interrupt.
+        return receive("cancel", stop_android=True)

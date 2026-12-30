@@ -218,7 +218,10 @@ sends Command-Delete.
   repeats a selection. It checks the exact URL AppKit
   reports before pressing **Send**.
   The simulator returns its own names and checksums.
-  Only the picture carries its original date.
+  Only the picture carries its original date, in whole milliseconds.
+  The walk compares the received file’s bytes and SHA-256 with the original.
+  It lists the runner’s Desktop, Documents and Downloads before the transfers,
+  after each receive and on exit. Any new entry fails the walk.
   The driver saves a note from Android, cancels a partial transfer and
   checks that an oversized offer leaves no file. It checks the contents
   and date of an existing file both before saving and when another file
