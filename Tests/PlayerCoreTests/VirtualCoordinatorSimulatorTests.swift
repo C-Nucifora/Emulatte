@@ -124,6 +124,16 @@ struct VirtualCoordinatorSimulatorTests {
         assert not sim.vdm.session.windows and not sim.vdm.session.frames
         assert Counter(sent) == Counter(released), (sent, released)
         assert all(c["op"] != "vdm.replay" for c in commands)
+        # The two launches can race. The control session still assigns consecutive
+        # requests, and each release must match the input that this test pressed.
+        for number, command in enumerate(commands, 1):
+            expected = dict(v=1, request=number)
+            if command["op"] == "vdm.touch":
+                expected.update(pointer=0, x=1, y=1)
+            elif command["op"] == "vdm.key":
+                expected.update(keyCode=29)
+            for field, value in expected.items():
+                assert type(command.get(field)) is int and command[field] == value, (field, command)
         inputs = [(c["window"], c["generation"], c["op"], c.get("action"))
                   for c in commands if c["op"] not in ("vdm.open", "vdm.launch")]
         assert inputs == [
