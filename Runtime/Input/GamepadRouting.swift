@@ -50,15 +50,19 @@ final class GamepadRouting {
     if !pulled(sample.rightTrigger) { held.rightTrigger = 0 }
     if pulled(held.leftTrigger) { report.leftTrigger = 0 }
     if pulled(held.rightTrigger) { report.rightTrigger = 0 }
-    // Every report includes both sticks. Wait for each mapped stick to move
-    // before it starts a touch in the new window.
+    // Ignore jitter smaller than one Android step during handover.
+    // Exact center always releases a stick, even within the zero step.
     if mappedTriggerRelease != nil {
-      if (sample.leftX, sample.leftY) == (held.leftX, held.leftY) {
+      if (held.leftX, held.leftY) != (0, 0), (sample.leftX, sample.leftY) != (0, 0),
+        sample.encodedLeftStick == held.encodedLeftStick
+      {
         (report.leftX, report.leftY) = (0, 0)
       } else {
         (held.leftX, held.leftY) = (0, 0)
       }
-      if (sample.rightX, sample.rightY) == (held.rightX, held.rightY) {
+      if (held.rightX, held.rightY) != (0, 0), (sample.rightX, sample.rightY) != (0, 0),
+        sample.encodedRightStick == held.encodedRightStick
+      {
         (report.rightX, report.rightY) = (0, 0)
       } else {
         (held.rightX, held.rightY) = (0, 0)

@@ -41,6 +41,9 @@ public struct GamepadReport: Equatable, Sendable {
       + " \(Self.encodedTrigger(leftTrigger)) \(Self.encodedTrigger(rightTrigger)) \(x) \(y)"
   }
 
+  package var encodedLeftStick: (Int, Int) { (stick(leftX), stick(leftY)) }
+  package var encodedRightStick: (Int, Int) { (stick(rightX), stick(rightY)) }
+
   private func stick(_ value: Float) -> Int {
     guard value.isFinite else { return 0 }
     let scale: Float = value < 0 ? 32768 : 32767

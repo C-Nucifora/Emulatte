@@ -75,6 +75,57 @@ struct GamepadRoutingTests {
     #expect(mapped == pad)
   }
 
+  @Test(arguments: [true, false], [Float(0.75), -0.75])
+  func heldSticksWaitForAMovementAndroidCanSee(reset: Bool, position: Float) {
+    var mapped = GamepadReport()
+    let routing = GamepadRouting(
+      mappedTriggerRelease: 0.3,
+      redirect: {
+        mapped = $0
+        return true
+      }, post: { #expect($0 == GamepadReport()) })
+    var pad = GamepadReport()
+    pad.leftX = position
+    pad.rightY = -position
+    if reset {
+      routing.reset(holding: pad, mappedTriggerRelease: 0.3)
+    } else {
+      routing.select(pad)
+    }
+
+    pad.leftX = position.nextUp
+    pad.rightY = (-position).nextDown
+    routing.send(pad)
+    #expect(mapped == GamepadReport())
+
+    pad.leftX += 1 / 32768
+    routing.send(pad)
+    #expect(mapped.leftX == pad.leftX && mapped.rightY == 0)
+    // After handover, mapped sticks keep their full precision.
+    pad.leftX = pad.leftX.nextUp
+    pad.rightY -= 1 / 32768
+    routing.send(pad)
+    #expect(mapped == pad)
+  }
+
+  @Test func exactCenterReleasesEvenAQuietStick() {
+    var mapped = GamepadReport()
+    let routing = GamepadRouting(
+      mappedTriggerRelease: 0.3,
+      redirect: {
+        mapped = $0
+        return true
+      }, post: { #expect($0 == GamepadReport()) })
+    var pad = GamepadReport()
+    pad.leftY = 1 / 131072
+    pad.rightX = -pad.leftY
+    routing.select(pad)
+    #expect(mapped == GamepadReport())
+    routing.send(GamepadReport())
+    routing.send(pad)
+    #expect(mapped == pad)
+  }
+
   @Test func rawTriggersRearmWhenTheGuestWouldSeeARelease() {
     var guest: [GamepadReport] = []
     let routing = GamepadRouting(
