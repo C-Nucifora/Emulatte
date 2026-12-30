@@ -70,9 +70,9 @@ public final class ExportGrantService extends Service {
             stop(context);
         } else if (!start(context)) {
             // Keep the previous grants during a retry, unless a new start supersedes it.
-            Selection previousSelection = sSelection;
+            Selection refused = sSelection;
             MAIN.post(() -> {
-                if (sSelection == previousSelection && !ACTIVE.isEmpty() && !start(context)) {
+                if (sSelection == refused && !ACTIVE.isEmpty() && !start(context)) {
                     deliveryFailed(context);
                 }
             });
@@ -82,8 +82,11 @@ public final class ExportGrantService extends Service {
     private static void deliveryFailed(Context context) {
         // Another export can already have a Mac save panel open. Restore its
         // grants without the failed selections. Only retry a smaller set.
-        boolean removed = ACTIVE.keySet().removeIf(ExportPickerActivity.Request::reject);
-        if (removed && !ACTIVE.isEmpty() && start(context)) return;
+        var removed = new LinkedHashSet<>(ACTIVE.values());
+        ACTIVE.keySet().removeIf(ExportPickerActivity.Request::reject);
+        // Rejecting a duplicate choice doesn't remove the confirmed export's URI.
+        removed.removeAll(ACTIVE.values());
+        if (!removed.isEmpty() && !ACTIVE.isEmpty() && start(context)) return;
         // Even the confirmed set couldn't be delivered. Drop stale grants.
         ACTIVE.clear();
         stop(context);
@@ -111,10 +114,12 @@ public final class ExportGrantService extends Service {
     }
 
     private static boolean start(Context context) {
-        Selection selection = new Selection(context);
-        if (!send(context, selection.id)) return false;
+        // The set of files changed. Even a refused start supersedes the old timeout
+        // and callbacks, which could otherwise run before the posted retry.
         if (sSelection != null) MAIN.removeCallbacks(sSelection);
+        Selection selection = new Selection(context);
         sSelection = selection;
+        if (!send(context, selection.id)) return false;
         MAIN.postDelayed(selection, DELIVERY_MILLIS);
         return true;
     }

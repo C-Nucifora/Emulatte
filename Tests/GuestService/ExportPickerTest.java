@@ -8,6 +8,7 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
+import android.os.Handler;
 import android.os.Looper;
 
 import java.util.ArrayDeque;
@@ -509,6 +510,49 @@ final class ExportPickerTest {
         context.expect();
     }
 
+    private void cancelledAtDeadline(boolean duringRetry) throws Exception {
+        chooseFile();
+        ExportPickerTest other = new ExportPickerTest();
+        other.select(other.activity, OTHER);
+        context.install();
+        if (duringRetry) {
+            Looper.advance(5_000);
+            context.install();
+        }
+        // Closing B starts a refresh just before the old A+B deadline. Android refuses
+        // the refresh, so its posted retry runs after any timer still on the queue.
+        context.failures = 1;
+        new Handler(Looper.getMainLooper()).post(mainCallback(other.request::close));
+        Looper.advance(5_000);
+        check(other.task.removed && context.pending.size() == 1);
+        context.deliver();
+        Looper.advance(60_000);
+        context.expect(FILE);
+        mainCallback(request::close).run();
+        context.expect();
+    }
+
+    private void duplicateDoesNotRenewFailedRefresh() throws Exception {
+        chooseFile();
+        ExportPickerTest other = new ExportPickerTest();
+        other.select(other.activity, OTHER);
+        context.deliver();
+        mainCallback(other.request::close).run();
+        context.install();
+        Looper.advance(5_000);
+        context.install();
+        ExportPickerTest duplicate = new ExportPickerTest();
+        duplicate.select(duplicate.activity);
+        check(!duplicate.result.isDone() && context.pending.isEmpty());
+        // Rejecting a second choice of FILE cannot shrink the set of files to refresh.
+        Looper.advance(5_000);
+        duplicate.expectRejection();
+        context.expect();
+        mainCallback(duplicate.request::close).run();
+        mainCallback(request::close).run();
+        context.expect();
+    }
+
     private void retryRefresh() throws Exception {
         chooseFile();
         ExportPickerTest next = new ExportPickerTest();
@@ -607,6 +651,9 @@ final class ExportPickerTest {
         new ExportPickerTest().closedPanelBeforeRefreshCleanup();
         new ExportPickerTest().duplicateDuringRefresh(false);
         new ExportPickerTest().duplicateDuringRefresh(true);
+        new ExportPickerTest().cancelledAtDeadline(false);
+        new ExportPickerTest().cancelledAtDeadline(true);
+        new ExportPickerTest().duplicateDoesNotRenewFailedRefresh();
         new ExportPickerTest().retryRefresh();
         new ExportPickerTest().retryStop(false);
         new ExportPickerTest().retryStop(true);
