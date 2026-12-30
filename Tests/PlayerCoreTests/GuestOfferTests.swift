@@ -1,4 +1,5 @@
 #if os(macOS)
+  import EngineClient
   import Foundation
   import Synchronization
   import Testing
@@ -134,6 +135,77 @@
         let file = folder.appending(path: "note.txt")
         try Data().write(to: file)
         #expect(throws: PlayerError.self) { try GuestOffer.validate([file, folder]) }
+      }
+    }
+
+    @Test(arguments: [false, true])
+    func aFailedDropNamesTheFileAndCountsOnlyConfirmedImports(missing: Bool) async throws {
+      try await withTemporaryFolder { folder in
+        let urls = ["one.txt", "two.txt", "three.txt"].map { folder.appending(path: $0) }
+        for url in urls { try Data(url.lastPathComponent.utf8).write(to: url) }
+        let (one, other) = try OwnedDescriptor.socketPair()
+        let calls = Mutex<[String]>([])
+        let manager = LauncherConnection(
+          one,
+          onRequest: { request, reply in
+            let call: String
+            switch request {
+            case .importFile: call = "import"
+            case .cancelDrop: call = "cancel"
+            case .deliver(text: nil): call = "deliver"
+            default: return reply(.refused(.failed))
+            }
+            let number = calls.withLock {
+              $0.append(call)
+              return $0.count
+            }
+            reply(call == "import" && number == 2 ? .refused(.failed) : .done)
+          }, onEnd: { _ in })
+        defer { manager.close() }
+        let link = ManagerLink(other) { _ in }
+        defer { link.close() }
+        let session = GuestOfferSession(guest: GuestClient(runtime: folder), link: link)
+        let reason = missing
+          ? "Emulatte couldn’t find “\u{2068}two.txt\u{2069}” on this Mac."
+          : "Emulatte couldn’t verify the copy of “\u{2068}two.txt\u{2069}”."
+        await expectError(PlayerError(reason + " Android confirmed saving 1 of 3 files.")) {
+          try await bounded {
+            try await session.send(.files(urls), package: "com.example.notes", port: 3) { index, _ in
+              // Remove it after validation and the first confirmation.
+              if missing && index == 2 { try? FileManager.default.removeItem(at: urls[1]) }
+            }
+          }
+        }
+        // The next drop must start after the manager has discarded the first one.
+        try await bounded {
+          try await session.send(.files([urls[2]]), package: "com.example.notes", port: 3)
+        }
+        let before = missing ? ["import"] : ["import", "import"]
+        #expect(calls.withLock { $0 } == before + ["cancel", "import", "deliver"])
+      }
+    }
+
+    @Test(arguments: [false, true])
+    func anInterruptedImportDoesNotPromiseAllFilesAreInDownloads(locked: Bool) async throws {
+      try await withTemporaryFolder { folder in
+        let first = folder.appending(path: "one.txt")
+        let second = folder.appending(path: "two\n\u{202E}new.txt")
+        for file in [first, second] { try Data().write(to: file) }
+        let session = GuestOfferSession(guest: GuestClient(runtime: folder))
+        let name = "“\u{2068}two new.txt\u{2069}”"
+        let reason = locked
+          ? "Unlock Android System to copy \(name)."
+          : "Emulatte couldn’t copy \(name). The file ended before its declared size."
+        await expectError(PlayerError(reason + " Android confirmed saving 1 of 2 files.")) {
+          try await session.send(
+            .files([first, second]), package: "com.example.notes", port: 3,
+            progress: { _, _ in },
+            importFile: { url in
+              if url == first { return "one.txt" }
+              if locked { throw GuestError.locked }
+              throw PlayerError("The file ended before its declared size.")
+            })
+        }
       }
     }
 

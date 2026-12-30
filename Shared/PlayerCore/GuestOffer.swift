@@ -88,7 +88,9 @@ public actor GuestOfferSession {
           for (index, url) in urls.enumerated() {
             await progress(index + 1, url.lastPathComponent)
             try Task.checkCancellation()
-            try await link.request(.importFile(try GuestFiles.open(url)))
+            try await copy(url, after: index, of: urls.count) { file in
+              try await link.request(.importFile(try GuestFiles.open(file)))
+            }
           }
           try Task.checkCancellation()
           try await link.request(.deliver(text: nil))
@@ -100,6 +102,36 @@ public actor GuestOfferSession {
       } onCancel: {
         link.post(.cancelDrop) { _ in }
       }
+    }
+  }
+
+  /// A file can disappear after validation. The manager also reports a short
+  /// read as a failed import, without saying whether Android saved a copy.
+  private func copy<Value: Sendable>(
+    _ url: URL, after saved: Int, of total: Int, using send: @Sendable (URL) async throws -> Value
+  ) async throws -> Value {
+    do {
+      return try await send(url)
+    } catch {
+      try Task.checkCancellation()
+      let name = InstanceText.isolatedFileName(url.lastPathComponent)
+      let reason: String
+      switch error {
+      case let failure as POSIXError where failure.code == .ENOENT:
+        reason = "Emulatte couldn’t find “\(name)” on this Mac."
+      case EngineError.connectionRefused(let code) where code == LinkRefusal.failed.rawValue:
+        reason = "Emulatte couldn’t verify the copy of “\(name)”."
+      case GuestError.locked:
+        // A lock during import doesn't imply all the files are in Downloads.
+        reason = "Unlock Android System to copy “\(name)”."
+      case let failure as PlayerError:
+        reason = "Emulatte couldn’t copy “\(name)”. \(failure.message)"
+      case GuestError.rejected:
+        reason = "Emulatte couldn’t copy “\(name)”. \(error.localizedDescription)"
+      default: throw error
+      }
+      let progress = saved > 0 ? " Android confirmed saving \(saved) of \(total) files." : ""
+      throw PlayerError(reason + progress)
     }
   }
 
@@ -123,7 +155,8 @@ public actor GuestOfferSession {
         try Task.checkCancellation()
         await progress(names.count + 1, url.lastPathComponent)
         try Task.checkCancellation()
-        names.append(try await importFile(url))
+        let name = try await copy(url, after: names.count, of: urls.count, using: importFile)
+        names.append(name)
       }
       offeredFiles = names
     }
