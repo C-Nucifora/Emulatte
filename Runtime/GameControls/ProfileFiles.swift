@@ -52,11 +52,18 @@ package struct ProfileFiles: Sendable {
     var draft: ProfileStore.OpenedProfile?
     var problems: [String] = []
     do {
-      saved = try await Self.perform { try profiles.profile(for: package) }
+      saved = try await Self.perform { try profiles.editorProfile(for: package) }
       if let saved, saved.origin == .user { savedFile = .saved(saved.profile) }
+    } catch let damage as ProfileStore.Damage {
+      savedFile = damage.state
+      if case .unsupportedVersion(let version) = damage.error, version > ControlProfile.currentVersion {
+        problems.append(damage.localizedDescription)
+      } else {
+        problems.append("\(damage.localizedDescription) Saving replaces the damaged profile.")
+      }
     } catch {
-      savedFile = .damaged
-      problems.append("\(error.localizedDescription) Saving replaces a damaged profile.")
+      savedFile = .unavailable
+      problems.append("Could not read the saved controls. \(error.localizedDescription)")
     }
     do {
       draft = try await Self.perform { try drafts.openProfile(for: package) }
@@ -94,8 +101,12 @@ package struct ProfileFiles: Sendable {
     try await perform { try ProfileStore.read(from: url) }
   }
 
-  package static func write(_ profile: ControlProfile, to url: URL) async throws {
-    try await perform { try ProfileStore.write(profile, to: url) }
+  package func export(_ profile: ControlProfile, to url: URL) async throws {
+    try await Self.perform {
+      try drafts.checkExport(for: package, to: url)
+      try profiles.checkExport(for: package, to: url)
+      try ProfileStore.write(profile, to: url)
+    }
   }
 
   private static func perform<T: Sendable>(

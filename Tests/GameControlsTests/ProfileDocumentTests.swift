@@ -158,6 +158,44 @@ struct ProfileDocumentTests {
     }
   }
 
+  @Test(arguments: [true, false])
+  func repairRequiresTheSameDamagedFile(atomic: Bool) async throws {
+    defer { remove() }
+    try await bounded { @MainActor in
+      try await files.save(saved)
+      let url = root.appending(path: "\(package).json")
+      try Data("first".utf8).write(to: url)
+      let document = await open()
+      document.history.change(to: edited)
+      let other = Data("later".utf8)
+      try other.write(to: url, options: atomic ? .atomic : [])
+      document.save { _ in Issue.record("Overwrote a different damaged file") }
+      let accepted = await document.pending?.value
+      #expect(accepted == false && document.hasUnsavedChanges)
+      #expect(try Data(contentsOf: url) == other)
+    }
+  }
+
+  @Test(arguments: [true, false])
+  func exportingAfterAConflictLeavesTheSavedFileAlone(removed: Bool) async throws {
+    defer { remove() }
+    try await bounded { @MainActor in
+      try await files.save(saved)
+      let document = await open()
+      document.history.change(to: edited)
+      let store = ProfileStore(folder: root)
+      let other = ControlProfile(name: "Other")
+      if removed { try store.delete(for: package) } else { try store.save(other, for: package) }
+      document.save { _ in Issue.record("Saved over a conflict") }
+      let saved = await document.pending?.value
+      #expect(saved == false)
+      document.exportProfile(to: root.appending(path: "\(package).json"))
+      let exported = await document.pending?.value
+      #expect(exported == false && document.hasUnsavedChanges)
+      #expect(try store.userProfile(for: package) == (removed ? nil : other))
+    }
+  }
+
   @Test func aLaterEditDoesNotGetMarkedSavedOrLostAtShutdown() async throws {
     defer { remove() }
     try await bounded { @MainActor in

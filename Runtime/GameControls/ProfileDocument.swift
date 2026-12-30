@@ -70,7 +70,7 @@ package final class ProfileDocument {
 
   package func exportProfile(to url: URL) {
     let profile = history.current
-    perform { try await ProfileFiles.write(profile, to: url) }
+    perform { [files] in try await files.export(profile, to: url) }
   }
 
   /// Android stopped. Finish a pending user decision before deciding what is

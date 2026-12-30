@@ -14,12 +14,15 @@ public enum ProfileStoreError: Error, Equatable, LocalizedError {
   case missing(String)
   case alreadyExists(String)
   case changed
+  case exportToProfile
 
   public var errorDescription: String? {
     switch self {
     case .badPackage(let package): "\"\(package)\" is not an Android package name."
     case .missing(let package): "There is no game controls profile for \(package)."
     case .alreadyExists(let package): "\(package) already has a game controls profile."
+    case .exportToProfile:
+      "Choose another folder. This file is reserved for game controls or a draft."
     case .changed:
       "The saved controls changed. Export your edits to keep them, then close and reopen the editor."
     }
@@ -127,10 +130,15 @@ public struct ProfileStore: Sendable {
 
   /// The saved profile, else the bundled one, else nil.
   public func profile(for package: String) throws -> ResolvedProfile? {
-    if let profile = try userProfile(for: package) {
-      return ResolvedProfile(profile: profile, origin: .user)
+    do { return try editorProfile(for: package) }
+    catch let damage as Damage { throw damage.error }
+  }
+
+  package func editorProfile(for package: String) throws -> ResolvedProfile? {
+    try withFile(for: package, writing: false) { url, exists in
+      if exists { return ResolvedProfile(profile: try Self.inspect(at: url).profile, origin: .user) }
+      return bundled[package].map { ResolvedProfile(profile: $0, origin: .preset) }
     }
-    return bundled[package].map { ResolvedProfile(profile: $0, origin: .preset) }
   }
 
   /// Replaces the saved profile in one step. A file from a newer version of the
@@ -143,7 +151,16 @@ public struct ProfileStore: Sendable {
   package enum FileState: Equatable, Sendable {
     case missing
     case saved(ControlProfile)
-    case damaged
+    case damaged(Data)
+    case oversized(dev_t, ino_t, off_t, Int, Int)
+    case unavailable
+  }
+
+  /// Only an editor that saw this damage can authorize a repair.
+  package struct Damage: LocalizedError {
+    let error: ProfileError
+    package let state: FileState
+    package var errorDescription: String? { error.errorDescription }
   }
 
   package func save(
@@ -156,16 +173,14 @@ public struct ProfileStore: Sendable {
         guard replacing else { throw ProfileStoreError.alreadyExists(package) }
         do {
           // Check the editor's copy under the same lock as the write.
-          let current = try Self.read(from: url)
+          let current = try Self.inspect(at: url).profile
           if let expected, expected != .saved(current), current != profile {
             throw ProfileStoreError.changed
           }
-        } catch ProfileError.unsupportedVersion(let version)
-          where version > ControlProfile.currentVersion
-        {
-          throw ProfileError.unsupportedVersion(version)
-        } catch is ProfileError {
-          if let expected, expected != .damaged { throw ProfileStoreError.changed }
+        } catch let damage as Damage {
+          if case .unsupportedVersion(let version) = damage.error,
+            version > ControlProfile.currentVersion { throw damage.error }
+          if let expected, expected != damage.state { throw ProfileStoreError.changed }
           try beforeRepair?(url, package)
         }
       } else if let expected, expected != .missing {
@@ -205,7 +220,29 @@ public struct ProfileStore: Sendable {
     guard let resolved = try profile(for: package) else {
       throw ProfileStoreError.missing(package)
     }
+    try checkExport(for: package, to: url)
     try Self.write(resolved.profile, to: url)
+  }
+
+  /// Export must not bypass the editor's save and draft checks. A backup
+  /// with the suggested name is fine outside the managed folder.
+  package func checkExport(for package: String, to url: URL) throws {
+    let name = url.lastPathComponent.drop(while: { $0 == "~" }).lowercased()
+    guard name.hasSuffix(".json"), Self.isPackageName(String(name.dropLast(5))) else { return }
+    var storage = stat()
+    guard stat(folder.path, &storage) == 0 else {
+      if errno == ENOENT { return }
+      throw Self.systemError()
+    }
+    var destination = stat()
+    guard stat(url.deletingLastPathComponent().path, &destination) == 0 else {
+      throw Self.systemError()
+    }
+    guard storage.st_dev == destination.st_dev, storage.st_ino == destination.st_ino else { return }
+    // Also protect the original name after another editor removed the file.
+    if name == package.lowercased() + ".json" || FileManager.default.fileExists(atPath: url.path) {
+      throw ProfileStoreError.exportToProfile
+    }
   }
 
   /// Reads and validates one profile file.
@@ -214,6 +251,11 @@ public struct ProfileStore: Sendable {
   }
 
   private static func openProfile(at url: URL) throws -> OpenedProfile {
+    do { return try inspect(at: url) }
+    catch let damage as Damage { throw damage.error }
+  }
+
+  private static func inspect(at url: URL) throws -> OpenedProfile {
     // A pipe would wait for a writer, and a device or a huge file would fill
     // memory. Ask about the open file, so that nothing can swap it meanwhile.
     let fd = open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
@@ -222,10 +264,18 @@ public struct ProfileStore: Sendable {
     var status = stat()
     guard fstat(fd, &status) == 0 else { throw systemError() }
     guard status.st_mode & S_IFMT == S_IFREG, status.st_size <= ControlLimits.fileBytes else {
-      throw ProfileError.tooLarge
+      // Do not read an oversized file or a device just to identify it.
+      #if canImport(Darwin)
+        let changed = status.st_ctimespec
+      #else
+        let changed = status.st_ctim
+      #endif
+      throw Damage(error: .tooLarge, state: .oversized(
+        status.st_dev, status.st_ino, status.st_size, changed.tv_sec, changed.tv_nsec))
     }
     let data = try file.read(upToCount: ControlLimits.fileBytes + 1) ?? Data()
-    return OpenedProfile(profile: try ControlProfile.load(from: data), file: file)
+    do { return OpenedProfile(profile: try ControlProfile.load(from: data), file: file) }
+    catch { throw Damage(error: error, state: .damaged(data)) }
   }
 
   /// Writes one profile file in one step.
