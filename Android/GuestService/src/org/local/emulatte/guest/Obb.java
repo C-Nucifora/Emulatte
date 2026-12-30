@@ -10,6 +10,8 @@ import android.os.SystemClock;
 import android.os.storage.StorageManager;
 import android.system.ErrnoException;
 import android.system.Os;
+import android.system.OsConstants;
+import android.system.StructStat;
 import android.util.JsonWriter;
 import android.util.Log;
 
@@ -78,12 +80,26 @@ final class Obb {
         json.name("updated").value(expansion.owner().updated());
         json.name("files").beginArray();
         ObbFiles.list(expansion.path(), (name, size) -> json.beginObject()
-                .name("name").value(name).name("size").value(size).endObject());
+                .name("name").value(name).name("size").value(size)
+                .name("allocated").value(allocated(expansion.path().resolve(name), size))
+                .endObject());
         json.endArray();
         // The directory may not exist yet. Its parent does and is on the same disk.
         Path root = expansion.path().getParent();
         json.name("free").value(ObbFiles.room(root, reserve(context, root)));
         return () -> expansion.verify(context);
+    }
+
+    private static long allocated(Path file, long size) {
+        try {
+            StructStat stat = Os.lstat(file.toString());
+            if (OsConstants.S_ISREG(stat.st_mode) && stat.st_size == size) {
+                return ObbFiles.replacementCredit(size, stat.st_blocks, stat.st_nlink);
+            }
+        } catch (ErrnoException ignored) {
+            // The file may have disappeared since the listing.
+        }
+        return 0;
     }
 
     static void remove(Context context, JSONObject request) throws RequestException, IOException {

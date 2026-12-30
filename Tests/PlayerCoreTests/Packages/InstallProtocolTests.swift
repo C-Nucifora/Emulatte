@@ -237,7 +237,7 @@
         ],
         beforeInstall: sameVersion,
         listing: """
-          {"v":1,"ok":true,"files":[{"name":"old.obb","size":5},{"name":"main.obb","size":1}]}
+          {"v":1,"ok":true,"files":[{"name":"old.obb","size":5,"allocated":0},{"name":"main.obb","size":1}]}
           """,
         imports: [
           { guest in
@@ -422,7 +422,30 @@
       }
     }
 
-    @Test func countsTheSpaceThatReplacedGameDataGivesBack() async throws {
+    @Test(arguments: [0, 512])
+    func sparseGameDataCannotMakeTheNextFileFit(allocated: Int) async throws {
+      try await withGame(
+        files: [
+          ZipFile("Android/obb/\(playerPackage)/main.obb", Data(count: 4)),
+          ZipFile("Android/obb/\(playerPackage)/patch.obb", Data(count: 513)),
+        ],
+        listing: """
+          {"v":1,"ok":true,"files":[{"name":"main.obb","size":524288,"allocated":\(allocated)}],"free":4}
+          """, imports: []
+      ) { client, archive in
+        do {
+          try await client.install(archive)
+          Issue.record("Expected the game data not to fit.")
+        } catch let failure as GameDataFailure {
+          #expect(failure.reason == .insufficientSpace(free: 4, needed: 517))
+          #expect(failure.confirmed == 0)
+          #expect(failure.file == nil)
+        }
+      }
+    }
+
+    @Test(arguments: ["", #","allocated":5"#])
+    func countsTheSpaceThatReplacedGameDataGivesBack(allocation: String) async throws {
       func receive(_ name: String, _ size: Int) -> @Sendable (GuestConnection) throws -> Void {
         { guest in
           try guest.expectRequest([
@@ -437,7 +460,7 @@
           ZipFile("Android/obb/\(playerPackage)/main.obb", Data(count: 4)),
           ZipFile("Android/obb/\(playerPackage)/patch.obb", Data(count: 5)),
         ],
-        listing: #"{"v":1,"ok":true,"files":[{"name":"main.obb","size":5}],"free":4}"#,
+        listing: #"{"v":1,"ok":true,"files":[{"name":"main.obb","size":5\#(allocation)}],"free":4}"#,
         imports: [receive("main.obb", 4), receive("patch.obb", 5)]
       ) { client, archive in try await client.install(archive) }
     }
@@ -611,6 +634,10 @@
             try guest.reply(#"{"v":1,"ok":true}"#)
           case 1:
             try guest.expectRequest(["v": 1, "op": "obb.list", "package": playerPackage])
+            if imports.isEmpty {
+              // An unexpected upload should fail to connect, not wait for an absent reader.
+              try FileManager.default.removeItem(at: folder.appending(path: "vsock.sock"))
+            }
             try guest.reply(listing)
           default:
             try imports[step - 2](guest)

@@ -4,6 +4,8 @@ import Foundation
 public struct GuestObbFile: Decodable, Hashable, Sendable {
   public let name: String
   public let size: UInt64
+  /// Older guests report only the logical length.
+  let allocated: UInt64?
 }
 
 extension GuestClient {
@@ -36,9 +38,9 @@ extension GuestClient {
       if let version, version != summary.versionCode { throw GuestError.gameDataChanged }
       lastUpdate = updated
       // Another archive can have left a file with this name and size and different contents.
-      let present = Set(existing.filter { earlier?.copied.contains($0.name) == true })
+      let present = Dictionary(existing.map { ($0.name, $0.size) }, uniquingKeysWith: min)
       let pending = summary.obbFiles.filter { file in
-        !present.contains(GuestObbFile(name: file.name, size: file.size))
+        earlier?.copied.contains(file.name) != true || present[file.name] != file.size
       }
       copied = Set(summary.obbFiles.map(\.name)).subtracting(pending.map(\.name))
       if let free { try Self.requireRoom(for: pending, replacing: existing, free: free) }
@@ -91,7 +93,9 @@ extension GuestClient {
   private static func requireRoom(
     for files: [OBBFile], replacing existing: [GuestObbFile], free: UInt64
   ) throws {
-    let old = Dictionary(existing.map { ($0.name, $0.size) }, uniquingKeysWith: min)
+    // A sparse file can give back much less space than its length suggests.
+    let old = Dictionary(
+      existing.map { ($0.name, min($0.size, $0.allocated ?? $0.size)) }, uniquingKeysWith: min)
     var room = free
     for file in files {
       guard file.size <= room else {

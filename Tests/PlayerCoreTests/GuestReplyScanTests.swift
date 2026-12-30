@@ -31,6 +31,13 @@ struct GuestReplyScanTests {
     #expect(throws: JSONScan.Failure.tooLarge) { try GuestReplyScan.check(image(word + "x")) }
   }
 
+  @Test func fullGameDataListIncludesAllocation() throws {
+    let file = #"{"name":"main.obb","size":1024,"allocated":512}"#
+    let items = Array(repeating: file, count: 16_384).joined(separator: ",")
+    let reply = #"{"v":1,"ok":true,"files":[\#(items)],"free":0,"versionCode":7,"updated":1}"#
+    try GuestReplyScan.check(Data(reply.utf8), operation: "obb.list")
+  }
+
   @Test(arguments: ["list", "app.info", "obb.list", "displays", "image.info", "install"])
   func unknownValuesUseTheOperationBudget(_ operation: String) throws {
     let count = GuestReplyScan.budget(operation)

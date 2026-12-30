@@ -13,7 +13,7 @@ enum GuestReplyScan {
   static func budget(_ operation: String) -> Int {
     switch operation {
     case "list": 16_384 * 8 + 16
-    case "obb.list": 16_384 * 3 + 16
+    case "obb.list": 16_384 * 4 + 16
     case "app.info": 4_096 * 6 + 32
     case "displays": 64 * 8 + 16
     default: 256 + 16

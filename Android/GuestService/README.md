@@ -162,7 +162,7 @@ Do not half-close a connection during an operation. The guest treats it as a dis
 | `app.settings` | `package`, `display`, optional `page` | none |
 | `app.clear.request` | `package`, `display` | none. A person finishes it in Android. |
 | `settings.open` | `page`, `display` | none |
-| `obb.list` | `package` | `files` as `{name, size}`, `free`, optional `versionCode` and `updated` |
+| `obb.list` | `package` | `files` as `{name, size, allocated?}`, `free`, optional `versionCode` and `updated` |
 | `obb.import` | `package`, `name`, `size`, optional `versionCode` and `updated`, then raw bytes | none |
 | `obb.remove` | `package`, `name` | none |
 | `clipboard.get` | none | `text` |
@@ -526,7 +526,9 @@ Android 17 makes these checks:
 
 `obb.list` takes `package`. It returns `files`, an array of regular `.obb` files directly in `Android/obb/<package>/`. Each entry has a `name` and a 64-bit byte `size`. A missing package directory gives an empty array. The guest skips links, subdirectories and unfinished transfers. It deletes temporary files that no running transfer owns, which a restart can leave behind. Import does the same before it checks the free space.
 
-`free` is the number of bytes that new files may use: the usable space less Android's own low storage mark, and never below zero. That mark is 5% of the disk or 500 MB, whichever is less. The Mac compares it with all the files it is about to send, so that a set that cannot fit is refused before the first one.
+`free` counts the usable bytes above Android's low storage mark. It never falls below zero. Android defaults to 5% of the volume, capped at 500 MiB.
+
+The Mac checks the set before sending the first file. The new file must fit alongside the old one. For the next file, the Mac counts the space the old file could free. The guest reports this in `allocated` as the smaller of the file's length and its block count times 512 bytes. It reports zero if another hard link exists or it can't confirm the allocation. Older guests omit `allocated`, so the Mac uses the length as an estimate. An open file can keep its blocks after replacement. Android checks the available space again before each copy.
 
 ### Import an expansion file
 

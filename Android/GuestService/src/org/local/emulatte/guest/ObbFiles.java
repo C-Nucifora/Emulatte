@@ -121,6 +121,14 @@ final class ObbFiles {
         return Math.max(0, directory.toFile().getUsableSpace() - reserve);
     }
 
+    /** st_blocks counts 512-byte units even on a filesystem with larger blocks. */
+    static long replacementCredit(long size, long blocks, long links) {
+        if (links != 1 || blocks <= 0) {
+            return 0;
+        }
+        return blocks > size / 512 ? size : blocks * 512;
+    }
+
     /**
      * A restart or a crash stops a transfer before it can delete its temporary file. Only this
      * service makes these names, so one that no transfer owns is left over.

@@ -16,7 +16,7 @@
         },
         test: { client in
           let files = try await client.listObb(package: "org.example.game")
-          #expect(files == [GuestObbFile(name: "main.obb", size: 5_368_709_120)])
+          #expect(files == [GuestObbFile(name: "main.obb", size: 5_368_709_120, allocated: nil)])
         })
       try await withGuest(
         script: { guest in

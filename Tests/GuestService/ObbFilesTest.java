@@ -31,6 +31,13 @@ final class ObbFilesTest {
         }
         System.out.println("ok   OBB names and packages");
 
+        check(ObbFiles.replacementCredit(524_288, 1, 1) == 512);
+        check(ObbFiles.replacementCredit(524_288, 0, 1) == 0);
+        check(ObbFiles.replacementCredit(524_288, 1024, 2) == 0);
+        check(ObbFiles.replacementCredit(7, 8, 1) == 7);
+        check(ObbFiles.replacementCredit(Long.MAX_VALUE, Long.MAX_VALUE, 1) == Long.MAX_VALUE);
+        System.out.println("ok   OBB replacement credits only allocated bytes without other links");
+
         Files.writeString(target, "old");
         ObbFiles.receive(target, bytes(), 3, 0, ALLOW, () -> {
             try {

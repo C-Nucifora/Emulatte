@@ -93,7 +93,7 @@
     },
     "obb.list": {
       "request": {"package": "string"},
-      "reply": {"files": [{"name": "string", "size": "integer"}], "free": "integer", "versionCode?": "integer", "updated?": "integer"},
+      "reply": {"files": [{"name": "string", "size": "integer", "allocated?": "integer"}], "free": "integer", "versionCode?": "integer", "updated?": "integer"},
       "codes": ["locked", "not_installed", "refused", "unavailable", "app_changed"],
       "lock": "unlocked"
     },
