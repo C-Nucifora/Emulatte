@@ -34,6 +34,22 @@ struct VirtualKeyPressesTests {
     #expect(send(.keyUp, mac) == [])
   }
 
+  @Test(arguments: [
+    (123, 115, 122), (124, 119, 123), (126, 116, 92), (125, 121, 93), (51, 117, 112),
+  ] as [(UInt16, UInt16, Int)])
+  mutating func releasingFnCanChangeTheKeyUp(plain: UInt16, mapped: UInt16, android: Int) {
+    #expect(send(.flagsChanged(isDown: true), 63, function: true) == [])
+    #expect(send(.keyDown(isRepeat: false), mapped, function: true) == [.down(android)])
+    #expect(send(.flagsChanged(isDown: false), 63) == [])
+    #expect(send(.keyDown(isRepeat: true), plain) == [])
+    #expect(send(.keyUp, plain) == [.up(android)])
+    #expect(send(.keyUp, mapped) == [])
+    // A dedicated navigation key still needs its own release.
+    #expect(send(.keyDown(isRepeat: false), mapped) == [.down(android)])
+    #expect(send(.keyUp, plain) == [])
+    #expect(send(.keyUp, mapped) == [.up(android)])
+  }
+
   @Test mutating func commandTakesPriorityOverFnNavigation() {
     #expect(send(.keyDown(isRepeat: false), 115, command: true, function: true) == [])
     #expect(send(.keyUp, 115, function: true) == [])

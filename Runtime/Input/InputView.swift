@@ -344,14 +344,13 @@ public final class InputView: NSView, NSMenuItemValidation {
   }
 
   private func releaseTyping() {
-    typing.textKeys = []
     passwordKeys.reset()
     releaseHeldInput()
   }
 
   private func releaseHeldInput() {
     shortcutKey = nil
-    releaseKeys()
+    releaseKeys(includingTextKeys: true)
     setModifiers([])
     setCapsLock(false)
     // The releases above must not wait behind text that Android may never acknowledge.
@@ -505,9 +504,10 @@ public final class InputView: NSView, NSMenuItemValidation {
 
   public override func keyDown(with event: NSEvent) {
     guard canType() else { return }
-    guard let event = KeyMap.keyPress(event, excluding: gameKeys()) else { return }
-    // An older press still waiting for its editor carries its own modifier state.
-    inOrder { $0.syncModifiers(with: event) }
+    // The game may have released a modifier by the time the editor answers.
+    let taken = gameKeys()
+    guard let event = KeyMap.keyPress(event, excluding: taken) else { return }
+    inOrder { $0.syncModifiers(with: event, excluding: taken) }
     guard !event.modifierFlags.contains(.command) else { return super.keyDown(with: event) }
     if typeText(with: event) { return }
     if !sendKey(with: event) { super.keyDown(with: event) }
@@ -516,7 +516,8 @@ public final class InputView: NSView, NSMenuItemValidation {
   /// A press that waited to hear which editor has input.
   private func replay(_ event: NSEvent) {
     guard isInputEnabled else { return }
-    syncModifiers(with: event)
+    // KeyMap.keyPress already removed the game's modifiers at arrival.
+    syncModifiers(with: event, excluding: [])
     if !typeText(with: event) { _ = sendKey(with: event) }
   }
 
@@ -617,16 +618,23 @@ public final class InputView: NSView, NSMenuItemValidation {
   }
 
   public override func keyUp(with event: NSEvent) {
-    if typing.hold(waits: false, { [weak self] in self?.keyUp(with: event) }) { return }
-    if shortcutKey == event.keyCode || !event.modifierFlags.contains(.command) { shortcutKey = nil }
-    typing.textKeys.remove(event.keyCode)
-    if let code = KeyMap.code(for: event.keyCode) {
+    let flags = KeyMap.inputFlags(event.modifierFlags, excluding: gameKeys())
+    inOrder { $0.releaseKey(event.keyCode, flags: flags) }
+  }
+
+  private func releaseKey(_ keyCode: UInt16, flags: NSEvent.ModifierFlags) {
+    if shortcutKey == keyCode || !flags.contains(.command) { shortcutKey = nil }
+    typing.textKeys.remove(keyCode)
+    if let code = KeyMap.code(for: keyCode) {
       wordKeysDown.remove(code)
       if keysDown.remove(code) != nil { send(code, isDown: false) }
     }
-    // A key up can reveal a missed modifier release. Its press may belong
-    // to another window, so never start a modifier from it.
-    let flags = KeyMap.inputFlags(event.modifierFlags, excluding: gameKeys())
+    releaseMissingModifiers(flags)
+  }
+
+  // A key up or a system shortcut can reveal a missed modifier release
+  // without owning any new modifiers.
+  private func releaseMissingModifiers(_ flags: NSEvent.ModifierFlags) {
     let stillDown = KeyMap.modifiers(in: flags, bothIfUnspecified: true)
     setModifiers(modifiersDown.intersection(stillDown))
     if !flags.contains(.capsLock) { setCapsLock(false) }
@@ -634,46 +642,53 @@ public final class InputView: NSView, NSMenuItemValidation {
 
   public override func flagsChanged(with event: NSEvent) {
     guard isInputEnabled, hasTypingFocus, window?.isKeyWindow == true else { return }
-    inOrder { $0.syncModifiers(with: event) }
+    let taken = gameKeys()
+    inOrder { $0.syncModifiers(with: event, excluding: taken) }
   }
 
   public override func performKeyEquivalent(with event: NSEvent) -> Bool {
     guard event.type == .keyDown, event.modifierFlags.contains(.command),
-      window?.isKeyWindow == true, window?.firstResponder === self,
-      let shortcut = KeyMap.shortcut(for: event)
+      window?.isKeyWindow == true, window?.firstResponder === self
     else { return super.performKeyEquivalent(with: event) }
-    guard canType() else { return true }
+    let shortcut = KeyMap.shortcut(for: event)
+    if shortcut != nil, !canType() { return true }
+    let taken = gameKeys()
     inOrder { view in
-      guard !event.isARepeat || view.shortcutKey == event.keyCode else { return }
+      guard let shortcut, !event.isARepeat || view.shortcutKey == event.keyCode else {
+        // Command can swallow key ups even when AppKit takes the shortcut.
+        if !event.isARepeat { view.shortcutKey = nil }
+        view.releaseKeys(includingTextKeys: true)
+        view.releaseMissingModifiers(KeyMap.inputFlags(event.modifierFlags, excluding: taken))
+        return
+      }
       view.shortcutKey = event.keyCode
       view.typing.interrupt()
-      view.syncModifiers(with: event)
+      view.syncModifiers(with: event, excluding: taken)
       // Pressed and released at once: AppKit sends no key up while Command is held.
       if let modifier = shortcut.modifier { view.send(modifier, isDown: true) }
       view.tap(shortcut.code)
       if let modifier = shortcut.modifier { view.send(modifier, isDown: false) }
     }
-    return true
+    return shortcut != nil || super.performKeyEquivalent(with: event)
   }
 
   /// Every key event carries the full modifier state, which corrects changes
   /// made while another window had the keyboard.
-  private func syncModifiers(with event: NSEvent) {
-    // Navigation keys set the Function flag themselves, even without Fn. Only
-    // an event from the Fn key shows that it was released.
-    if event.type == .flagsChanged, event.keyCode == KeyMap.macFunctionKey,
-      !event.modifierFlags.contains(.function)
-    {
-      // A remapped key may be released with a different key code after Fn.
-      wordKeysDown.subtract(KeyMap.functionRemaps)
-      for code in keysDown.intersection(KeyMap.functionRemaps) {
+  private func syncModifiers(with event: NSEvent, excluding taken: Set<UInt16>) {
+    // Pressing or releasing Fn can change the code of the eventual key up.
+    // Navigation keys set the Function flag themselves, so check the physical key.
+    if event.type == .flagsChanged, event.keyCode == KeyMap.macFunctionKey {
+      let affected = event.modifierFlags.contains(.function)
+        ? KeyMap.functionSources : KeyMap.functionRemaps
+      wordKeysDown.subtract(affected)
+      for code in keysDown.intersection(affected) {
         keysDown.remove(code)
         send(code, isDown: false)
       }
     }
     // The key up of a key still held now would never arrive.
     if event.modifierFlags.contains(.command) {
-      releaseKeys()
+      releaseKeys(includingTextKeys: event.type == .keyDown || event.type == .flagsChanged)
     } else {
       shortcutKey = nil
     }
@@ -685,7 +700,7 @@ public final class InputView: NSView, NSMenuItemValidation {
         keysDown.contains(code) || wordKeysDown.contains(code)
       else { return }
     }
-    let flags = KeyMap.inputFlags(event.modifierFlags, excluding: gameKeys())
+    let flags = KeyMap.inputFlags(event.modifierFlags, excluding: taken)
     setModifiers(KeyMap.modifiers(in: flags))
     setCapsLock(event.modifierFlags.contains(.capsLock))
   }
@@ -704,7 +719,8 @@ public final class InputView: NSView, NSMenuItemValidation {
     tap(KeyMap.capsLock)
   }
 
-  private func releaseKeys() {
+  private func releaseKeys(includingTextKeys: Bool = false) {
+    if includingTextKeys { typing.textKeys = [] }
     for code in keysDown { send(code, isDown: false) }
     keysDown = []
     wordKeysDown = []
@@ -774,7 +790,8 @@ public final class InputView: NSView, NSMenuItemValidation {
     }
     guard videoRect.contains(point), let contact = mapping.contact(id: 1, at: point) else { return }
     liftPointer()
-    inOrder { $0.syncModifiers(with: event) }
+    let taken = gameKeys()
+    inOrder { $0.syncModifiers(with: event, excluding: taken) }
     guard canStartTouch else { return }
     clickedContent = true
     lastClick = point

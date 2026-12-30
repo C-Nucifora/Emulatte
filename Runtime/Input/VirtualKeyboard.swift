@@ -3,11 +3,13 @@
 package enum VirtualKeyboard {
   /// AppKit reports these codes for Fn with the arrows or Delete on a compact keyboard.
   package static func navigationRemap(_ code: UInt16) -> Bool {
-    switch code {
-    case 0x73, 0x77, 0x74, 0x79, 0x75: true
-    default: false
-    }
+    navigationSources[code] != nil
   }
+
+  // Home, End, Page Up, Page Down and Forward Delete back to their physical keys.
+  static let navigationSources: [UInt16: UInt16] = [
+    0x73: 0x7B, 0x77: 0x7C, 0x74: 0x7E, 0x79: 0x7D, 0x75: 0x33,
+  ]
 
   /// Leave Command combinations and system shortcuts to AppKit before calling.
   /// Send each modifier as its own press and release.

@@ -105,6 +105,7 @@ enum KeyMap {
 
   /// AppKit reports Fn through a modifier change at this Mac key code.
   static let macFunctionKey = UInt16(kVK_Function)
+  static let functionSources: Set<UInt16> = [backspace, 103, 105, 106, 108]
   static let functionRemaps: Set<UInt16> = [home, end, 104, 109, 111]
   static let wordEditing: Set<UInt16> = [backspace, 105, 106, 111]
 

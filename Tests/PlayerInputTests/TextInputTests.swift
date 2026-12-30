@@ -1887,13 +1887,103 @@
     /// keyboard layout does not matter.
     private func press(
       _ keyCode: Int, _ characters: String, _ flags: NSEvent.ModifierFlags = [],
-      isRepeat: Bool = false
+      isRepeat: Bool = false, type: NSEvent.EventType = .keyDown
     ) throws -> NSEvent {
       try #require(
         NSEvent.keyEvent(
-          with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0,
+          with: type, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0,
           context: nil, characters: characters, charactersIgnoringModifiers: characters,
           isARepeat: isRepeat, keyCode: UInt16(keyCode)))
+    }
+
+    private func keyboardWindow() throws -> (KeyWindow, Recorder<KeyGate.Key>) {
+      let window = KeyWindow(
+        contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: true)
+      window.isReleasedWhenClosed = false
+      window.contentView = view
+      try #require(window.makeFirstResponder(view))
+      view.clickedContent = true
+      let keys = Recorder<KeyGate.Key>()
+      view.typing.postKey = { keys.values.append($0) }
+      return (window, keys)
+    }
+
+    @Test(arguments: [
+      (kVK_LeftArrow, kVK_Home, 105), (kVK_RightArrow, kVK_End, 106),
+      (kVK_UpArrow, kVK_PageUp, 103), (kVK_DownArrow, kVK_PageDown, 108),
+      (kVK_Delete, kVK_ForwardDelete, 14),
+    ])
+    func pressingFnCanChangeTheCodeOfAKeyUp(key: Int, remap: Int, code: Int) throws {
+      let (window, keys) = try keyboardWindow()
+      defer { window.contentView = nil }
+      view.keyDown(with: try press(key, ""))
+      view.flagsChanged(with: try press(kVK_Function, "", .function, type: .flagsChanged))
+      view.keyDown(with: try press(remap, "", .function, isRepeat: true))
+      view.keyUp(with: try press(remap, "", .function, type: .keyUp))
+      view.flagsChanged(with: try press(kVK_Function, "", type: .flagsChanged))
+      #expect(keys.values == [
+        .init(code: UInt16(code), isDown: true), .init(code: UInt16(code), isDown: false),
+      ])
+    }
+
+    @Test(arguments: [false, true])
+    func aCommandEquivalentCanBeTheFirstSignOfCommand(system: Bool) throws {
+      let (window, keys) = try keyboardWindow()
+      defer { window.contentView = nil }
+      view.keyDown(with: try press(kVK_Delete, "\u{7F}", .shift))
+      // No Command flagsChanged or Delete up reached the view.
+      let event = try system
+        ? press(kVK_ANSI_F, "f", [.command, .control])
+        : press(kVK_Delete, "\u{7F}", .command, isRepeat: true)
+      _ = view.performKeyEquivalent(with: event)
+      view.flagsChanged(with: try press(kVK_Command, "", type: .flagsChanged))
+      #expect(keys.values == [
+        .init(code: 42, isDown: true), .init(code: 14, isDown: true),
+        .init(code: 14, isDown: false), .init(code: 42, isDown: false),
+      ])
+    }
+
+    @Test(arguments: [true, false])
+    func aShortcutEndsOwnershipOfATextRepeat(menu: Bool) throws {
+      let (window, keys) = try keyboardWindow()
+      defer { window.contentView = nil }
+      // The text system took A. AppKit can swallow its release during a shortcut.
+      view.typing.textKeys.insert(UInt16(kVK_ANSI_A))
+      if menu {
+        NotificationCenter.default.post(
+          name: NSMenu.didBeginTrackingNotification, object: NSMenu(title: "Edit"))
+      } else {
+        view.flagsChanged(with: try press(kVK_Command, "", .command, type: .flagsChanged))
+        view.flagsChanged(with: try press(kVK_Command, "", type: .flagsChanged))
+      }
+      view.keyDown(with: try press(kVK_ANSI_A, "A", .shift, isRepeat: true))
+      #expect(view.typing.textKeys.isEmpty)
+      #expect(keys.values.isEmpty)
+    }
+
+    @Test func aDelayedShortcutKeepsTheGamesShiftOutOfAndroid() throws {
+      let (window, keys) = try keyboardWindow()
+      defer { window.contentView = nil }
+      view.gameKeys = { [UInt16(kVK_Shift)] }
+      focusEditor()
+      let tab = try press(kVK_Tab, "\t")
+      #expect(view.sendKey(with: tab))
+      view.keyUp(with: try press(kVK_Tab, "\t", type: .keyUp))
+      // Keep later events behind a press waiting for Tab's new editor.
+      try #require(view.typing.hold(waits: true) {})
+      let flags: NSEvent.ModifierFlags = [.shift, .command]
+      view.flagsChanged(with: try press(kVK_Command, "", flags, type: .flagsChanged))
+      let shortcut = try press(kVK_LeftArrow, "\u{F702}", flags)
+      #expect(view.performKeyEquivalent(with: shortcut))
+      view.flagsChanged(with: try press(kVK_Command, "", .shift, type: .flagsChanged))
+      view.gameKeys = { [] }
+      view.flagsChanged(with: try press(kVK_Shift, "", type: .flagsChanged))
+      #expect(keys.values.count == 2)
+      inputSettles()
+      #expect(keys.values == [
+        .init(code: 15, isDown: true), .init(code: 15, isDown: false),
+        .init(code: 102, isDown: true), .init(code: 102, isDown: false),
+      ])
     }
 
     @Test(arguments: [false, true])

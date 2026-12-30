@@ -12,7 +12,8 @@ package struct VirtualKeyPresses {
     case up(Int)
   }
 
-  private var held: Set<Int> = []
+  /// Android code to physical Mac key. Releasing Fn can change the key up.
+  private var held: [Int: UInt16] = [:]
   private var capsLock: Bool?
 
   package init() {}
@@ -29,7 +30,7 @@ package struct VirtualKeyPresses {
     // AppKit can swallow key ups during a shortcut. Finish earlier presses now.
     if command || (function && !VirtualKeyboard.navigationRemap(keyCode)) {
       defer { held.removeAll() }
-      return held.sorted().map(Key.up)
+      return held.keys.sorted().map(Key.up)
     }
     guard let code = VirtualKeyboard.androidKeyCode(for: keyCode) else { return [] }
     let modifier = (0x38...0x3E).contains(keyCode)  // Shift, Caps Lock, Option and Control
@@ -52,7 +53,14 @@ package struct VirtualKeyPresses {
       }
       down = isDown
     }
-    if down { return held.insert(code).inserted ? [.down(code)] : [] }
-    return held.remove(code) != nil ? [.up(code)] : []
+    if down {
+      guard held[code] == nil else { return [] }
+      held[code] = function ? VirtualKeyboard.navigationSources[keyCode] ?? keyCode : keyCode
+      return [.down(code)]
+    }
+    if held.removeValue(forKey: code) != nil { return [.up(code)] }
+    guard let mapped = held.first(where: { $0.value == keyCode })?.key else { return [] }
+    held[mapped] = nil
+    return [.up(mapped)]
   }
 }
