@@ -93,6 +93,31 @@ final class FolderAccess {
     let finish: (Reply) -> Previous?
   }
 
+  /// Rename and swap both change ctime. Watch the original file for writes
+  /// across that step, even if the writer restores its size and date.
+  private struct WriteWatch {
+    private let queue: FileHandle
+
+    init?(_ file: FileHandle) {
+      guard let queue = try? FolderAccess.file(kqueue()),
+        fcntl(queue.fileDescriptor, F_SETFD, FD_CLOEXEC) == 0
+      else { return nil }
+      var change = kevent64_s()
+      change.ident = UInt64(file.fileDescriptor)
+      change.filter = Int16(EVFILT_VNODE)
+      change.flags = UInt16(EV_ADD | EV_ONESHOT)
+      change.fflags = UInt32(NOTE_WRITE | NOTE_EXTEND)
+      guard kevent64(queue.fileDescriptor, &change, 1, nil, 0, 0, nil) == 0 else { return nil }
+      self.queue = queue
+    }
+
+    var unchanged: Bool {
+      var event = kevent64_s()
+      let flags = UInt32(KEVENT_FLAG_IMMEDIATE)
+      return kevent64(queue.fileDescriptor, nil, 0, &event, 1, flags, nil) == 0
+    }
+  }
+
   /// The new contents of a file that Android is replacing. Until they are complete,
   /// only Android sees them, through every handle and entry of that file. Only the
   /// owner can write them. Another writer would lose its edits if the owner gave up.
@@ -137,7 +162,7 @@ final class FolderAccess {
     /// A swap left the old file under the draft's name. A plain rename unlinked
     /// it, so only the open descriptor can recover a lost reply or a late edit.
     func finish(
-      _ reply: Replacement.Reply, replaced: FileHandle?, atPublication: Darwin.stat?
+      _ reply: Replacement.Reply, replaced: FileHandle, swapped: Bool, atPublication: Darwin.stat?
     ) -> Replacement.Previous? {
       // A swap or unlink can change ctime. Compare it only across the wait
       // for Android's reply. Keep the file if we couldn't take that reading.
@@ -146,7 +171,7 @@ final class FolderAccess {
         return !matches(info) || !Self.unchanged(info, since: atPublication)
       }
 
-      if let replaced {
+      if !swapped {
         guard let source = try? FolderAccess.status(replaced),
           Identity(source) == Identity(original)
         else { return nil }
@@ -155,16 +180,26 @@ final class FolderAccess {
         return .init(url: copyOriginal(replaced, source: source), edited: edited)
       }
 
-      // Never offer or delete an unrelated file at the same path.
-      var found = Darwin.stat()
-      guard lstat(url.path, &found) == 0, Identity(found) == Identity(original) else { return nil }
+      // From here on, cleanup must never retry deleting the old file on its own.
       canDiscard = false
+      guard let found = try? FolderAccess.status(at: AT_FDCWD, name: url.path) else {
+        // The directory can become inaccessible. Use the descriptor to report
+        // the old file's location, never to authorise deleting it by name.
+        guard let info = try? FolderAccess.status(replaced), info.st_nlink == 1,
+          Identity(info) == Identity(original), (try? FolderAccess.path(replaced)) == url.path
+        else { return nil }
+        return .init(url: url, edited: hasEdits(info))
+      }
+      guard Identity(found) == Identity(original) else { return nil }
       if reply == .delivered, !hasEdits(found) {
         if unlink(url.path) == 0 {
           rmdir(folder.path)
           return nil
         }
-        guard lstat(url.path, &found) == 0, Identity(found) == Identity(original) else { return nil }
+        guard let remaining = try? FolderAccess.status(at: AT_FDCWD, name: url.path),
+          Identity(remaining) == Identity(original)
+        else { return nil }
+        return .init(url: url, edited: hasEdits(remaining))
       }
       return .init(url: url, edited: hasEdits(found))
     }
@@ -176,9 +211,9 @@ final class FolderAccess {
       let copied =
         fcopyfile(replaced.fileDescriptor, fd, nil, copyfile_flags_t(COPYFILE_ALL)) == 0
         && fsync(fd) == 0
-      var copy = Darwin.stat()
-      var found = Darwin.stat()
-      guard fstat(fd, &copy) == 0, lstat(url.path, &found) == 0, Identity(copy) == Identity(found)
+      guard let copy = try? FolderAccess.status(fd),
+        let found = try? FolderAccess.status(at: AT_FDCWD, name: url.path),
+        Identity(copy) == Identity(found)
       else { return nil }
       guard copied, copy.st_size == source.st_size,
         let after = try? FolderAccess.status(replaced), Self.unchanged(after, since: source)
@@ -193,8 +228,7 @@ final class FolderAccess {
     /// Also takes away the old contents, which are here after a publication.
     deinit {
       guard canDiscard else { return }
-      var info = Darwin.stat()
-      if lstat(url.path, &info) == 0,
+      if let info = try? FolderAccess.status(at: AT_FDCWD, name: url.path),
         matches(info) || (try? FolderAccess.status(file)).map(Identity.init) == Identity(info)
       {
         unlink(url.path)
@@ -212,17 +246,20 @@ final class FolderAccess {
   private var drafts: [String: Draft] = [:]
   private let maximumHandles: Int
   private let maximumNodes: Int
-  private let swap: (String, Int32, String) -> Bool
+  private let rename: (String, Int32, String, Bool) -> Bool
   let root: Entry
+
+  static func renameFile(_ source: String, _ folder: Int32, _ name: String, swap: Bool) -> Bool {
+    if swap { return renameatx_np(AT_FDCWD, source, folder, name, UInt32(RENAME_SWAP)) == 0 }
+    return renameat(AT_FDCWD, source, folder, name) == 0
+  }
 
   init(
     folder: URL, maximumHandles: Int = GuestLimits.folderHandles,
     maximumNodes: Int = GuestLimits.folderNodes,
-    swap: @escaping (String, Int32, String) -> Bool = { source, folder, name in
-      renameatx_np(AT_FDCWD, source, folder, name, UInt32(RENAME_SWAP)) == 0
-    }
+    rename: @escaping (String, Int32, String, Bool) -> Bool = FolderAccess.renameFile
   ) throws {
-    self.swap = swap
+    self.rename = rename
     self.maximumHandles = maximumHandles
     self.maximumNodes = maximumNodes
     guard folder.isFileURL, !folder.path.utf8.contains(0) else { throw POSIXError(.EINVAL) }
@@ -244,7 +281,8 @@ final class FolderAccess {
     let info = try Self.status(draft.file)
     return Entry(
       id: entry.id, name: entry.name, directory: false, size: info.st_size,
-      modified: Int64(info.st_mtimespec.tv_sec) * 1000 + Int64(info.st_mtimespec.tv_nsec / 1_000_000),
+      modified: Int64(info.st_mtimespec.tv_sec) * 1000
+        + Int64(info.st_mtimespec.tv_nsec / 1_000_000),
       writable: entry.writable)
   }
 
@@ -463,29 +501,35 @@ final class FolderAccess {
     let (original, entry) = try resolve(id, flags: O_RDONLY)
     guard entry.writable else { throw POSIXError(.EACCES) }
     let name = node.url.lastPathComponent
+    let writes = WriteWatch(original)
     guard try draft.canReplace(Self.status(at: folder.fileDescriptor, name: name)) else {
       throw POSIXError(.ESTALE)
     }
     let info = try Self.status(draft.file)
-    var ready = Darwin.stat()
-    guard lstat(draft.url.path, &ready) == 0, Identity(ready) == Identity(info) else {
+    func draftInPlace() -> Bool {
+      guard let ready = try? Self.status(at: AT_FDCWD, name: draft.url.path) else { return false }
+      return Identity(ready) == Identity(info)
+    }
+    guard draftInPlace() else {
       draft.canDiscard = false
       throw POSIXError(.ESTALE)
     }
     let atPublication: Darwin.stat?
-    let swapped = swap(draft.url.path, folder.fileDescriptor, name)
+    let swapped = rename(draft.url.path, folder.fileDescriptor, name, true)
     if swapped {
       // Whatever was there is in the draft's folder now. A program on the Mac may
       // have put something else there a moment ago, which is not Android's to replace.
-      var replaced = Darwin.stat()
-      guard lstat(draft.url.path, &replaced) == 0, draft.matches(replaced) else {
+      guard let replaced = try? Self.status(at: AT_FDCWD, name: draft.url.path),
+        draft.matches(replaced)
+      else {
         // A failed rollback leaves somebody else's file in the replacement
         // folder. Never remove it, or swap away another intervening edit.
         draft.canDiscard = false
         if let current = try? Self.status(at: folder.fileDescriptor, name: name),
-          Identity(current) == Identity(info), swap(draft.url.path, folder.fileDescriptor, name)
+          Identity(current) == Identity(info),
+          rename(draft.url.path, folder.fileDescriptor, name, true)
         {
-          draft.canDiscard = lstat(draft.url.path, &ready) == 0 && Identity(ready) == Identity(info)
+          draft.canDiscard = draftInPlace()
         }
         throw POSIXError(.ESTALE)
       }
@@ -494,10 +538,10 @@ final class FolderAccess {
       // A Mac save could have finished while the volume rejected the swap.
       // Plain rename has no atomic compare, so check again just before it.
       guard errno == ENOTSUP || errno == EINVAL else { throw Self.error() }
-      guard lstat(draft.url.path, &ready) == 0, Identity(ready) == Identity(info),
+      guard draftInPlace(),
         try draft.canReplace(Self.status(at: folder.fileDescriptor, name: name))
       else { throw POSIXError(.ESTALE) }
-      guard renameat(AT_FDCWD, draft.url.path, folder.fileDescriptor, name) == 0 else {
+      guard rename(draft.url.path, folder.fileDescriptor, name, false) else {
         throw Self.error()
       }
       atPublication = try? Self.status(original)
@@ -506,9 +550,9 @@ final class FolderAccess {
     ids[node] = nil
     ids[published] = id
     nodes[id] = published
-    let replaced = swapped ? nil : original
+    let baseline = writes?.unchanged == true ? atPublication : nil
     return Replacement(file: node.url) {
-      draft.finish($0, replaced: replaced, atPublication: atPublication)
+      draft.finish($0, replaced: original, swapped: swapped, atPublication: baseline)
     }
   }
 
@@ -768,14 +812,18 @@ final class FolderAccess {
   }
 
   private static func status(_ file: FileHandle) throws -> Darwin.stat {
+    try status(file.fileDescriptor)
+  }
+
+  private static func status(_ fd: Int32) throws -> Darwin.stat {
     var info = Darwin.stat()
-    guard fstat(file.fileDescriptor, &info) == 0 else { throw error() }
+    _ = try io { Int(fstat(fd, &info)) }
     return info
   }
 
   private static func status(at fd: Int32, name: String) throws -> Darwin.stat {
     var info = Darwin.stat()
-    guard fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else { throw error() }
+    _ = try io { Int(fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW)) }
     return info
   }
 
