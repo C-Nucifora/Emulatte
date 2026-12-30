@@ -46,7 +46,8 @@ File export and folder access use Android's file picker.
 | Component | Access | Purpose |
 | --- | --- | --- |
 | `GuestApplication` | persistent | Starts both vsock listeners. |
-| `ExportPickerActivity` | not exported | Temporary, translucent activity that runs one export's file picker and holds its read grant. |
+| `ExportPickerActivity` | not exported | Temporary, translucent activity that opens the file picker for one export. |
+| `ExportGrantService` | not exported | Keeps the selected documents readable while their exports are open. |
 | `UninstallPromptActivity` | not exported | Temporary, translucent activity that holds one uninstall confirmation, so closing the connection can remove it. |
 | `MacFolderProvider` | exported, requires `MANAGE_DOCUMENTS`, grants URI permissions | Shows the shared Mac folder through the Storage Access Framework. |
 | `A11yBridge` | not exported, requires `BIND_ACCESSIBILITY_SERVICE` | Accessibility service. Off except while `a11y.connect` is open. |
@@ -677,7 +678,7 @@ The picker and the Mac's save panel have no deadline. Android can discard the wa
 
 After selection, a private service takes temporary read access to the chosen document. The picker closes before the guest offers a filename. Removing the picker task no longer ends access while the Mac save panel is open. The guest opens the document only after `file.accept`.
 
-Two exports of the same document share read access once Android confirms the grant for that URI. Either save panel can close first. The service keeps access until the last export of that document closes.
+Two exports of the same document share one read grant. If Android is still confirming access to that URI, both selections wait for the same callback. The second selection doesn't restart the timer. Either save panel can close first. The service keeps access until the last export of that document closes.
 
 Each service start carries the distinct URIs of the live exports. [Android 17 releases grants for all starts through the given ID](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/am/ActiveServices.java#2018). The service waits for the next set before releasing the previous one. Closing the last export stops the service. The guest also stops it on process startup because a [persistent app can restart without getting its previous intents back](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/am/ActiveServices.java#6027). No grant is persisted.
 
@@ -797,6 +798,8 @@ For a truncating open, `prepare` leaves the file intact. The pending handle repo
 From `truncate` on, the Mac collects the new contents beside the original. `close` puts them in its place, and so does `sync`. Until then, an app that reads the file sees the new contents as far as they go, and Android's listing gives their size and date. If they are dropped, that app gets an error and finds the original when it opens the file again. A file that was empty has nothing to keep, so its new contents go straight into it. So do edits with `rw` or `wa`.
 
 Replacing a nonempty file requires an atomic swap. If the volume reports that it lacks this operation, `truncate` fails before the guest receives a writable descriptor. Otherwise the Mac attempts `RENAME_SWAP` at `sync` or `close`. If the swap fails, the Mac discards the draft and leaves the shared name in place. It never retries with a plain rename. The guest gets a file error without a receipt. A refusal because the drive can't swap files also warns the person on the Mac to save under another name. Sharing continues.
+
+After a refused `truncate`, the provider sends `close` because it never registered a save. After a failed `sync`, it sends `abandon`. If the Mac refuses the swap during `close` itself, the provider's release callback can't return that error to the Android app. The Mac warning may be the only sign that the save failed.
 
 The guest asks for confirmation with `"confirm":true` on `sync` and `close`. Only a successful replacement gets a fresh `receipt` string. Before sending another request, the guest returns that string in a single frame such as `{"v":1,"receipt":"8D95F576-A56F-4947-88C7-8A6356FF65DA"}`. This frame has no `op` and gets no reply. Closing after a successful `sync` does not replace the file again.
 

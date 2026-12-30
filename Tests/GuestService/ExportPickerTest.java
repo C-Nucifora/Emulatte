@@ -22,6 +22,7 @@ import java.util.concurrent.Future;
 final class ExportPickerTest {
     private static final Uri FILE = Uri.parse("content://documents/file");
     private static final Uri OTHER = Uri.parse("content://documents/other");
+    private static final Uri THIRD = Uri.parse("content://documents/third");
     private static final Grants context = new Grants();
     private final ActivityClient.Task task = new ActivityClient.Task();
     private final ExportPickerActivity.Request request = new ExportPickerActivity.Request();
@@ -247,8 +248,7 @@ final class ExportPickerTest {
         ExportPickerTest next = new ExportPickerTest();
         next.select(next.activity);
         check(!result.isDone() && !next.result.isDone());
-        context.deliver();
-        check(!result.isDone() && !next.result.isDone());
+        check(context.pending.size() == 1);
         context.deliver();
         check(result.isDone() && FILE.equals(result.get()));
         check(next.result.isDone() && FILE.equals(next.result.get()));
@@ -440,6 +440,75 @@ final class ExportPickerTest {
         context.expect();
     }
 
+    private void cancelledBeforeTimeoutCleanup() throws Exception {
+        chooseFile();
+        ExportPickerTest next = new ExportPickerTest();
+        next.select(next.activity, OTHER);
+        context.install();
+        Looper.advance(5_000);
+        context.install();
+        // The connection closed, but its main-thread cleanup is still queued.
+        Runnable cleanup = mainCallback(next.request::close);
+        check(next.result.isDone() && next.result.get() == null);
+        Looper.advance(5_000);
+        cleanup.run();
+        check(next.task.removed && context.pending.size() == 1);
+        context.deliver();
+        Looper.advance(60_000);
+        context.expect(FILE);
+        mainCallback(request::close).run();
+        context.expect();
+    }
+
+    private void closedPanelBeforeRefreshCleanup() throws Exception {
+        chooseFile();
+        ExportPickerTest second = new ExportPickerTest();
+        second.select(second.activity, OTHER);
+        context.deliver();
+        ExportPickerTest third = new ExportPickerTest();
+        third.select(third.activity, THIRD);
+        context.deliver();
+        context.expect(FILE, OTHER, THIRD);
+        mainCallback(third.request::close).run();
+        context.install();
+        Looper.advance(5_000);
+        context.install();
+        Runnable cleanup = mainCallback(second.request::close);
+        check(second.result.isDone() && OTHER.equals(second.result.get()));
+        Looper.advance(5_000);
+        cleanup.run();
+        check(context.pending.size() == 1);
+        context.deliver();
+        context.expect(FILE);
+        mainCallback(request::close).run();
+        context.expect();
+    }
+
+    private void duplicateDuringRefresh(boolean duringRetry) throws Exception {
+        chooseFile();
+        ExportPickerTest other = new ExportPickerTest();
+        other.select(other.activity, OTHER);
+        context.deliver();
+        context.expect(FILE, OTHER);
+        mainCallback(other.request::close).run();
+        if (duringRetry) {
+            context.install();
+            Looper.advance(5_000);
+        }
+
+        ExportPickerTest duplicate = new ExportPickerTest();
+        duplicate.select(duplicate.activity);
+        check(!duplicate.result.isDone() && context.pending.size() == 1);
+        context.deliver(); // The refresh already covers this file.
+        check(duplicate.result.isDone() && FILE.equals(duplicate.result.get()));
+        mainCallback(duplicate.request::close).run();
+        Looper.advance(5_000);
+        Looper.advance(5_000);
+        context.expect(FILE);
+        mainCallback(request::close).run();
+        context.expect();
+    }
+
     private void retryRefresh() throws Exception {
         chooseFile();
         ExportPickerTest next = new ExportPickerTest();
@@ -534,6 +603,10 @@ final class ExportPickerTest {
         new ExportPickerTest().supersededDelivery();
         new ExportPickerTest().failedSelectionWithSavePanelOpen(true);
         new ExportPickerTest().failedSelectionWithSavePanelOpen(false);
+        new ExportPickerTest().cancelledBeforeTimeoutCleanup();
+        new ExportPickerTest().closedPanelBeforeRefreshCleanup();
+        new ExportPickerTest().duplicateDuringRefresh(false);
+        new ExportPickerTest().duplicateDuringRefresh(true);
         new ExportPickerTest().retryRefresh();
         new ExportPickerTest().retryStop(false);
         new ExportPickerTest().retryStop(true);

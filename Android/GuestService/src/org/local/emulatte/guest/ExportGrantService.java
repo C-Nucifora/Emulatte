@@ -48,11 +48,11 @@ public final class ExportGrantService extends Service {
     }
 
     static boolean hold(Context context, ExportPickerActivity.Request request, Uri uri) {
-        // A redundant start could time out and revoke the first export's grant.
-        boolean held = sSelection != null && sSelection.delivered && ACTIVE.containsValue(uri);
+        // Equal URIs need one grant. If its start is pending, wait for that callback together.
+        boolean duplicate = sSelection != null && ACTIVE.containsValue(uri);
         if (ACTIVE.putIfAbsent(request, uri) != null) return true;
-        if (held) {
-            request.granted(uri);
+        if (duplicate) {
+            if (sSelection.delivered) request.granted(uri);
             return true;
         }
         if (start(context)) return true;

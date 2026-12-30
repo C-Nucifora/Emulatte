@@ -91,9 +91,12 @@ public final class ExportPickerActivity extends Activity {
             }
         }
 
-        /** True if this selection was still waiting for its first result. */
+        /** Reject a pending choice and say whether its grant can be released. */
         boolean reject() {
-            return mResult.completeExceptionally(new RequestException("File selection failed."));
+            mResult.completeExceptionally(new RequestException("File selection failed."));
+            // The connection can close before its cleanup runs on the main thread.
+            return !REQUESTS.containsKey(mId) || mResult.isCompletedExceptionally()
+                    || mResult.getNow(null) == null;
         }
 
         @Override
