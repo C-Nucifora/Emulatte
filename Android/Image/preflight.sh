@@ -77,13 +77,17 @@ case_sensitivity() {
 # Return the directory to use for disk accounting in the named variable.
 check_tree() {
   local label=$1 path=$2 base
-  case $path in
-    *' '*) fail "$label path contains a space, which the build rejects: $path" ;;
-    *) pass "$label path has no spaces: $path" ;;
-  esac
   if ! base=$(existing_dir "$path"); then
     fail "$label cannot use $path as a directory. Check the path and its parents"
     return
+  fi
+  # Soong starts in the physical source directory even with a separate OUT_DIR.
+  if [[ $path == *' '* ]]; then
+    fail "$label path contains a space, which the build rejects: $path"
+  elif [[ $label == "source tree" && $base == *' '* ]]; then
+    fail "$label resolves through a directory with a space, which the build rejects: $base"
+  else
+    pass "$label path has no spaces: $path"
   fi
   printf -v "$3" '%s' "$base"
   if [ -w "$base" ] && [ -x "$base" ]; then

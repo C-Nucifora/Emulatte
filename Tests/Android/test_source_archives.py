@@ -45,17 +45,19 @@ esac
         script = "set -eu\n" + HELPER + """
 TARGET_PRODUCT=$1
 BUILD_NUMBER=$2
-archive=previous images=previous
+archive=previous images=previous dist=previous
 if player_archives "$3"; then
+  [[ $dist == "$PWD/artifacts" ]] || exit 2
   printf '%s\\n' "$archive" "$images"
 else
-  [[ -z ${archive+x} && -z ${images+x} ]] || exit 2
-  exit 1
+  [[ -z ${archive+x} && -z ${images+x} && -z ${dist+x} ]] || exit 2
+  exit 3
 fi
 """
         run = subprocess.run(["bash", "-c", script, "test", product, number, expected],
                              cwd=self.root, capture_output=True, text=True)
-        self.assertEqual(run.returncode, 0 if success else 1, run.stderr)
+        # Distinguish a handled failure from Bash exiting before the else clause.
+        self.assertEqual(run.returncode, 0 if success else 3, run.stderr)
         return run.stdout.splitlines()
 
     def test_multiple_builds_in_a_separate_distribution_directory(self):
@@ -79,8 +81,10 @@ fi
                      self.dist / f"{PRODUCT}-target_files-10001.zip"):
             with self.subTest(path=path):
                 before = path.read_bytes()
-                path.write_bytes(b"10002" if path.suffix == ".txt" else b"")
-                self.select()
-                path.unlink()
-                self.select()
-                path.write_bytes(before)
+                try:
+                    path.write_bytes(b"10002" if path.suffix == ".txt" else b"")
+                    self.select()
+                    path.unlink()
+                    self.select()
+                finally:
+                    path.write_bytes(before)

@@ -268,27 +268,28 @@ the two archives. Stop on any error.
 
 ```bash
 player_archives() {
-  local out number tag targets images_zip
-  unset archive images
+  local out dir number tag targets images_zip
+  unset archive images dist
   if [[ $# != 1 || ! ${BUILD_NUMBER-} =~ ^[0-9]+$ || ${TARGET_PRODUCT-} != "$1" ]]; then
     echo "Check BUILD_NUMBER and the product selected by lunch" >&2
     return 1
   fi
   out=$(build/soong/soong_ui.bash --dumpvar-mode --abs OUT_DIR) || return 1
-  dist=$(build/soong/soong_ui.bash --dumpvar-mode --abs DIST_DIR) || return 1
-  [[ $out == /* && $dist == /* ]] || return 1
-  number=$(<"$out/soong/build_number.txt") || return 1
-  tag=$(<"$out/file_name_tag.txt") || return 1
+  dir=$(build/soong/soong_ui.bash --dumpvar-mode --abs DIST_DIR) || return 1
+  [[ $out == /* && $dir == /* ]] || return 1
+  number=$(cat -- "$out/soong/build_number.txt") || return 1
+  tag=$(cat -- "$out/file_name_tag.txt") || return 1
   if [[ $number != "$BUILD_NUMBER" || $tag != "$number" ]]; then
     echo "Build stamps disagree with BUILD_NUMBER in $out" >&2
     return 1
   fi
-  targets="$dist/$1-target_files-$tag.zip"
-  images_zip="$dist/$1-img-$tag.zip"
+  targets="$dir/$1-target_files-$tag.zip"
+  images_zip="$dir/$1-img-$tag.zip"
   if [[ ! -f $targets || ! -s $targets || ! -f $images_zip || ! -s $images_zip ]]; then
-    echo "Missing or empty archives for $1 build $tag in $dist" >&2
+    echo "Missing or empty archives for $1 build $tag in $dir" >&2
     return 1
   fi
+  dist=$dir
   archive=$targets
   images=$images_zip
 }

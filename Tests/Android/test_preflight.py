@@ -269,6 +269,16 @@ class PreflightTests(PreflightFixture):
         self.assertIn(f"source tree is writable at {self.root}/real", report)
         self.assertIn(f"OUT_DIR is writable at {self.root}/real", report)
 
+    def test_source_symlink_cannot_hide_spaces_with_separate_output(self):
+        (self.root / "source tree").mkdir()
+        (self.root / "aosp").symlink_to("source tree", target_is_directory=True)
+        for source in ("aosp", "aosp/new"):
+            with self.subTest(source=source):
+                report = self.preflight(1, source, OUT_DIR=self.root / "out")
+                self.assertIn("FAIL  source tree", report)
+                self.assertIn(f"{self.root}/source tree", report)
+                self.assertIn("1 failed,", report)
+
     def test_spaces_in_build_paths(self):
         report = self.preflight(1, "source tree", OUT_DIR=self.root / "build out",
                                 DIST_DIR="dist files")
