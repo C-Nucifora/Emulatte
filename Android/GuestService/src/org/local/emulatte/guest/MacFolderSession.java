@@ -449,9 +449,28 @@ final class MacFolderSession {
         return (int) length;
     }
 
+    /** Keep both writes on the caller's thread, before endSave wakes a queued open. */
+    private void save(String op, String handle) throws IOException {
+        String receipt = call(op, Map.of("handle", handle, "confirm", true), reply ->
+                reply.has("receipt")
+                        ? required(RequestHandler.requireString(reply, "receipt")) : "");
+        if (!receipt.isEmpty() && sCurrent == this) {
+            try {
+                Wire.writeReply(mOut, new JSONObject().put("v", RequestHandler.VERSION)
+                        .put("receipt", receipt).toString());
+            } catch (IOException | JSONException | RuntimeException e) {
+                disconnect();
+                throw new IOException("Could not confirm the Mac file save.");
+            }
+        }
+        if (sCurrent != this) {
+            throw new IOException("The Mac folder is disconnected.");
+        }
+    }
+
     synchronized void sync(String handle) throws IOException {
         requireHandle(handle);
-        call("sync", Map.of("handle", handle), reply -> true);
+        save("sync", handle);
         endSave(handle, true);
     }
 
@@ -461,7 +480,7 @@ final class MacFolderSession {
         mUsage.closed(handle);
         boolean saved = false;
         try {
-            call("close", Map.of("handle", handle), reply -> true);
+            save("close", handle);
             saved = true;
         } finally {
             endSave(handle, saved);

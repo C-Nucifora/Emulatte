@@ -173,8 +173,8 @@
         "size": {"request": {"handle": "string"}, "reply": {"size": "integer"}},
         "read": {"request": {"handle": "string", "offset": "integer", "size": "integer"}, "reply": {"size": "integer"}, "reply_bytes": true},
         "write": {"request": {"handle": "string", "offset": "integer", "size": "integer"}, "bytes": true, "reply": {"size": "integer"}, "codes": ["busy"]},
-        "sync": {"request": {"handle": "string"}, "codes": ["busy"]},
-        "close": {"request": {"handle": "string"}},
+        "sync": {"request": {"handle": "string", "confirm?": "boolean"}, "reply": {"receipt?": "string"}, "confirmation": {"v": "integer", "receipt": "string"}, "codes": ["busy"]},
+        "close": {"request": {"handle": "string", "confirm?": "boolean"}, "reply": {"receipt?": "string"}, "confirmation": {"v": "integer", "receipt": "string"}},
         "abandon": {"request": {"handle": "string"}}
       },
       "codes": ["locked"],

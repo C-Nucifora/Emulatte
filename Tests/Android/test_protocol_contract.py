@@ -173,7 +173,12 @@ class SchemaTests(unittest.TestCase):
                 for followup, message in op.get("followups", {}).items():
                     self.message(message, followup)
                 for guest_op, message in op.get("guest_ops", {}).items():
-                    self.message(message, f"{name}.{guest_op}", ("codes",))
+                    self.message(message, f"{name}.{guest_op}", ("codes", "confirmation"))
+                    if "confirmation" in message:
+                        self.object(message["confirmation"], f"{name}.{guest_op}.confirmation")
+                        self.assertEqual(message["request"]["confirm?"], "boolean")
+                        self.assertEqual(message["reply"]["receipt?"], "string")
+                        self.assertEqual(message["confirmation"], {"v": "integer", "receipt": "string"})
                     if "codes" in message:
                         self.strings(message["codes"], f"{name}.{guest_op}.codes")
 
@@ -338,8 +343,9 @@ class GuestServiceTests(unittest.TestCase):
                 wanted |= pc.names(shape)
             for guest_op, message in op.get("guest_ops", {}).items():
                 with self.subTest(op=name, guest_op=guest_op):
-                    self.assertFound(r'(?:call\(|\?)\s*(?:"\w+"\s*:\s*)?"{}"', guest_op, scope, name)
+                    self.assertFound(r'(?:call\(|save\(|\?)\s*(?:"\w+"\s*:\s*)?"{}"', guest_op, scope, name)
                 wanted |= pc.names(message.get("request", {}))
+                wanted |= pc.names(message.get("confirmation", {}))
             for field in sorted(wanted):
                 with self.subTest(op=name, field=field):
                     self.assertFound(pc.JAVA_WRITE, field, scope, name)
@@ -457,6 +463,7 @@ class MacClientTests(unittest.TestCase):
             for message in guest_ops.values():
                 # Here the guest asks and the Mac answers.
                 decodes |= pc.names(message.get("request", {}))
+                decodes |= pc.names(message.get("confirmation", {}))
                 encodes |= pc.names(message.get("reply", {}))
             self.assertDeclared(encodes, sent, name + " sends")
             self.assertDeclared(decodes, decoded, name + " decodes")

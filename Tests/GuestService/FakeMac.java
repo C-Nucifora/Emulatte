@@ -20,6 +20,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 
 /**
  * The Mac's end of a real MacFolderSession. It treats a file that Android replaces as
@@ -28,6 +30,11 @@ import java.util.TreeMap;
  * contents. FolderAccessTests.swift checks the real rules.
  */
 final class FakeMac {
+    @FunctionalInterface
+    interface Write {
+        void run() throws IOException;
+    }
+
     /**
      * One direction of the socket. Java's own pipes break once the last thread that wrote to them
      * has ended, and here apps come and go.
@@ -35,6 +42,7 @@ final class FakeMac {
     static final class Pipe extends InputStream {
         private final ArrayDeque<Byte> mBytes = new ArrayDeque<>();
         private boolean mClosed;
+        volatile Write beforeWrite;
         /** Longer than any wait in the tests. */
         private static final int IDLE_SECONDS = 90;
 
@@ -56,6 +64,11 @@ final class FakeMac {
         };
 
         private synchronized void add(byte[] bytes, int offset, int length) throws IOException {
+            Write action = beforeWrite;
+            if (action != null) {
+                beforeWrite = null;
+                action.run();
+            }
             if (mClosed) {
                 throw new IOException("closed");
             }
@@ -154,10 +167,15 @@ final class FakeMac {
     private final List<String> mOperations = new ArrayList<>();
     private final OutputStream mReplies;
     private final Thread mGuest;
+    private final CompletableFuture<Void> mServed = new CompletableFuture<>();
     /** A Mac app from before {@code abandon}. */
     volatile boolean old;
     /** Runs while the guest waits for the answer to an open. */
     volatile Runnable onOpen = () -> {};
+    /** Runs on Android's thread as it writes the receipt. */
+    volatile Write onReceipt;
+    /** Put a malformed or unsolicited receipt in the next reply. */
+    volatile Object nextReceipt;
     private int mNext;
     private int mRefusals;
 
@@ -178,6 +196,8 @@ final class FakeMac {
                         requests.output);
             } catch (Exception e) {
                 throw new AssertionError(e);
+            } finally {
+                requests.end();
             }
         });
         mGuest.setDaemon(true);
@@ -193,13 +213,16 @@ final class FakeMac {
         Thread serve = new Thread(() -> {
             try {
                 while (true) {
-                    serve(in);
+                    serve(in, requests);
                 }
-            } catch (IOException | JSONException ended) {
+            } catch (IOException ended) {
                 // The share has ended.
+            } catch (JSONException | RuntimeException | AssertionError e) {
+                mServed.completeExceptionally(e);
             } finally {
                 // Whatever went wrong here, the guest must not wait for an answer.
                 replies.end();
+                mServed.complete(null);
             }
         });
         serve.setDaemon(true);
@@ -213,6 +236,7 @@ final class FakeMac {
         if (mGuest.isAlive() || MacFolderSession.current() != null) {
             throw new AssertionError("Android kept the folder");
         }
+        mServed.join();
         synchronized (this) {
             mHandles.clear();
             mDrafts.clear();
@@ -265,8 +289,11 @@ final class FakeMac {
         return (JSONObject) new JSONTokener(new String(body, StandardCharsets.UTF_8)).nextValue();
     }
 
-    private void serve(DataInputStream in) throws IOException, JSONException {
+    private void serve(DataInputStream in, Pipe requests) throws IOException, JSONException {
         JSONObject request = receive(in);
+        boolean save = "sync".equals(request.opt("op")) || "close".equals(request.opt("op"));
+        check(save ? Boolean.TRUE.equals(request.opt("confirm")) : !request.has("confirm"),
+                "unexpected confirmation request: " + request);
         if (old && request.opt("op").equals("abandon")) {
             // It cannot decode the request and ends the share.
             mReplies.close();
@@ -292,9 +319,26 @@ final class FakeMac {
                 }
             }
         }
+        Object receipt = reply.opt("receipt");
+        if (nextReceipt != null) {
+            reply.put("receipt", nextReceipt);
+            nextReceipt = null;
+        }
+        if (receipt != null) {
+            requests.beforeWrite = onReceipt;
+        }
         mReplies.write(Wire.frame(reply.toString()));
         mReplies.write(bytes.toByteArray());
         mReplies.flush();
+        if (receipt != null) {
+            JSONObject confirmation = receive(in);
+            check(number(confirmation, "v") == 1 && receipt.equals(confirmation.opt("receipt"))
+                            && !confirmation.has("op"),
+                    "wrong confirmation: " + confirmation);
+            synchronized (this) {
+                mOperations.add("receipt");
+            }
+        }
     }
 
     private static long number(JSONObject request, String key) {
@@ -399,6 +443,9 @@ final class FakeMac {
                 }
             }
             default -> throw new AssertionError(op);
+        }
+        if (!old && owns && (op.equals("sync") || op.equals("close"))) {
+            reply.put("receipt", UUID.randomUUID().toString());
         }
     }
 

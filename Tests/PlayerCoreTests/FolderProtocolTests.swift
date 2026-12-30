@@ -100,6 +100,96 @@
       }
     }
 
+    @Test(arguments: ["sync", "close"], [false, true])
+    func aConfirmedReplacementKeepsServingTheSameFolder(op: String, confirm: Bool) async throws {
+      try await withTemporaryFolder { folder in
+        let file = folder.appending(path: "notes.txt")
+        try Data("old".utf8).write(to: file)
+        try await withFolder(folder) { guest, root in
+          let handle = try guest.replaceNote(root, op: op, confirm: confirm)
+          if confirm {
+            let receipt = try guest.saveReceipt()
+            try guest.reply(#"{"v":1,"receipt":"\#(receipt)"}"#)
+          } else {
+            try guest.expectRequest(["v": 1, "ok": true])
+          }
+          // The receipt has no reply. A later close after sync needs no receipt either.
+          if op == "sync" {
+            try guest.reply(#"{"v":1,"op":"close","handle":"\#(handle)","confirm":true}"#)
+            try guest.expectRequest(["v": 1, "ok": true])
+          }
+          try guest.reply(#"{"v":1,"op":"list","id":"\#(root)"}"#)
+          _ = try guest.fileID(name: "notes.txt", size: 3)
+          try guest.expectRequest(["v": 1, "ok": true, "done": true])
+        }
+        #expect(try Data(contentsOf: file) == Data("new".utf8))
+      }
+    }
+
+    enum Interruption: CaseIterable {
+      case unread, disconnected, wrongReceipt, wrongVersion, anotherRequest, malformed, stopped
+    }
+
+    @Test(arguments: ["sync", "close"], Interruption.allCases)
+    func anUnconfirmedSaveLeavesBothVersions(op: String, loss: Interruption) async throws {
+      try await withTemporaryFolder { folder in
+        let selected = try selectedFolder(folder)
+        let file = selected.appending(path: "notes.txt")
+        try Data("old".utf8).write(to: file)
+        let (events, ready) = AsyncStream.makeStream(of: Bool.self)
+        try await withGuest(
+          script: { guest in
+            defer { ready.finish() }
+            guard let root = try guest.folderFrame().root else {
+              throw GuestPeerError("Expected a folder attachment.")
+            }
+            _ = try guest.replaceNote(root.id, op: op)
+            if loss == .unread {
+              _ = try guest.read(4)  // Close with the body still in the socket.
+              return
+            }
+            let receipt = try guest.saveReceipt()
+            switch loss {
+            case .disconnected, .unread: return
+            case .wrongReceipt: try guest.reply(#"{"v":1,"receipt":"another save"}"#)
+            case .wrongVersion: try guest.reply(#"{"v":2,"receipt":"\#(receipt)"}"#)
+            case .anotherRequest: try guest.reply(#"{"v":1,"op":"list","receipt":"\#(receipt)"}"#)
+            case .malformed: try guest.reply("{")
+            case .stopped: ready.yield(true)
+            }
+            try guest.waitForClose()
+          },
+          test: { client in
+            let share = Task { try await client.shareFolder(selected) {} }
+            defer { share.cancel() }
+            let result = try await bounded {
+              if loss == .stopped {
+                try #require(await events.first { _ in true } == true)
+                share.cancel()
+              }
+              return await share.result
+            }
+            let warning = try #require(
+              #expect(throws: GuestClient.UnconfirmedSave.self) { try result.get() })
+            let previous = try #require(warning.original)
+            defer {
+              #expect(unlink(previous.path) == 0)
+              #expect(rmdir(previous.deletingLastPathComponent().path) == 0)
+            }
+            #expect(warning.file == file)
+            #expect(warning.localizedDescription.contains(previous.path))
+            #expect(warning.localizedDescription.contains(file.path))
+            #expect(previous.lastPathComponent == file.lastPathComponent)
+            #expect(try Data(contentsOf: file) == Data("new".utf8))
+            #expect(try Data(contentsOf: previous) == Data("old".utf8))
+            let next = try FolderAccess(folder: selected)
+            #expect(try next.list(next.root.id).map(\.name) == ["notes.txt"])
+            try Data("later Mac edit".utf8).write(to: file)
+            #expect(try Data(contentsOf: previous) == Data("old".utf8))
+          })
+      }
+    }
+
     @Test func aSecondWriterIsToldThatTheFileIsBusyAndAbandonKeepsTheOriginal() async throws {
       try await withTemporaryFolder { folder in
         let file = folder.appending(path: "notes.txt")
@@ -215,6 +305,7 @@
     let ok: Bool?
     let entry: FolderAccess.Entry?
     let handle: String?
+    let receipt: String?
   }
 
   private extension GuestConnection {
@@ -240,6 +331,29 @@
         throw GuestPeerError("Expected a file handle for mode \(mode).")
       }
       return handle
+    }
+
+    func replaceNote(_ root: String, op: String, confirm: Bool = true) throws -> String {
+      try reply(#"{"v":1,"ok":true}"#)
+      try reply(#"{"v":1,"op":"list","id":"\#(root)"}"#)
+      let id = try fileID(name: "notes.txt", size: 3)
+      try expectRequest(["v": 1, "ok": true, "done": true])
+      let handle = try openFile(id, mode: "wt", op: "prepare")
+      try reply(#"{"v":1,"op":"truncate","handle":"\#(handle)"}"#)
+      try expectRequest(["v": 1, "ok": true])
+      try writeFile(Data("new".utf8), to: handle)
+      try expectRequest(["v": 1, "ok": true, "size": 3])
+      let option = confirm ? #","confirm":true"# : ""
+      try reply(#"{"v":1,"op":"\#(op)","handle":"\#(handle)"\#(option)}"#)
+      return handle
+    }
+
+    func saveReceipt() throws -> String {
+      let frame = try folderFrame()
+      guard frame.ok == true, let receipt = frame.receipt, UUID(uuidString: receipt) != nil else {
+        throw GuestPeerError("Expected a receipt for the completed replacement.")
+      }
+      return receipt
     }
 
     func writeFile(_ data: Data, to handle: String) throws {

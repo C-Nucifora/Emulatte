@@ -774,8 +774,8 @@ After `{"v":1,"ok":true}`, the guest sends request frames with `v` and `op`. The
 | `size` | `handle` | `size` |
 | `read` | `handle`, `offset`, `size` | `size`, followed by that many raw bytes |
 | `write` | `handle`, `offset`, `size`, followed by raw bytes | `size` written |
-| `sync` | `handle` | no extra fields |
-| `close` | `handle` | no extra fields |
+| `sync` | `handle`, optional `confirm` | optional `receipt` |
+| `close` | `handle`, optional `confirm` | optional `receipt` |
 | `abandon` | `handle` | no extra fields |
 
 An entry is `{id, name, directory, size, modified, writable}`, with `modified` in milliseconds since the epoch. Each read or write chunk is at most 1 MiB.
@@ -785,6 +785,10 @@ The guest creates Android's proxy descriptor before it asks the Mac to open the 
 For a truncating open, `prepare` leaves the file intact. The pending handle reports zero size and accepts no data operations. After checking access again, the guest sends `truncate` once. The Mac rechecks the file identity before clearing it. Closing an unconfirmed handle preserves the original contents.
 
 From `truncate` on, the Mac collects the new contents beside the original. `close` puts them in its place, and so does `sync`. Until then, an app that reads the file sees the new contents as far as they go, and Android's listing gives their size and date. If they are dropped, that app gets an error and finds the original when it opens the file again. A file that was empty has nothing to keep, so its new contents go straight into it. So do edits with `rw` or `wa`.
+
+The guest asks for confirmation with `"confirm":true` on `sync` and `close`. Only a successful replacement gets a fresh `receipt` string. Before sending another request, the guest returns that string in a single frame such as `{"v":1,"receipt":"8D95F576-A56F-4947-88C7-8A6356FF65DA"}`. This frame has no `op` and gets no reply. The Mac then discards the old contents. Closing after a successful `sync` does not replace the file again.
+
+If the reply fails or the confirmation is missing or invalid when the share ends, the new file stays in place. The Mac tries to keep the old file in temporary storage and tells the person where to find it. Neither path goes over the wire. An older Mac ignores `confirm`, so the guest sends no confirmation. With an older guest, the Mac can detect a failed write but cannot tell whether the guest read a reply that the socket accepted.
 
 `abandon` closes a handle without saving. If this handle emptied the file, the Mac drops the new contents and keeps the original. It refuses only a handle that it does not know. A failed write or `sync` is final for its handle, on both sides. That includes one that the guest refuses, because Android is locked or the app cancelled its open, and that the Mac never hears of. Later writes and `sync` on that handle fail. When the app closes it, the guest sends `abandon` if the handle has emptied a file and not saved it since. For any other handle it sends `close`, which has nothing to save there.
 

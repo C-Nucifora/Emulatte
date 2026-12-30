@@ -77,6 +77,7 @@ def java_writes(contract):
             found |= names(event)
         for guest_op in op.get("guest_ops", {}).values():
             found |= names(guest_op.get("request", {}))
+            found |= names(guest_op.get("confirmation", {}))
     return found
 
 

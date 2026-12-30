@@ -10,6 +10,7 @@ import android.system.ErrnoException;
 import android.system.OsConstants;
 
 import java.io.FileNotFoundException;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -35,6 +36,36 @@ final class MacFolderSaveTest {
     }
 
     public static void main(String[] args) throws Exception {
+        for (String op : List.of("sync", "close")) {
+            test(op + " confirms the save before a queued open", mac -> confirmedSave(mac, op));
+            test(op + " needs no receipt from an older Mac", mac -> {
+                mac.old = true;
+                confirmedSave(mac, op);
+            });
+            test(op + " ignores a receipt on a refusal", mac -> {
+                ProxyFileDescriptorCallback file = opened("wt");
+                mac.edit("Mac edit");
+                mac.nextReceipt = "refused";
+                if (op.equals("sync")) {
+                    fails(OsConstants.EIO, file::onFsync);
+                }
+                file.onRelease();
+                ProxyFileDescriptorCallback reader = opened("r");
+                equal("Mac edit", read(reader));
+                reader.onRelease();
+            });
+            test(op + " cannot send the receipt", mac -> failedReceipt(mac, op, null));
+            test(op + " rejects an empty receipt", mac -> failedReceipt(mac, op, ""));
+            test(op + " rejects a numeric receipt", mac -> failedReceipt(mac, op, 42));
+        }
+        test("a write reply cannot ask for a receipt", mac -> {
+            ProxyFileDescriptorCallback file = opened("rw");
+            mac.nextReceipt = "unexpected";
+            write(file, 0, "ORIG");
+            file.onFsync();
+            file.onRelease();
+            equal("ORIGinal contents", mac.saved());
+        });
         for (String mode : List.of("w", "wt", "rwt")) {
             for (String cause : List.of("Android locked", "open cancelled", "Mac refused")) {
                 test("a refused write keeps the original: " + mode + ", " + cause,
@@ -386,6 +417,62 @@ final class MacFolderSaveTest {
         }
     }
 
+    private static void confirmedSave(FakeMac mac, String op) throws Exception {
+        PROVIDER.saveWaitMillis = LONG;
+        ProxyFileDescriptorCallback file = opened("wt");
+        write(file, 0, "saved");
+        CompletableFuture<Boolean> saved = MacFolderSession.current().saveBy(0, "file");
+        Waiting again = waiting("file", "wt");
+        mac.operations();
+        mac.onReceipt = () -> check(!saved.isDone(), "the save ended before its receipt");
+        if (op.equals("sync")) {
+            file.onFsync();
+        } else {
+            file.onRelease();
+        }
+        again.open().get(30, TimeUnit.SECONDS);
+        check(saved.getNow(false), "the save failed");
+        List<String> operations = mac.operations();
+        check(operations.equals(mac.old ? List.of(op, "prepare", "truncate")
+                : List.of(op, "receipt", "prepare", "truncate")), "received " + operations);
+        mac.onReceipt = null;
+        equal("saved", mac.saved());
+        if (op.equals("sync")) {
+            file.onRelease();
+        }
+        ProxyFileDescriptorCallback next = STORAGE.files.get(STORAGE.files.size() - 1);
+        write(next, 0, "next save");
+        next.onFsync();
+        next.onFsync();
+        next.onRelease();
+        equal("next save", mac.saved());
+    }
+
+    private static void failedReceipt(FakeMac mac, String op, Object malformed) throws Exception {
+        PROVIDER.saveWaitMillis = LONG;
+        MacFolderSession session = MacFolderSession.current();
+        String handle = session.open("file", "wt", true);
+        session.truncate(handle, "file", 0, () -> false);
+        Waiting again = waiting("file", "wt");
+        mac.nextReceipt = malformed;
+        mac.onReceipt = () -> {
+            check(malformed == null, "echoed a malformed receipt");
+            throw new IOException("receipt write failed");
+        };
+        try {
+            if (op.equals("sync")) {
+                session.sync(handle);
+            } else {
+                session.close(handle);
+            }
+            throw new AssertionError("the save succeeded without a receipt");
+        } catch (IOException expected) {
+            check(MacFolderSession.current() == null, "the share stayed open");
+        }
+        failedReplacement(mac, again);
+        mac.disconnect();
+    }
+
     private static void queuedReplacement(FakeMac mac, String mode, String cause) throws Exception {
         PROVIDER.saveWaitMillis = LONG;
         CancellationSignal signal = new CancellationSignal();
@@ -411,6 +498,15 @@ final class MacFolderSaveTest {
             default -> throw new AssertionError(cause);
         }
         file.onRelease();
+        failedReplacement(mac, again);
+        equal("from the Mac", mac.saved());
+        ProxyFileDescriptorCallback fresh = opened(mode);
+        write(fresh, 0, "checked and saved");
+        fresh.onRelease();
+        equal("checked and saved", mac.saved());
+    }
+
+    private static void failedReplacement(FakeMac mac, Waiting again) throws Exception {
         try {
             again.open().get(30, TimeUnit.SECONDS);
             STORAGE.files.get(STORAGE.files.size() - 1).onRelease();
@@ -419,11 +515,6 @@ final class MacFolderSaveTest {
             check(expected.getCause() instanceof FileNotFoundException e
                     && e.getMessage().contains("save failed"), "" + expected);
         }
-        equal("from the Mac", mac.saved());
-        ProxyFileDescriptorCallback fresh = opened(mode);
-        write(fresh, 0, "checked and saved");
-        fresh.onRelease();
-        equal("checked and saved", mac.saved());
     }
 
     private static void refusedWrite(FakeMac mac, String mode, String cause) throws Exception {

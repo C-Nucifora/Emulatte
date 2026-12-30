@@ -1,6 +1,27 @@
 import Foundation
 
 extension GuestClient {
+  /// The replacement is already visible on the Mac. Never retry or roll it back
+  /// here, as another editor may have changed the file in the meantime.
+  public struct UnconfirmedSave: LocalizedError {
+    public let file: URL
+    public let original: URL?
+
+    public var errorDescription: String? {
+      let message =
+        "Your Mac saved “\(file.path)”, but Android didn’t confirm the save. Check the file before saving again."
+      guard let original else {
+        return "\(message)\n\nEmulatte couldn’t keep the previous version."
+      }
+      return """
+        \(message)
+
+        To keep the previous version, move it out of temporary storage now.
+        \(original.path)
+        """
+    }
+  }
+
   /// Serve only the directory the user picked. The host initiates the connection
   /// so no guest app can open a channel to an arbitrary Mac service.
   public func shareFolder(
@@ -26,6 +47,8 @@ extension GuestClient {
             })
         }
       }
+      // Stop Sharing can interrupt a reply after the file has changed.
+      if case .failure(let error) = result, error is UnconfirmedSave { throw error }
       try Task.checkCancellation()
       try result.get()
     } onCancel: {
@@ -68,6 +91,7 @@ private struct FolderChannel {
     let directory: Bool?
     let size: Int?
     let offset: Int64?
+    let confirm: Bool?
 
     func require<T>(_ value: T?) throws -> T {
       guard let value else { throw GuestError.invalidReply }
@@ -86,6 +110,13 @@ private struct FolderChannel {
     var child: Bool?
     var handle: String?
     var size: Int64?
+    var receipt: String?
+  }
+
+  private struct SaveReceipt: Decodable {
+    let v: Int
+    let receipt: String
+    let op: String?
   }
 
   func attach(_ root: FolderAccess.Entry) throws {
@@ -126,6 +157,21 @@ private struct FolderChannel {
     switch answer {
     case .single(let reply):
       try send(reply)
+    case .saved(let replacement):
+      // A successful socket write alone doesn't tell us that Android read the reply.
+      let receipt = request.confirm == true ? UUID().uuidString : nil
+      do {
+        try send(Reply(receipt: receipt))
+        if let receipt {
+          let confirmation: SaveReceipt = try receive()
+          guard confirmation.v == 1, confirmation.op == nil, confirmation.receipt == receipt else {
+            throw GuestError.invalidReply
+          }
+        }
+      } catch {
+        throw GuestClient.UnconfirmedSave(
+          file: replacement.file, original: replacement.keepOriginal())
+      }
     case .listing(let children):
       for entry in children {
         try autoreleasepool { try send(Reply(entry: entry)) }
@@ -139,6 +185,7 @@ private struct FolderChannel {
 
   private enum Answer {
     case single(Reply)
+    case saved(FolderAccess.Replacement)
     case listing([FolderAccess.Entry])
     case bytes(Data)
   }
@@ -181,9 +228,13 @@ private struct FolderChannel {
         data: request.require(payload))
       return .single(Reply(size: Int64(written)))
     case .sync:
-      try files.sync(request.require(request.handle))
+      if let replacement = try files.sync(request.require(request.handle)) {
+        return .saved(replacement)
+      }
     case .close:
-      try files.close(request.require(request.handle))
+      if let replacement = try files.close(request.require(request.handle)) {
+        return .saved(replacement)
+      }
     case .abandon:
       try files.abandon(request.require(request.handle))
     }
