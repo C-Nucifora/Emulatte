@@ -14,7 +14,10 @@ display that waits for the compiler: both send no frames. So it lists every gap 
 none. The engine's log says which of them was the compiler's (see shader-start.md)."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 import json
+import math
 from pathlib import Path
 import socket
 import subprocess
@@ -40,28 +43,51 @@ def summary(times, seconds):
 
 def frame_times(sock, display, seconds, launch, now=time.monotonic):
     """Subscribes, launches, and gives the times of the display's frame events."""
-    stream = sock.makefile("rb")
-    sock.sendall(f"subscribe {display}\n".encode())
-    reply = stream.readline().decode().strip()
-    if reply != "ok":
-        raise ConnectionError(f"The engine answered {reply!r} to subscribe")
-    started = now()
-    launch()
+    with sock.makefile("rb") as stream:
+        sock.sendall(f"subscribe {display}\n".encode())
+        reply = stream.readline()
+        if not reply.endswith(b"\n"):
+            raise ConnectionError("The engine closed the frame stream")
+        if reply.strip() != b"ok":
+            raise ConnectionError(f"The engine answered {reply!r} to subscribe")
+        started = now()
+        launch()
+        return _observe(sock, stream, display, seconds, started, now)
+
+
+def _observe(sock, stream, display, seconds, started, now):
     times = []
+    port = str(display).encode()
+    pending = bytearray()
     while True:
         left = seconds - (now() - started)
         if left <= 0:
-            return times
+            break
         sock.settimeout(left)
         try:
-            line = stream.readline()
+            # Recheck the deadline between reads, even for a fragmented line.
+            chunk = stream.read1()
         except (socket.timeout, TimeoutError):
-            return times
-        if not line:
-            return times
-        words = line.decode(errors="replace").split()
-        if words[:2] == ["frame", str(display)]:
-            times.append(now() - started)
+            break
+        if not chunk:
+            raise ConnectionError("The engine closed the frame stream")
+        when = now() - started
+        pending.extend(chunk)
+        lines = pending.split(b"\n")
+        pending = lines.pop()
+        for line in lines:
+            words = line.split()
+            if words == [b"frames-off", port]:
+                raise ConnectionError(f"Display {display} disconnected during the measurement")
+            if len(words) != 3 or words[:2] != [b"frame", port]:
+                continue
+            # The engine numbers frames with a positive UInt64 for each layout.
+            sequence = words[2]
+            if sequence.isdigit() and len(sequence) <= 20 and 0 < int(sequence) < 2**64:
+                times.append(when)
+    if pending:
+        raise ConnectionError("The measurement ended with an incomplete engine event")
+    return times
 
 
 def main(argv=None):
@@ -71,13 +97,33 @@ def main(argv=None):
     parser.add_argument("--seconds", type=float, default=90)
     parser.add_argument("launch", nargs="*", help="a command that starts the app, after --")
     args = parser.parse_args(argv)
+    if not math.isfinite(args.seconds) or args.seconds <= 0:
+        parser.error("--seconds must be finite and positive")
 
-    def launch():
-        if args.launch:
-            subprocess.run(args.launch, check=True, stdout=subprocess.DEVNULL)
-    with socket.socket(socket.AF_UNIX) as sock:
+    with socket.socket(socket.AF_UNIX) as sock, ThreadPoolExecutor() as executor:
         sock.connect(str(args.runtime / "control.sock"))
-        times = frame_times(sock, args.display, args.seconds, launch)
+        command = None
+
+        def run_command():
+            try:
+                subprocess.run(args.launch, check=True, stdout=subprocess.DEVNULL)
+            except (OSError, subprocess.CalledProcessError):
+                # Wake the reader so a failed launch does not wait for the whole sample.
+                with suppress(OSError):
+                    sock.shutdown(socket.SHUT_RD)
+                raise
+
+        def launch():
+            nonlocal command
+            if args.launch:
+                # Keep reading while adb is still waiting for the launch to finish.
+                command = executor.submit(run_command)
+
+        try:
+            times = frame_times(sock, args.display, args.seconds, launch)
+        finally:
+            if command is not None:
+                command.result()
     print(json.dumps(dict(display=args.display, seconds=args.seconds, **summary(times, args.seconds))))
     return 0
 
