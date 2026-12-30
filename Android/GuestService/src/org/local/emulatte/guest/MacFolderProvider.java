@@ -284,6 +284,12 @@ public final class MacFolderProvider extends DocumentsProvider {
             if (!again) {
                 throw new FileNotFoundException(BUSY);
             }
+            // A queued truncate can erase the Mac edit that stopped the first save,
+            // even if the app closes the new descriptor without writing anything.
+            if (truncate && !file.mOwnSave.getNow(false)) {
+                throw new FileNotFoundException(
+                        "The last save failed. Check the file on your Mac before saving again.");
+            }
             left -= System.nanoTime() - start;
         }
     }
@@ -331,7 +337,7 @@ public final class MacFolderProvider extends DocumentsProvider {
          */
         private volatile boolean mFailed;
         /** The caller's own save, if that is why the Mac refused this open. It may still end. */
-        private CompletableFuture<Void> mOwnSave;
+        private CompletableFuture<Boolean> mOwnSave;
 
         MacFile(MacFolderSession session, String document, String mode, int access,
                 boolean truncate, CancellationSignal signal, int uid) {

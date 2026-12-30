@@ -43,7 +43,7 @@ final class MacFolderSession {
     private final MacFolderUsage mUsage = new MacFolderUsage();
 
     /** New contents that the Mac keeps beside the original until this handle ends the save. */
-    private record Save(String handle, int uid, CompletableFuture<Void> ended) {}
+    private record Save(String handle, int uid, CompletableFuture<Boolean> ended) {}
 
     /** By document. The Mac allows one for each. Changed only under the session monitor. */
     private final Map<String, Save> mSaves = new ConcurrentHashMap<>();
@@ -143,7 +143,7 @@ final class MacFolderSession {
                 // Already disconnected.
             }
         }
-        mSaves.values().forEach(save -> save.ended().complete(null));
+        mSaves.values().forEach(save -> save.ended().complete(false));
     }
 
     /** Keep reading even when idle so a disconnect immediately removes the root. */
@@ -322,15 +322,15 @@ final class MacFolderSession {
         call("truncate", Map.of("handle", handle), reply -> true, null, 0, 0, cancelled);
         mSaves.put(id, new Save(handle, uid, new CompletableFuture<>()));
         if (sCurrent != this) {
-            endSave(handle);
+            endSave(handle, false);
         }
     }
 
     /**
-     * Completes when this app's unfinished save of the document ends. Null if it has none that is
-     * worth waiting for.
+     * Completes with true only when the Mac saved the replacement. Null if this app has
+     * no save of this document worth waiting for.
      */
-    synchronized CompletableFuture<Void> saveBy(int uid, String id) {
+    synchronized CompletableFuture<Boolean> saveBy(int uid, String id) {
         Save save = mSaves.get(id);
         return save == null || save.uid() != uid || mLongSaves.contains(save) ? null : save.ended();
     }
@@ -339,7 +339,7 @@ final class MacFolderSession {
      * Waits for a save by this app that has just made the Mac refuse an open. Returns whether to
      * try again. A cancelled open stops waiting at once, so this never takes the session monitor.
      */
-    boolean awaitSave(CompletableFuture<Void> ended, int uid, long nanos,
+    boolean awaitSave(CompletableFuture<Boolean> ended, int uid, long nanos,
             CancellationSignal signal) {
         if (!mWaits.start(uid)) {
             return false;
@@ -378,12 +378,12 @@ final class MacFolderSession {
         return mSaves.values().stream().anyMatch(save -> save.handle().equals(handle));
     }
 
-    private void endSave(String handle) {
+    private void endSave(String handle, boolean saved) {
         mSaves.values().removeIf(save -> {
             boolean ends = save.handle().equals(handle);
             if (ends) {
                 mLongSaves.remove(save);
-                save.ended().complete(null);
+                save.ended().complete(saved);
             }
             return ends;
         });
@@ -452,17 +452,19 @@ final class MacFolderSession {
     synchronized void sync(String handle) throws IOException {
         requireHandle(handle);
         call("sync", Map.of("handle", handle), reply -> true);
-        endSave(handle);
+        endSave(handle, true);
     }
 
     /** Also saves the new contents of a file that this handle was replacing. */
     synchronized void close(String handle) throws IOException {
         requireHandle(handle);
         mUsage.closed(handle);
+        boolean saved = false;
         try {
             call("close", Map.of("handle", handle), reply -> true);
+            saved = true;
         } finally {
-            endSave(handle);
+            endSave(handle, saved);
         }
     }
 
@@ -473,7 +475,7 @@ final class MacFolderSession {
         try {
             call("abandon", Map.of("handle", handle), reply -> true);
         } finally {
-            endSave(handle);
+            endSave(handle, false);
         }
     }
 

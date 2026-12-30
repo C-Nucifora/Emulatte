@@ -113,6 +113,12 @@ final class MacFolderSaveTest {
                 equal(mode.equals("rw") ? "saved text" : "", mac.saved());
             });
         }
+        for (String mode : List.of("w", "wt", "rwt")) {
+            for (String cause : List.of("write", "sync", "close", "cancelled", "locked", "loop ended")) {
+                test("a queued replacement preserves the Mac edit: " + mode + ", " + cause,
+                        mac -> queuedReplacement(mac, mode, cause));
+            }
+        }
         test("a late close of a failed save gives the original back", mac -> {
             PROVIDER.saveWaitMillis = LONG;
             ProxyFileDescriptorCallback file = opened("wt");
@@ -378,6 +384,46 @@ final class MacFolderSaveTest {
         if (sFailed > 0) {
             throw new AssertionError(sFailed + " Mac folder save tests failed");
         }
+    }
+
+    private static void queuedReplacement(FakeMac mac, String mode, String cause) throws Exception {
+        PROVIDER.saveWaitMillis = LONG;
+        CancellationSignal signal = new CancellationSignal();
+        PROVIDER.openDocument("file", "wt", signal);
+        ProxyFileDescriptorCallback file = STORAGE.files.remove(0);
+        write(file, 0, "from Android");
+        Waiting again = waiting("file", mode);
+        mac.edit("from the Mac");
+        switch (cause) {
+            case "write" -> fails(OsConstants.EIO, () -> write(file, 1 << 20, "x"));
+            case "sync" -> fails(OsConstants.EIO, file::onFsync);
+            case "cancelled" -> {
+                signal.cancel();
+                fails(OsConstants.ECANCELED, file::onFsync);
+            }
+            case "locked" -> {
+                GuestApplication.locked = true;
+                fails(OsConstants.EACCES, () -> write(file, 0, "x"));
+                GuestApplication.locked = false;
+            }
+            case "loop ended" -> ((MacFolderLoops.OpenFile) file).abandon();
+            case "close" -> {} // The Mac detects the conflict when the descriptor closes.
+            default -> throw new AssertionError(cause);
+        }
+        file.onRelease();
+        try {
+            again.open().get(30, TimeUnit.SECONDS);
+            STORAGE.files.get(STORAGE.files.size() - 1).onRelease();
+            throw new AssertionError("retried the open and saved '" + mac.saved() + "'");
+        } catch (ExecutionException expected) {
+            check(expected.getCause() instanceof FileNotFoundException e
+                    && e.getMessage().contains("save failed"), "" + expected);
+        }
+        equal("from the Mac", mac.saved());
+        ProxyFileDescriptorCallback fresh = opened(mode);
+        write(fresh, 0, "checked and saved");
+        fresh.onRelease();
+        equal("checked and saved", mac.saved());
     }
 
     private static void refusedWrite(FakeMac mac, String mode, String cause) throws Exception {
