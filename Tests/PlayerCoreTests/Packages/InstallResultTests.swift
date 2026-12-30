@@ -331,6 +331,17 @@ struct InstallResultTests {
       let missing = items.reconcileReceipts(with: [])
       #expect(missing == [playerPackage: first])
 
+      // The second copy can still be waiting for Android when the first package is viewed.
+      for previous in [InstallResult.installed, .incomplete(interrupted)] {
+        var copying = items
+        copying.recordInstall(previous, for: first)
+        copying.confirmAPKs(for: copying[1])
+        #expect(!copying[0].result.complete)
+        #expect(copying[0].result.message == nil)
+        #expect(copying[0].lastCopy == nil)
+        #expect(!copying[1].result.complete)
+      }
+
       let installed = items.recordInstall(.incomplete(interrupted), for: second)
       #expect(installed == playerPackage)
       #expect(items[0].lastCopy == nil)

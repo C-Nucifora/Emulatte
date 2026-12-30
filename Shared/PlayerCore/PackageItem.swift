@@ -115,12 +115,17 @@ extension Array where Element == PackageItem {
     // Android has confirmed the APKs even if the game data copy stopped.
     guard result.complete || result.gameDataFailure != nil else { return nil }
     self[index].lastCopy = result.gameDataFailure
+    return confirmAPKs(for: self[index])
+  }
 
+  /// Once game data starts, earlier receipts for this app are already stale.
+  @discardableResult
+  package mutating func confirmAPKs(for item: PackageItem) -> String? {
     // A replacement can change splits or overwrite an OBB with the same name
     // and size, even when the version code hasn't changed.
-    guard let package = self[index].archive?.summary.packageName else { return nil }
-    for other in indices where other != index && self[other].archive?.summary.packageName == package
-    {
+    guard let package = item.archive?.summary.packageName else { return nil }
+    for other in indices
+    where self[other].id != item.id && self[other].archive?.summary.packageName == package {
       self[other].result = .ready
       self[other].lastCopy = nil
     }

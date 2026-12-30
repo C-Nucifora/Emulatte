@@ -416,7 +416,10 @@ final class LibraryModel: ObservableObject {
           Task { @MainActor in
             guard self.installWait?.id == attempt.id, bytes >= (self.gameDataBytes ?? 0)
             else { return }
-            if self.gameDataBytes == nil { self.closeInstallWindow() }
+            if self.gameDataBytes == nil {
+              self.packages.confirmAPKs(for: item)
+              self.closeInstallWindow()
+            }
             self.gameDataBytes = bytes
           }
         }
