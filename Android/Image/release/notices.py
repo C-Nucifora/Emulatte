@@ -58,7 +58,7 @@ SUPPLEMENTS = {
     "ThirdParty/Android/Terminal/LLVM/NOTICE":
         "28e3f2f2090174c817053faabf63914265287930c6f30e3bbd8c1aa1819642b4",
     "ThirdParty/Android/Terminal/Native/NOTICE":
-        "d0184a8d917f9d525d62d470f20fb38916c828c71c5d33837913f99aaf4f4045",
+        "49e922622bc80c3c88a474d3ea2fd8761a3497fb87cc9c46f4a879c0772350ae",
     "ThirdParty/Android/Terminal/Rust/COPYRIGHT-library.html":
         "592ea218c47b2b50c8d8c53bf44512856fc93942e6686cca55e64311363681c0",
     "ThirdParty/Android/Terminal/Rust/NOTICE":
@@ -70,7 +70,7 @@ SUPPLEMENTS = {
     "ThirdParty/Android/Terminal/Rust/compiler-builtins/libm/LICENSE.txt":
         "3823dda7cf046602f4b4e77ec8e227863dc4736037cc85bb33d9f19febe16bb7",
     "ThirdParty/Android/Terminal/Rust/crates/NOTICE":
-        "ad9184594e0f476c9f30556d40b9875f42974dbd38cfc794807247f57e63ad2e",
+        "fecc9a0839592170271aca7ce4f19f9bb9714e5b1f6702374e9b10d3c489cafd",
     "ThirdParty/Android/Terminal/Weston/COPYING": "fdb65868f65d0fbdb05c2d3b779e10ce9969fa0c4b9262ba4f260e87086ab860",
     "ThirdParty/Android/Terminal/musl/COPYRIGHT": "b870108ec5e7790e9f9919064f1b9421d62d5f9b0e6c230c6adf7ea2da62e97b",
     "ThirdParty/Android/Terminal/musl/NOTICE": "7603763e56d231b68605d7a70738bf00342e36662a78b90bb94955aa6b576a84",

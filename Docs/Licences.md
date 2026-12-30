@@ -373,8 +373,9 @@ the binary redistribution terms for regular expressions, maths and other
 library routines. The compiler checksums for 1,308 C files in the library's
 debug records match the
 [Android 17 source tree](https://android.googlesource.com/platform/external/musl/+/c2f20d4cea847d485c2921e289bfc30ccc28c204/).
-For the two Arm assembly files we could verify only the paths. Confirm the
-revision against the guest build manifest before distribution. The
+Assembling the 15 Arm sources with Clang `r596125` and applying seven
+relocations reproduced the corresponding code, including `memcpy.S` and
+`memset.S`. Confirm the revision against the guest manifest. The
 [runtime build](https://android.googlesource.com/platform/external/musl/+/c2f20d4cea847d485c2921e289bfc30ccc28c204/Android.bp#231)
 also links Bionic and LLVM code.
 
@@ -384,8 +385,16 @@ byte for byte. The [LLVM notices](../ThirdParty/Android/Terminal/LLVM/NOTICE)
 include the C++ runtime, unwinder, compiler support and Ryu conversion code.
 Debug records identify fmt in `libbase.so` and Bionic code in `libc_musl.so`.
 The [native library notices](../ThirdParty/Android/Terminal/Native/NOTICE)
-use the phone build's source revisions for those libraries, `libcutils.so`,
-`libutils.so` and `liblog.so`. Check them against guest build `16043602`.
+include Bionic's `ScopedFd.h`, the musl startup code in `android/relinterp.c`
+and Binder's separate NDK notice. The phone and guest source candidates
+have identical copies of the Bionic header and the Binder and libutils notices.
+
+We matched 1,502 distinct file paths and checksums from the debug records
+after regenerating 14 Binder files with [AIDL](https://android.googlesource.com/platform/system/tools/aidl/+/679b8d9401ee7f13562da1ee1e94f655a91e8e1e/Android.bp#188)
+and using different revisions for seven sources. Six Binder files match
+[frameworks/native](https://android.googlesource.com/platform/frameworks/native/+/62dcb63411f6ae8d652b44875af57c98a916ca0c/libs/binder/).
+`Unicode.cpp` matches [system/core](https://android.googlesource.com/platform/system/core/+/e3b24cfe765c585e526b0938c53029e6c04805db/libutils/binder/Unicode.cpp).
+The phone manifest alone cannot reproduce this guest.
 
 The
 [manager build](https://android.googlesource.com/platform/packages/modules/Virtualization/+/52a278e3355aeffb1bd87e355a17a76a75d228a6/guest/linux_vm_manager/Android.bp)
@@ -396,6 +405,10 @@ build 15669187. The [Rust notices](../ThirdParty/Android/Terminal/Rust/NOTICE)
 include the standard library copyright page, Unicode terms, compiler
 support code and library credits from the
 [toolchain sources](https://android.googlesource.com/platform/prebuilts/rust-toolchain/linux-musl-x86/+/b87065e0f940d525c25442427cee3e446156ae44/1.96.0/).
+The [toolchain build records](https://android.googlesource.com/toolchain/android_rust/+/b3ad8444a163c951f3822dcd56b251a764a8d929/artifacts/1.96.0/)
+include the manifest and Linux build commands. Applying the five Android
+patches to [Rust 1.96.0](https://android.googlesource.com/toolchain/rustc/+/ad56dc3c8fba8285a376ac98eee367f525e25bec/)
+reproduced the 3,038-file tree `a417006e79027217ef6b2bdd8d9619b299f914db`.
 The [frameworks notice](../ThirdParty/Android/Terminal/Frameworks/NOTICE)
 comes from [Android's Binder source tree](https://android.googlesource.com/platform/frameworks/native/+/593e3052380a5890d9c5fcefcda1e7275f6a2c01/NOTICE).
 
@@ -405,8 +418,8 @@ ELF file symbols. Both `cfg_if` and `libc` occur twice. Of those 58 names,
 whose source trees agree between public builds
 [16031245](https://android.googlesource.com/platform/external/rust/android-crates-io/+/8e7ea0ff49cf1ce2566a92cff8c1661f3cfa93b0/crates/)
 and [16044224](https://android.googlesource.com/platform/external/rust/android-crates-io/+/35d2ede1b24037a3a2407dfcae0384facc0ae153/crates/).
-The export includes the separate BSD notice for the queue in
-`futures-channel`. File symbols alone cannot identify the exact versions
+The export includes source credits from those crates and the separate BSD
+notice for the queue in `futures-channel`. File symbols alone cannot identify the exact versions
 or all the dependencies linked into the executable.
 
 The [phone software bill of materials](https://ci.android.com/builds/submitted/17174557/aosp_cf_arm64_only_phone-userdebug/latest/sbom/sbom.spdx.json)

@@ -21,15 +21,50 @@ futures-io, futures-sink, futures-task, futures-util, glob, libc, log,
 pin-project-lite, serde, serde_core, signal-hook-registry, socket2,
 static_assertions, vsock and zerocopy
 
+bitflags/src/lib.rs, glob/src/lib.rs
+
+Copyright 2014 The Rust Project Developers. See the COPYRIGHT
+file at the top-level directory of this distribution and at
+http://rust-lang.org/COPYRIGHT.
+
+downcast-rs/README.md
+
+Copyright 2020, Ashish Myles (maintainer) and contributors.
+
+errno/src/unix.rs, log/src/lib.rs
+
+Copyright 2015 The Rust Project Developers. See the COPYRIGHT
+file at the top-level directory of this distribution and at
+http://rust-lang.org/COPYRIGHT.
+
 futures-channel, futures-core, futures-io, futures-sink, futures-task,
 futures-util
 
 Copyright (c) 2016 Alex Crichton
 Copyright (c) 2017 The Tokio Authors
 
+log/src/macros.rs
+
+Copyright 2014-2015 The Rust Project Developers. See the COPYRIGHT
+file at the top-level directory of this distribution and at
+http://rust-lang.org/COPYRIGHT.
+
+socket2/src/lib.rs, socket2/src/socket.rs, socket2/src/sys/unix.rs
+
+Copyright 2015 The Rust Project Developers.
+
+vsock/src/lib.rs
+
+Copyright 2019 fsyncd, Berlin, Germany.
+Additional material Copyright the Rust project and it's contributors.
+
 zerocopy
 
+Copyright 2018 The Fuchsia Authors
+Copyright 2022 The Fuchsia Authors
 Copyright 2023 The Fuchsia Authors
+Copyright 2024 The Fuchsia Authors
+Copyright 2025 The Fuchsia Authors
 
 Additional notices and permissions
 
@@ -146,6 +181,10 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
+
+crates/memoffset/src/raw_field.rs (same MIT terms as below)
+
+Copyright (c) 2020 Gilad Naaman, Ralf Jung
 
 crates/memoffset/LICENSE
 

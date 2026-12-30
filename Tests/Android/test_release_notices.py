@@ -236,6 +236,12 @@ class NoticeTests(unittest.TestCase):
              "e62a242304a0b3a78227d9ebac5625cf611cb68136a7181ed2109b274dd47d82"),
             (native, b"bionic/libc/upstream-openbsd/lib/libc/net/base64.c", 2274,
              "fdffb353ff69bcd719b5a5e4ada064610ba285c4bcefc8c70a6b6743b36ff24f"),
+            (native, b"bionic/libc/private/ScopedFd.h", 1398,
+             "ced653068eb97c4fab8d4553bdda17fe6220a9e1deae0d7ba3fcd52f1f216884"),
+            (native, b"external/musl/android/relinterp.c", 1398,
+             "981e7f9ccad23d2ab272322c8167967a43dbcb7e1bb0dd75420a48aee61d42bc"),
+            (native, b"frameworks/native/libs/binder/ndk/NOTICE", 10689,
+             "3c892bf5c5ea4bc860eee7aff856e6716d27c6841732e08fec4a88c4b276978d"),
             (llvm, b"libcxx/src/ryu/d2s.cpp", 1958,
              "63d2aed9d127212bf9e83c20da1a54f7829ae3ab239a3aa9eca0e3e9e43c603e"),
         ):
@@ -298,7 +304,14 @@ class NoticeTests(unittest.TestCase):
         queue = queue.split(b"\ncrates/zerocopy/LICENSE-BSD\n", 1)[0]
         self.assertEqual(hashlib.sha256(queue).hexdigest(),
                          "644159c9763b40492e346c18657888b31050e903ea6d663dd8ca8a0f33f64387")
-        self.assertIn(b"Copyright 2023 The Fuchsia Authors", crates)
+        for year in (2018, 2022, 2023, 2024, 2025):
+            self.assertIn(f"Copyright {year} The Fuchsia Authors".encode(), crates)
+        for year in ("2014", "2015", "2014-2015"):
+            self.assertIn(f"Copyright {year} The Rust Project Developers. See the COPYRIGHT".encode(), crates)
+        self.assertIn(b"Copyright 2019 fsyncd, Berlin, Germany.\n"
+                      b"Additional material Copyright the Rust project and it's contributors.", crates)
+        self.assertIn(b"Copyright (c) 2020 Gilad Naaman, Ralf Jung", crates)
+        self.assertIn(b"Copyright 2020, Ashish Myles (maintainer) and contributors.", crates)
         self.assertEqual(crates.count(b"Copyright (c) Hanno Braun and contributors"), 2)
 
     def test_bootloader_notices_preserve_the_sparse_image_licence_verbatim(self):
