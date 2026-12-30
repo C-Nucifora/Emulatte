@@ -65,17 +65,23 @@ extension ControlEngine {
   static let longestPointerDelta = 4000.0
   private static let tolerance = 1e-9
 
-  // Before a controller report, move existing fingers through the elapsed time.
-  // A gesture still waiting for contacts must use the new report to start.
-  mutating func advance(startGestures: Bool = true) {
+  // Before a release, move existing fingers through the elapsed time. Wait
+  // for the new input state before starting another gesture or turbo tap.
+  mutating func advance(startGestures: Bool = true) -> [(Int, TurboControl)] {
+    var waiting: [(Int, TurboControl)] = []
     for index in states.indices {
       if case .turbo(let body) = profile.controls[index].kind {
-        updateTurbo(index, body)
+        if startGestures || states[index].finger != nil {
+          updateTurbo(index, body)
+        } else if let due = states[index].nextFlip, now >= due - Self.tolerance {
+          waiting.append((index, body))
+        }
       } else if startGestures || states[index].finger != nil {
         updateGesture(index)
       }
       updatePlayback(index)
     }
+    return waiting
   }
 
   mutating func updateGesture(_ index: Int) {
@@ -87,7 +93,7 @@ extension ControlEngine {
     }
   }
 
-  private mutating func updateTurbo(_ index: Int, _ body: TurboControl) {
+  mutating func updateTurbo(_ index: Int, _ body: TurboControl) {
     guard let due = states[index].nextFlip, now >= due - Self.tolerance else { return }
     flip(index, at: body.at)
     let half = 0.5 / body.tapsPerSecond

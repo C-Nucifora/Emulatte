@@ -238,6 +238,36 @@ struct ButtonTests {
     #expect(!rig.engine.needsTicks)
   }
 
+  @Test(arguments: [0.1, 0.12, 5.0])
+  func releasingTurboBeforeTheNextTickDoesNotFireAgain(at time: Double) throws {
+    for (binding, press, release): (InputBinding, GameInput, GameInput) in [
+      (.key(Keys.e), .keyDown(Keys.e), .keyUp(Keys.e)),
+      (.key(Keys.e), .keyDown(Keys.e), .keysUp([Keys.e])),
+      (.mouse(.left), .mouseDown(.left), .mouseUp(.left)),
+      (.controller(.a), .controller(ControllerState(buttons: [.a])), .controller(ControllerState())),
+    ] {
+      let body = TurboControl(at: point(0.5, 0.5), bindings: [binding], tapsPerSecond: 10)
+      var rig = try Rig([Control(id: "turbo", label: "Turbo", kind: .turbo(body))])
+      #expect(rig.send(press, at: 0).phases == [.down])
+      #expect(rig.tick(0.05).phases == [.up])
+      #expect(rig.send(release, at: time).isEmpty)
+      #expect(!rig.engine.needsTicks && rig.tick(time + 1).isEmpty)
+    }
+  }
+
+  @Test func turboKeepsItsScheduleWhileAnotherBindingIsDown() throws {
+    let body = TurboControl(
+      at: point(0.5, 0.5), bindings: [.key(Keys.e), .controller(.a)], tapsPerSecond: 10)
+    var rig = try Rig([Control(id: "turbo", label: "Turbo", kind: .turbo(body))])
+    #expect(rig.send(.keyDown(Keys.e), at: 0).phases == [.down])
+    #expect(rig.send(.controller(ControllerState(buttons: [.a])), at: 0.02).isEmpty)
+    #expect(rig.tick(0.05).phases == [.up])
+    #expect(rig.send(.keysUp([Keys.e]), at: 0.1).phases == [.down])
+    #expect(rig.tick(0.15).phases == [.up])
+    #expect(rig.send(.controller(ControllerState()), at: 0.2).isEmpty)
+    #expect(!rig.engine.needsTicks)
+  }
+
   @Test func wheelStepTapsAButtonBriefly() throws {
     var rig = try Rig([tapButton("next", 0.5, 0.1, .scroll(.down))])
     let down = rig.send(.scroll(dx: 0, dy: -1), at: 0)

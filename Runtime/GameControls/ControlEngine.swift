@@ -125,13 +125,16 @@ public struct ControlEngine: Sendable {
   public mutating func handle(_ input: GameInput, at time: TimeInterval) -> EngineResponse {
     output = []
     if time.isFinite { now = max(now, time) }
+    let waiting: [(Int, TurboControl)]
     switch input {
     // Reserving or lifting the pointer must not start a pending touch.
-    case .focusLost, .reserveContacts: break
-    case .controller, .keyUp, .keysUp, .mouseUp: advance(startGestures: false)
-    default: advance()
+    case .focusLost, .reserveContacts: waiting = []
+    case .controller, .keyUp, .keysUp, .mouseUp: waiting = advance(startGestures: false)
+    default: waiting = advance()
     }
     let consumed = apply(input)
+    // The last binding to a turbo button may just have been released.
+    for (index, body) in waiting { updateTurbo(index, body) }
     return EngineResponse(updates: output, consumed: consumed, motion: motion.sample(at: now))
   }
 
