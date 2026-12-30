@@ -11,7 +11,9 @@ struct FullDiskTests {
       domain: NSCocoaErrorDomain, code: 512,
       userInfo: [NSUnderlyingErrorKey: NSError(
         domain: "outer", code: 1, userInfo: [NSUnderlyingErrorKey: quota as NSError])])
-    for error in [full, quota, CocoaError(.fileWriteOutOfSpace), wrapped] as [any Error] {
+    let write = CocoaError(.fileWriteUnknown, userInfo: [NSUnderlyingErrorKey: full])
+    let download = URLError(.cannotWriteToFile, userInfo: [NSUnderlyingErrorKey: quota])
+    for error in [full, quota, CocoaError(.fileWriteOutOfSpace), wrapped, write, download] as [any Error] {
       #expect(FullDisk.isCause(of: error), "\(error)")
     }
   }
@@ -19,6 +21,7 @@ struct FullDiskTests {
   @Test func leavesOtherErrorsAlone() {
     let others: [any Error] = [
       POSIXError(.EIO), CocoaError(.fileWriteNoPermission), CancellationError(),
+      URLError(.cannotWriteToFile, userInfo: [NSUnderlyingErrorKey: POSIXError(.EACCES)]),
       PlayerError("No"), NSError(domain: "elsewhere", code: Int(ENOSPC)),
     ]
     for error in others { #expect(!FullDisk.isCause(of: error), "\(error)") }

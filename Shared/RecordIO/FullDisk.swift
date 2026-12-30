@@ -14,7 +14,10 @@ package enum FullDisk {
       case NSPOSIXErrorDomain where isCause(Int32(truncatingIfNeeded: current.code)): return true
       case NSCocoaErrorDomain where current.code == CocoaError.fileWriteOutOfSpace.rawValue:
         return true
-      default: next = current.userInfo[NSUnderlyingErrorKey] as? NSError
+      default:
+        // A Swift error can be stored in userInfo without an NSError bridge.
+        guard let cause = current.userInfo[NSUnderlyingErrorKey] as? any Error else { return false }
+        next = cause as NSError
       }
     }
     return false
