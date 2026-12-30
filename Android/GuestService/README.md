@@ -491,7 +491,7 @@ Clear storage asks the user to confirm. Clear cache does not. Android can disabl
 
 ### Expansion file access
 
-All three OBB operations use the primary shared volume and require an installed package visible to the service. They follow the same lock rule as `file.import`. The guest checks the UID and first install time again before returning a list, publishing a file or deleting one. A hidden or missing package returns `not_installed`. Listing can reveal private file names. Import and removal can change game data without another Android prompt.
+All three OBB operations use the primary shared volume and require an installed package visible to the service. They follow the same lock rule as `file.import`. The guest rechecks the primary OBB directory, UID and first install time before returning a list, publishing a file or deleting one. A hidden or missing package returns `not_installed`. Listing can reveal private file names. Import and removal can change game data without another Android prompt.
 
 [Shared storage ignores case](https://android.googlesource.com/platform/build/+/android-17.0.0_r2/target/product/emulated_storage.mk), but package names do not. After each install, [Android gives](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/services/core/java/com/android/server/StorageManagerService.java#5015) the package's OBB directory and the files in it to the new app. Installing `com.example.Game` would hand over the files of `com.example.game`. `install` and all three OBB operations refuse a package whose name differs only by case from another installed one. The guest compares the packages that Android shows it, and then the directory names in the OBB root. Those also cover apps that Android hides from the service. Android [hands over a directory only if it exists](https://android.googlesource.com/platform/system/vold/+/android-17.0.0_r2/VolumeManager.cpp#1134) and [deletes it when the app is uninstalled](https://android.googlesource.com/platform/frameworks/native/+/android-17.0.0_r2/cmds/installd/InstalldNativeService.cpp#1470), so a directory in another case is one that the install would take over. If the service has no access to the OBB root, it can compare only the packages it sees.
 
@@ -610,6 +610,11 @@ and the unwritten bytes of other Downloads imports. Android [defaults to
 5% of the volume, capped at 500 MiB](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/os/storage/StorageManager.java#1570).
 There is no additional fixed size cap. The guest checks the reserve while
 copying and after syncing. Other apps can still consume space during a write.
+The guest checks that the primary volume is still the one used for the
+insert before writing, setting the file time, publishing and confirming the
+name to the Mac. If the volume changes before cleanup, the guest leaves the
+pending file for MediaStore to expire. The same row number on the new
+volume could belong to another download.
 
 ```json
 {"v":1,"op":"file.import","name":"photo.jpg","size":1234,"modified":1609556645000}

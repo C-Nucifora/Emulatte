@@ -129,11 +129,12 @@ class SchemaTests(unittest.TestCase):
 
     def test_import_sets_the_file_time_after_writing_before_publication(self):
         source = pc.Java().files["DownloadImport"]
-        write = source.index("write(context, pending, in, size);")
+        write = source.index("write(context, pending, in, size, volume);")
         publish = source.index("resolver.applyBatch(")
         self.assertLess(source.index('DownloadTime.parse(request.opt("modified")'), write)
         self.assertRegex(source[write:publish],
                          r"if \(modified != null\) \{\s*requireUnlocked\(context\);\s*"
+                         r"volume\.requirePrimary\(Environment\.getExternalStorageDirectory\(\)\);\s*"
                          r"setModified\(resolver, pending, stagingName, modified\);")
 
     def test_table_headers_are_optional_references(self):

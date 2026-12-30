@@ -61,10 +61,11 @@ final class Obb {
         };
     }
 
-    private record Folder(Path path, ObbFiles.Owner owner) {
+    private record Folder(Path path, ObbFiles.Owner owner, StorageRoot volume) {
         void verify(Context context) throws RequestException {
-            // Android can replace the package while answering the lock queries.
+            // The volume or package can change while Android answers the lock queries.
             AppPackages.requireUnlocked(context);
+            volume.requirePrimary(Environment.buildExternalStorageAndroidObbDirs());
             owner.requireSame(requireInstalled(context, path.getFileName().toString()));
         }
     }
@@ -139,15 +140,18 @@ final class Obb {
 
     /**
      * Run this before Android installs a package too, because the install itself hands over the
-     * directory. Without access to the root, only the packages that Android shows can be compared.
+     * directory. Returns the volume we checked, or null if only visible packages could be compared.
      */
-    static void refuseSharedStorage(Context context, String packageName)
+    static StorageRoot refuseSharedStorage(Context context, String packageName)
             throws RequestException, IOException {
         AppPackages.refuseSharedStorage(context, packageName);
         File[] roots = Environment.buildExternalStorageAndroidObbDirs();
-        if (roots.length > 0 && roots[0].canWrite()) {
-            ObbFiles.refuseSharedDirectory(roots[0].toPath(), packageName);
+        if (roots.length == 0 || !roots[0].canWrite()) {
+            return null;
         }
+        StorageRoot volume = StorageRoot.read(roots[0]);
+        ObbFiles.refuseSharedDirectory(volume.path(), packageName);
+        return volume;
     }
 
     private static Folder directory(Context context, JSONObject request)
@@ -156,10 +160,9 @@ final class Obb {
         String packageName = RequestHandler.requireString(request, "package");
         Arguments.packageName(packageName);
         ObbFiles.Owner owner = requireInstalled(context, packageName);
-        refuseSharedStorage(context, packageName);
-        File[] roots = Environment.buildExternalStorageAndroidObbDirs();
+        StorageRoot volume = refuseSharedStorage(context, packageName);
         // A one-session install grant does not give this process the installer mount.
-        if (roots.length == 0 || !roots[0].canWrite()) {
+        if (volume == null) {
             if (installSource(context) == ObbRestart.Grant.ALLOWED) {
                 throw new RequestException(
                         "Restart Android for expansion file access.", "unavailable");
@@ -168,11 +171,11 @@ final class Obb {
                     + "in Android Settings, then restart Android for expansion file access.",
                     "refused");
         }
-        Path directory = roots[0].toPath().resolve(packageName);
+        Path directory = volume.path().resolve(packageName);
         if (Files.isSymbolicLink(directory)) {
             throw new RequestException("Invalid expansion directory.");
         }
-        return new Folder(directory, owner);
+        return new Folder(directory, owner, volume);
     }
 
     private static ObbFiles.Owner requireInstalled(Context context, String packageName)

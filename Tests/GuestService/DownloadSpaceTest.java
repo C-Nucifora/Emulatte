@@ -2,6 +2,8 @@ package org.local.emulatte.guest;
 
 import java.io.ByteArrayInputStream;
 import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 
 final class DownloadSpaceTest {
     private static void refused(long size, long usable, long reserve) throws Exception {
@@ -42,5 +44,30 @@ final class DownloadSpaceTest {
             empty.check();
         }
         System.out.println("pass: Downloads reserve, concurrent writes and cancellation");
+
+        Path root = Files.createTempDirectory(Path.of(args[0]), "downloads");
+        Path first = Files.createDirectory(root.resolve("first"));
+        Path second = Files.createDirectory(root.resolve("second"));
+        // The primary can change both before a retry and while MediaProvider creates the row.
+        Path[] primary = {root.resolve("missing")};
+        int[] attempts = {0};
+        StorageRoot.Pending<String> created = StorageRoot.insert(() -> primary[0].toFile(), () -> {
+            if (++attempts[0] == 1) {
+                throw new IllegalArgumentException("not attached");
+            }
+            primary[0] = first;
+            return "row";
+        }, delay -> primary[0] = attempts[0] == 0 ? first : second);
+        if (attempts[0] != 2 || !created.item().equals("row")) {
+            throw new AssertionError("wrong insert attempt");
+        }
+        created.volume().requirePrimary(second.toFile());
+        try {
+            created.volume().requirePrimary(primary[0].toFile());
+            throw new AssertionError("the primary changed during the insert");
+        } catch (RequestException expected) {
+            // Reject the row before copying or publishing it.
+        }
+        System.out.println("pass: Downloads use the primary volume from the successful attempt");
     }
 }

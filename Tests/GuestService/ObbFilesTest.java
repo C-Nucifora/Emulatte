@@ -2,6 +2,7 @@ package org.local.emulatte.guest;
 
 import java.io.ByteArrayInputStream;
 import java.io.EOFException;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
@@ -149,6 +150,25 @@ final class ObbFilesTest {
         expect(IOException.class, () ->
                 ObbFiles.refuseSharedDirectory(root.resolve("missing"), "org.example.game"));
         System.out.println("ok   a directory spelled in another case belongs to another app");
+
+        StorageRoot volume = StorageRoot.read(root.toFile());
+        File[] original = {root.toFile(), elsewhere.toFile()};
+        volume.requirePrimary(original);
+        expect(RequestException.class, () -> volume.requirePrimary(new File[0]));
+        Path game = root.resolve("org.example.game").resolve(NAME);
+        Files.writeString(game, "new");
+        Wire.AccessCheck switched = () ->
+                volume.requirePrimary(new File[] {elsewhere.toFile(), root.toFile()});
+        expect(RequestException.class, () -> ObbFiles.remove(game, switched));
+        expect(RequestException.class, () -> ObbFiles.receive(game,
+                new ByteArrayInputStream(new byte[] {4, 5, 6}), 3, 0, ALLOW, switched));
+        checkPublished(game);
+        Files.move(root, root.resolveSibling("old-root"));
+        expect(RequestException.class, () -> volume.requirePrimary(original));
+        Files.createDirectory(root);
+        expect(RequestException.class, () -> volume.requirePrimary(original));
+        StorageRoot.read(root.toFile()).requirePrimary(original);
+        System.out.println("ok   a changed primary volume cancels OBB removal and publication");
 
         ObbFiles.Owner owner = new ObbFiles.Owner(10020, 100, 7, 120);
         owner.requireSame(new ObbFiles.Owner(10020, 100, 7, 120));

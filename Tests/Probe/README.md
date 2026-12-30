@@ -108,7 +108,7 @@ and masks use their API integer values.
 | `inputs[]` | `id`, `name`, `sources` mask and `keyCharacterMap` keyboard type. |
 | `features` | Package manager feature names mapped to version numbers. An unnamed GLES requirement uses `reqGlEsVersion` with a version string. |
 | `memory` | `classMiB`, `largeClassMiB` and Boolean `lowRam`. |
-| `storage.data`, `storage.shared` | `totalBytes`, `freeBytes` and `availableBytes` for apps. Both paths can share a filesystem. |
+| `storage.data`, `storage.shared` | `totalBytes` is the filesystem size. `freeBytes` includes reserved blocks. `availableBytes` counts only space available to apps. Both paths can share a filesystem. |
 
 ### New fields and examples
 

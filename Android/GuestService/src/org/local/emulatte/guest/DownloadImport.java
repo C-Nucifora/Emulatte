@@ -50,7 +50,7 @@ final class DownloadImport {
         }
 
         ContentResolver resolver = context.getContentResolver();
-        Uri pending = null;
+        StorageRoot.Pending<Uri> created = null;
         try {
             requireUnlocked(context);
             ContentValues values = new ContentValues();
@@ -58,16 +58,21 @@ final class DownloadImport {
             values.put(Downloads.DISPLAY_NAME, stagingName);
             values.put(Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/");
             values.put(Downloads.IS_PENDING, 1);
-            pending = StorageWait.retry(() -> resolver.insert(
-                    Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values),
-                    SystemClock::sleep);
+            created = StorageRoot.insert(
+                    Environment::getExternalStorageDirectory,
+                    () -> resolver.insert(Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+                            values), SystemClock::sleep);
+            Uri pending = created.item();
             if (pending == null) {
                 throw new RequestException("Android could not create a file in Downloads.");
             }
 
-            write(context, pending, in, size);
+            StorageRoot volume = created.volume();
+            volume.requirePrimary(Environment.getExternalStorageDirectory());
+            write(context, pending, in, size, volume);
             if (modified != null) {
                 requireUnlocked(context);
+                volume.requirePrimary(Environment.getExternalStorageDirectory());
                 setModified(resolver, pending, stagingName, modified);
             }
             // MediaProvider starts the batch transaction before choosing a unique destination.
@@ -80,22 +85,26 @@ final class DownloadImport {
                     .withExpectedCount(1)
                     .build());
             requireUnlocked(context);
+            volume.requirePrimary(Environment.getExternalStorageDirectory());
             requireConnected(in);
             resolver.applyBatch(MediaStore.AUTHORITY, operations);
             String savedName = publishedName(resolver, pending);
-            pending = null;
+            created = null;
+            volume.requirePrimary(Environment.getExternalStorageDirectory());
             return savedName;
         } catch (IOException | ErrnoException | RemoteException | OperationApplicationException
                 | RuntimeException e) {
             // Provider errors can contain the file name or path. The server logs uncaught errors.
             throw new RequestException("Android could not confirm the download.");
         } finally {
-            if (pending != null) {
+            if (created != null && created.item() != null) {
                 try {
+                    // A row number on the new primary volume can belong to a different download.
+                    created.volume().requirePrimary(Environment.getExternalStorageDirectory());
                     // A failed query can follow a successful publish.
-                    resolver.delete(pending, PENDING, null);
-                } catch (RuntimeException ignored) {
-                    // MediaStore expires pending rows if the provider is unavailable.
+                    resolver.delete(created.item(), PENDING, null);
+                } catch (RequestException | RuntimeException ignored) {
+                    // Leave expiry to MediaStore if the volume or provider is unavailable.
                 }
             }
         }
@@ -146,8 +155,8 @@ final class DownloadImport {
         GuestApplication.sharingState(context).require("Unlock Android to transfer files.");
     }
 
-    private static void write(Context context, Uri uri, FileInputStream in, long size)
-            throws RequestException, IOException, ErrnoException {
+    private static void write(Context context, Uri uri, FileInputStream in, long size,
+            StorageRoot volume) throws RequestException, IOException, ErrnoException {
         ParcelFileDescriptor file = context.getContentResolver().openFileDescriptor(uri, "rw");
         if (file == null) {
             throw new RequestException("Android could not open the new download.");
@@ -157,8 +166,8 @@ final class DownloadImport {
             if (!OsConstants.S_ISREG(stat.st_mode) || stat.st_size != 0) {
                 throw new RequestException("Android did not provide a new regular file.");
             }
-            // Wait for the actual primary volume to mount before checking its free space.
-            File root = Environment.getExternalStorageDirectory();
+            volume.requirePrimary(Environment.getExternalStorageDirectory());
+            File root = volume.path().toFile();
             long reserve = context.getSystemService(StorageManager.class).getStorageLowBytes(root);
             try (DownloadSpace space = DownloadSpace.claim(size, root::getUsableSpace, reserve)) {
                 Wire.copyExactly(in, out, size, () -> {
