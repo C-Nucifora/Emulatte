@@ -208,9 +208,9 @@ final class ClipboardSync: NSObject, ObservableObject {
     guard let record, let session, reads.isWatching, isFrontmost(pid) else { return }
     let board = NSPasteboard.general
     guard board.changeCount == count else { return }
-    // The guest handles requests on separate threads. A second write could
-    // finish first. Keep only the latest report and recheck it after the reply.
-    if send != nil {
+    // A window can report another copy while the pasteboard owner supplies
+    // text. Keep the latest report until both the read and guest write finish.
+    if reads.isReading || send != nil {
       nextReport = (count, pid)
       return
     }
@@ -229,7 +229,11 @@ final class ClipboardSync: NSObject, ObservableObject {
       }
       return text
     }
-    guard let text else { return }
+    guard let text else {
+      // A provider that changes the board on every read must not grow the stack.
+      if nextReport != nil { Task { forwardNextReport() } }
+      return
+    }
     send = Task {
       let handled: Bool
       if !Task.isCancelled, isFrontmost(pid), board.changeCount == count {
@@ -242,10 +246,13 @@ final class ClipboardSync: NSObject, ObservableObject {
       guard self.session === session else { return }
       changes.finishRead(count, handled: handled)
       send = nil
-      if let nextReport {
-        self.nextReport = nil
-        forward(nextReport.count, from: nextReport.pid)
-      }
+      forwardNextReport()
     }
+  }
+
+  private func forwardNextReport() {
+    guard let nextReport else { return }
+    self.nextReport = nil
+    forward(nextReport.count, from: nextReport.pid)
   }
 }

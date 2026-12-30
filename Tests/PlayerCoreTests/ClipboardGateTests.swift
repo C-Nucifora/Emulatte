@@ -59,4 +59,24 @@ struct ClipboardReadGateTests {
     #expect(result == nil)
     #expect(gate.read { "new" } == "new")
   }
+
+  @Test(arguments: [false, true])
+  func aSecondWindowMustWaitForThePasteboardOwner(restart: Bool) {
+    let gate = ClipboardReadGate()
+    gate.start()
+    let first = gate.read {
+      if restart {
+        gate.stop()
+        gate.start()
+      }
+      let nested = gate.read {
+        Issue.record("The next window read the same change while the first was waiting")
+        return "nested"
+      }
+      #expect(nested == nil)
+      return "first"
+    }
+    #expect(first == (restart ? nil : "first"))
+    #expect(gate.read { "next" } == "next")
+  }
 }

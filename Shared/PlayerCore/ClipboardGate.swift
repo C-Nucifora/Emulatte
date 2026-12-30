@@ -33,6 +33,8 @@ public struct ClipboardGate: Sendable {
 package final class ClipboardReadGate {
   private final class Watch {}
   private var watch: Watch?
+  // A replacement watch must also wait for the old provider to return.
+  package private(set) var isReading = false
 
   package init() {}
 
@@ -42,7 +44,10 @@ package final class ClipboardReadGate {
   package func stop() { watch = nil }
 
   package func read(_ provider: () -> String?) -> String? {
-    guard let watch, let text = provider(), self.watch === watch else { return nil }
+    guard let watch, !isReading else { return nil }
+    isReading = true
+    defer { isReading = false }
+    guard let text = provider(), self.watch === watch else { return nil }
     return text
   }
 }
