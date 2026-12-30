@@ -765,6 +765,8 @@ def run(args, held, manifest, migrated, release):
             if args.connections_stdin:
                 threading.Thread(target=serve_channel, daemon=True).start()
             hold = os.environ.get("SMOKE_HOLD_START")
+            if hold:
+                print("start recorded", flush=True)
             # A test keeps Android from running for as long as this file is there.
             while hold and os.path.exists(hold) and not engine.stop.wait(0.02):
                 pass

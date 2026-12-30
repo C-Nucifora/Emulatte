@@ -98,7 +98,7 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
         there got "Android has not started from these disks yet" whenever the engine was
         the slower of the two. So this hands over once the engine has sent the milestone
         `reaches`, the last one that these images get to before a confirm. With `hold`
-        the test says when by calling what it is given.
+        it waits for the engine to record the attempt, then the test releases Android.
 
         The wait follows the engine's own events and has no time limit. It ends with the
         engine if that goes first. It cannot tell an engine that hangs before the milestone
@@ -112,7 +112,8 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
         engine = subprocess.Popen(
             [*self.engine_command, "cuttlefish", str(images), "--runtime", str(runtime),
              "--instance", str(self.instance), "--avb-key", str(self.key)],
-            env=environment, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+            env=environment, stdout=subprocess.PIPE if hold else subprocess.DEVNULL,
+            stderr=subprocess.PIPE, text=True)
         try:
             deadline = time.monotonic() + 20
             with ExitStack() as stack:
@@ -143,7 +144,10 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
                             return
                     self.fail("the engine ended before Android got to " + reaches)
 
-                if not hold:
+                if hold:
+                    # Both sockets can already answer while begin() is saving the manifest.
+                    self.assertEqual(engine.stdout.readline(), "start recorded\n")
+                else:
                     runs()
                 yield (lambda line: command(sock, replies, line)), runs
         finally:
@@ -152,6 +156,8 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
                 engine.wait(20)
             finally:
                 engine.kill()
+                if engine.stdout is not None:
+                    engine.stdout.close()
                 engine.stderr.close()
 
     def files(self, folder):
