@@ -334,9 +334,17 @@ public enum AppLauncher {
   public static func owner(
     ofProcess process: pid_t, launcher url: URL, in directory: URL, executable: URL
   ) -> LauncherOwner? {
+    app(ofProcess: process, launcher: url, in: directory, executable: executable)?.owner
+  }
+
+  /// Keep the component verified with the running program. The Finder can move
+  /// the bundle or put another app at the same path while this process runs.
+  public static func app(
+    ofProcess process: pid_t, launcher url: URL, in directory: URL, executable: URL
+  ) -> LauncherApp? {
     app(at: url, in: directory, executable: executable) {
       CodeSignature.isRunning(process, hash: $0)
-    }?.owner
+    }
   }
 
   /// Where the bundle of a process lies. Launch Services can take a moment to know a new

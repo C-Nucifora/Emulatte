@@ -26,7 +26,8 @@ public struct LauncherRetry: Sendable {
 public struct LauncherChecks<Process: Equatable, Request: Equatable> {
   private enum State {
     case checking([Request])
-    case accepted, refused
+    case accepted(LauncherComponent)
+    case refused
   }
 
   public enum Step: Equatable {
@@ -59,12 +60,22 @@ public struct LauncherChecks<Process: Equatable, Request: Equatable> {
   }
 
   /// Returns the requests that waited, or nil if the process has ended since.
-  public mutating func finish(_ process: Process, pid: pid_t, accepted: Bool) -> [Request]? {
+  public mutating func finish(
+    _ process: Process, pid: pid_t, accepted component: LauncherComponent?
+  ) -> [Request]? {
     guard let entry = entries[pid], entry.process == process,
       case .checking(let waiting) = entry.state
     else { return nil }
-    entries[pid] = (process, accepted ? .accepted : .refused)
+    entries[pid] = (process, component.map(State.accepted) ?? .refused)
     return waiting
+  }
+
+  /// A running launcher keeps its checked component even if its bundle moves.
+  public func component(of process: Process, pid: pid_t) -> LauncherComponent? {
+    guard let entry = entries[pid], entry.process == process,
+      case .accepted(let component) = entry.state
+    else { return nil }
+    return component
   }
 
   public func refused(_ process: Process, pid: pid_t) -> Bool {

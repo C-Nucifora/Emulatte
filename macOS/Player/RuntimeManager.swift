@@ -317,13 +317,13 @@ final class RuntimeManager: NSObject, ObservableObject {
 
   /// Compares the running code with this program. That reads both programs and
   /// waits for Security, so it must stay off the main thread and off Swift's own.
-  private nonisolated static func owner(of pid: pid_t, launcher: URL) async -> LauncherOwner? {
+  private nonisolated static func checkedApp(of pid: pid_t, launcher: URL) async -> LauncherApp? {
     await withCheckedContinuation { continuation in
       DispatchQueue.global(qos: .userInitiated).async {
         let program = try? AppLauncher.program
         continuation.resume(
           returning: program.flatMap {
-            AppLauncher.owner(
+            AppLauncher.app(
               ofProcess: pid, launcher: launcher, in: PlayerPaths.launchers, executable: $0)
           })
       }
@@ -415,6 +415,10 @@ final class RuntimeManager: NSObject, ObservableObject {
     }
   }
 
+  func launcherID(_ process: NSRunningApplication) -> GuestApp.ID? {
+    checks.component(of: process, pid: process.processIdentifier)
+  }
+
   func backgroundState(excluding pid: pid_t? = nil) -> AndroidLifecycle.State {
     // A launcher can appear in the workspace before its first wake request.
     let hasApps = !waiting.isEmpty || NSWorkspace.shared.runningApplications.contains { app in
@@ -473,10 +477,10 @@ final class RuntimeManager: NSObject, ObservableObject {
   private func check(_ source: NSRunningApplication, bundle: URL) {
     let pid = source.processIdentifier
     Task { [weak self] in
-      let owner = await Self.owner(of: pid, launcher: bundle)
-      guard let self, let waited = self.checks.finish(source, pid: pid, accepted: owner != nil)
+      let app = await Self.checkedApp(of: pid, launcher: bundle)
+      guard let self, let waited = self.checks.finish(source, pid: pid, accepted: app?.component)
       else { return }
-      guard let owner else {
+      guard let app else {
         guard let first = waited.first,
           let retry = LauncherRetry(
             session: first.request.session, isRunning: !source.isTerminated && first.isRunning)
@@ -484,7 +488,7 @@ final class RuntimeManager: NSObject, ObservableObject {
         onRejectedLauncher?(source, bundle, retry)
         return
       }
-      owners[pid] = owner
+      owners[pid] = app.owner
       onAcceptedLauncher?(bundle)
       for held in waited { handle(held, from: source) }
     }

@@ -462,7 +462,7 @@ final class NotificationRelay: NSObject, ObservableObject, UNUserNotificationCen
     else { return }
     let package = alert.latest.package
     let apps = model.session.library.filter { $0.package.utf8.elementsEqual(package.utf8) }
-    let running = model.session.runningApps.compactMap { Self.launcherID($0) }
+    let running = model.session.runningApps.compactMap { model.session.launcherID($0) }
     guard let app = apps.first(where: { running.contains($0.id) }) ?? apps.first else {
       status = "This notification has no app in the library."
       return
@@ -470,13 +470,6 @@ final class NotificationRelay: NSObject, ObservableObject, UNUserNotificationCen
     // Launch Services asks an existing launcher to show its window. A new launcher
     // must finish its normal Android launch before the content intent can run.
     if responses.click(id, app: app) { model.launch(app) }
-  }
-
-  private static func launcherID(_ process: NSRunningApplication) -> GuestApp.ID? {
-    guard let url = process.bundleURL, let info = Bundle(url: url)?.infoDictionary,
-      let package = info["PlayerPackage"] as? String, let activity = info["PlayerActivity"] as? String
-    else { return nil }
-    return GuestApp.ID(package: package, activity: activity)
   }
 
   /// Called in the launcher process. Never broadcast the notification ID or its content.
@@ -492,7 +485,7 @@ final class NotificationRelay: NSObject, ObservableObject, UNUserNotificationCen
     let parts = message.split(separator: ":")
     guard parts.count == 2, let pid = pid_t(parts[0]), let port = Int(parts[1]), port > 0,
       let launcher = model.session.runningApps.first(where: { $0.processIdentifier == pid }),
-      let appID = Self.launcherID(launcher),
+      let appID = model.session.launcherID(launcher),
       DisplayLease.owns(port: port, session: session.id, pid: pid)
     else { return }
     for (id, app) in responses.windowReady(for: appID) {
