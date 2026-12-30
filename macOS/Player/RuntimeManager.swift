@@ -571,8 +571,9 @@ final class RuntimeManager: NSObject, ObservableObject {
     if hasControl, currentOwner == owner {
       onShowSystem?()
       if phase == .waitingForAndroid && !ownsEngine { togglePause() }
-    } else if switcher.active.map({ $0.target == owner })
-      ?? (phase == .starting ? currentOwner == owner : phase == .stopped && selectedOwner == owner)
+    } else if switcher.active?.target == owner
+      || (phase == .starting && currentOwner == owner)
+      || (phase == .stopped && switcher.active == nil && selectedOwner == owner)
     {
       systemRequest.ask(held.request.pid, owner: owner) { held.isRunning }
     }
