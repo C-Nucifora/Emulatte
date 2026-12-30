@@ -191,7 +191,7 @@ struct RecoveryNoticeTests {
     let files = FileManager.default
     let root = files.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
     defer { try? files.removeItem(at: root) }
-    try files.createDirectory(at: root, withIntermediateDirectories: false)
+    try PlayerPaths.privateDirectory(root)
     let source = root.appending(path: "org.example.game.json")
     let record = "Controls.org.example.game"
     let original = Data(repeating: 32, count: (1 << 20) + 1)
