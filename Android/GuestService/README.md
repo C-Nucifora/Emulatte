@@ -792,7 +792,9 @@ From `truncate` on, the Mac collects the new contents beside the original. `clos
 
 The guest asks for confirmation with `"confirm":true` on `sync` and `close`. Only a successful replacement gets a fresh `receipt` string. Before sending another request, the guest returns that string in a single frame such as `{"v":1,"receipt":"8D95F576-A56F-4947-88C7-8A6356FF65DA"}`. This frame has no `op` and gets no reply. Closing after a successful `sync` does not replace the file again.
 
-After confirmation, the Mac discards the old file unless it detects that an editor changed it through an open handle. In that case it tries to keep the edited version in temporary storage, warns the person on the Mac and continues sharing. On volumes without atomic swaps it copies from the open descriptor only when it detects an edit or the reply fails.
+After confirmation, the Mac discards the old file unless it detects that an editor changed it through an open handle. In that case it tries to keep the edited version in temporary storage, warns the person on the Mac and continues sharing.
+
+If the volume lacks atomic swaps or the old file loses its temporary name, the Mac can still copy from the open descriptor. It does this only when it detects an edit or the reply fails. If another file occupies the temporary name, the Mac tries a fresh temporary directory and leaves the other file alone.
 
 If the reply fails or the confirmation is missing or invalid when the share ends, the new file stays in place. The Mac tries to keep the old file in temporary storage and tells the person where to find it. Neither path goes over the wire. An older Mac ignores `confirm`, so the guest sends no confirmation. With an older guest, the Mac can detect a failed write but cannot tell whether the guest read a reply that the socket accepted.
 

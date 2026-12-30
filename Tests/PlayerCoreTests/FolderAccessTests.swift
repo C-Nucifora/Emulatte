@@ -553,6 +553,50 @@
       }
     }
 
+    @Test(arguments: [false, true])
+    func rollbackOnlyRestoresTheOriginal(unrelated: Bool) throws {
+      try withFolder { root, _ in
+        let url = root.appending(path: "note.txt")
+        let edited = Data("Mac edit".utf8)
+        let android = Data("Android edit".utf8)
+        let other = Data("unrelated".utf8)
+        try original.write(to: url)
+        var temporary: URL?
+        var swaps = 0
+        let access = try FolderAccess(folder: root) { source, folder, name, swap in
+          let path = URL(filePath: source)
+          temporary = path
+          guard FolderAccess.renameFile(source, folder, name, swap: swap) else { return false }
+          swaps += 1
+          if swaps == 1 {
+            do {
+              if unrelated {
+                try other.write(to: path, options: .atomic)
+              } else {
+                try edited.write(to: path)
+              }
+            } catch { Issue.record(error) }
+          }
+          return true
+        }
+        let id = try #require(try access.list(access.root.id).first).id
+        #expect(throws: POSIXError(.ESTALE)) { try replace(id, in: access, with: android) }
+        let path = try #require(temporary)
+        #expect(swaps == (unrelated ? 1 : 2))
+        #expect(try Data(contentsOf: url) == (unrelated ? android : edited))
+        if unrelated {
+          if FileManager.default.fileExists(atPath: path.path) {
+            defer { removeTemporaryNote(path) }
+            #expect(try Data(contentsOf: path) == other)
+          } else {
+            Issue.record("The unrelated file disappeared.")
+          }
+        } else {
+          #expect(!FileManager.default.fileExists(atPath: path.deletingLastPathComponent().path))
+        }
+      }
+    }
+
     @Test(arguments: [false, true], [FolderAccess.Replacement.Reply.delivered, .lost])
     func recoveryNeverClaimsAnUnrelatedFile(
       swaps: Bool, reply: FolderAccess.Replacement.Reply
@@ -561,7 +605,45 @@
         let other = Data("another file".utf8)
         let path = try publishNote(in: root, swaps: swaps, sync: false) { save, temporary in
           try other.write(to: temporary, options: .atomic)
-          #expect(save.finish(reply)?.url == nil)
+          let previous = save.finish(reply)
+          if reply == .lost, let copy = previous?.url, copy != temporary {
+            defer { removeTemporaryNote(copy) }
+            #expect(try Data(contentsOf: copy) == original)
+          } else if reply == .lost {
+            Issue.record("The original needs a separate recovery file.")
+          } else {
+            #expect(previous == nil)
+          }
+          #expect(try Data(contentsOf: save.file) == Data("new".utf8))
+        }
+        defer { removeTemporaryNote(path) }
+        #expect(try Data(contentsOf: path) == other)
+      }
+    }
+
+    @Test(arguments: [false, true], [FolderAccess.Replacement.Reply.delivered, .lost])
+    func aDisplacedMacEditIsRecoveredUnderAnotherName(
+      swaps: Bool, reply: FolderAccess.Replacement.Reply
+    ) throws {
+      try withFolder { root, _ in
+        var editor: FileHandle?
+        let edited = Data("mine".utf8)
+        let other = Data("unrelated".utf8)
+        let path = try publishNote(
+          in: root, swaps: swaps, sync: true,
+          beforeSave: { editor = try FileHandle(forWritingTo: $0) }
+        ) { save, temporary in
+          try other.write(to: temporary, options: .atomic)
+          try overwriteKeepingDate(try #require(editor), with: edited)
+          try editor?.close()
+          let previous = save.finish(reply)
+          #expect(previous?.edited == true)
+          if let copy = previous?.url, copy != temporary {
+            defer { removeTemporaryNote(copy) }
+            #expect(try Data(contentsOf: copy) == edited)
+          } else {
+            Issue.record("The edited original needs a separate recovery file.")
+          }
           #expect(try Data(contentsOf: save.file) == Data("new".utf8))
         }
         defer { removeTemporaryNote(path) }
@@ -578,14 +660,17 @@
         ) { save, temporary in
           try editor?.write(contentsOf: Data("A longer note from a Mac app".utf8))
           try editor?.close()
-          try Data("unrelated".utf8).write(to: temporary)
+          let folder = temporary.deletingLastPathComponent().path
+          try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder)
+          defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder)
+          }
           let previous = try #require(save.finish(.delivered))
           #expect(previous.edited)
           #expect(previous.url == nil)
           #expect(try Data(contentsOf: save.file) == Data("new".utf8))
         }
-        defer { removeTemporaryNote(path) }
-        #expect(try Data(contentsOf: path) == Data("unrelated".utf8))
+        #expect(!FileManager.default.fileExists(atPath: path.deletingLastPathComponent().path))
       }
     }
 
