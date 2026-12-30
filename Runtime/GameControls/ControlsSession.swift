@@ -253,6 +253,11 @@ public final class ControlsSession {
 
   // MARK: - Input
 
+  func releaseKeys(_ codes: [UInt16], at time: TimeInterval) {
+    takenKeys.subtract(codes)
+    run(.keysUp(codes), at: time)
+  }
+
   public func handle(_ event: ControlsKeyEvent) -> Bool {
     guard event.isDown else {
       let wasTaken = takenKeys.remove(event.code) != nil

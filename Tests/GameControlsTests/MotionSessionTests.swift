@@ -98,6 +98,30 @@ struct MotionSessionTests {
     #expect(!controls.needsTicks)
   }
 
+  @Test(arguments: [[Keys.a, Keys.d], [Keys.d, Keys.a]])
+  func missedReleasesOfOpposingKeysKeepSteeringCentred(_ keys: [UInt16]) throws {
+    let body = TiltControl(left: [.key(Keys.a)], right: [.key(Keys.d)], returnsToRest: false)
+    let tilt = Control(id: "t", label: "Tilt", kind: .tilt(body))
+    let controls = try session(ControlProfile(name: "", controls: [tilt]))
+    var order = KeyOrder()
+    for (index, code) in keys.enumerated() {
+      let event = ControlsKeyEvent(code: code, isDown: true, time: Double(index) * 0.01)
+      let used = order.route(event, to: controls, typing: .off)
+      #expect(used)
+    }
+    controls.tick(at: 0.25)
+    sink.readings = []
+
+    let missed = KeyOrder.missedReleases(of: order.usedKeys, isSecureInputOn: false) { _ in false }
+    order.releaseMissedKeys(missed, in: controls, at: 0.3)
+    controls.tick(at: 0.55)
+    controls.tick(at: 30)
+    #expect(sink.readings.isEmpty)
+    #expect(order.usedKeys.isEmpty)
+    #expect(controls.heldKeys.isEmpty)
+    #expect(!controls.needsTicks)
+  }
+
   @Test func releasingBothDirectionsKeepsTheLastTiltWhenReturnIsOff() throws {
     let body = TiltControl(
       left: [.trigger(.left)], forward: [.controller(.dpadUp)], returnsToRest: false)

@@ -31,7 +31,7 @@ import Foundation
 //   Keys: `NSEvent.keyCode`. Skip repeats and Command shortcuts. Modifiers
 //   arrive as `flagsChanged`; send their key codes as down and up to bind them.
 //   AppKit drops key ups while Command is held and during menu tracking, so
-//   keep `InputView`'s release check and send `.keyUp` for what it finds.
+//   send one `.keysUp` with all the releases found in the same poll.
 //   Pointer: `deltaX` and `deltaY` while `isMouseLookCaptured`. The host hides
 //   and locks the cursor while that is true, and should offer Escape to call
 //   `.setMouseCapture(false)`.

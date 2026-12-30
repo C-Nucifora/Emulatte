@@ -352,8 +352,10 @@ final class ControlsEvents: NSObject {
     let missed = KeyOrder.missedReleases(
       of: watchedKeys, isSecureInputOn: IsSecureEventInputEnabled(),
       isDown: { CGEventSource.keyState(.combinedSessionState, key: $0) })
-    for code in missed { _ = key(code, isDown: false, flags: []) }
-    if session.needsTicks { session.tick(at: now) }
+    let time = now
+    watchedKeys.subtract(missed)
+    order.releaseMissedKeys(missed, in: session, at: time)
+    if session.needsTicks { session.tick(at: time) }
   }
 
   private func setCursorHeld(_ hold: Bool) {

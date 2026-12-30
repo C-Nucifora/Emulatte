@@ -93,6 +93,39 @@ struct SessionTests {
     #expect(sink.sent == [[:]])
   }
 
+  @Test func missedReleasesLiftADiagonalWithoutTurning() throws {
+    let session = try makeSession([joystick(travelTime: 0, stick: nil)])
+    var order = KeyOrder()
+    for code in [Keys.w, Keys.d] {
+      let event = ControlsKeyEvent(code: code, isDown: true, time: 0)
+      _ = order.route(event, to: session, typing: .off)
+    }
+    let diagonal = try #require(sink.down[2])
+    #expect(diagonal.x > 0.2 && diagonal.y < 0.5)
+    sink.sent = []
+    order.releaseMissedKeys([Keys.d, Keys.w], in: session, at: 0.1)
+    #expect(sink.sent == [[:]])
+  }
+
+  @Test func missedReleasesCancelTurboBeforeAnotherTap() throws {
+    let turbo = TurboControl(at: point(0.5, 0.5), bindings: [.key(Keys.e)], tapsPerSecond: 10)
+    let session = try makeSession([
+      tapButton("jump", 0.8, 0.5, .key(Keys.a)),
+      Control(id: "t", label: "Turbo", kind: .turbo(turbo)),
+    ])
+    var order = KeyOrder()
+    for code in [Keys.a, Keys.e] {
+      let event = ControlsKeyEvent(code: code, isDown: true, time: 0)
+      _ = order.route(event, to: session, typing: .off)
+    }
+    session.tick(at: 0.05)
+    #expect(sink.down == [2: Spot(0.8, 0.5)])
+    sink.sent = []
+    order.releaseMissedKeys([Keys.a, Keys.e], in: session, at: 0.1)
+    #expect(sink.sent == [[:]])
+    #expect(!session.needsTicks)
+  }
+
   @Test func switchingDirectionsInOneReportKeepsTheSameTouch() throws {
     var stick = joystick(travelTime: 0, stick: nil)
     stick.setBindings([.controller(.dpadUp)], for: .up)

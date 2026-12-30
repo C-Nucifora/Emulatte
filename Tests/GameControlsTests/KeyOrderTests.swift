@@ -37,6 +37,10 @@ private final class Window {
       ControlsKeyEvent(code: code, isDown: false, time: 0), to: session, typing: typing)
   }
 
+  func missed(_ codes: [UInt16]) {
+    order.releaseMissedKeys(codes, in: session, at: 0)
+  }
+
   func reset() { order.reset() }
 }
 
@@ -193,6 +197,40 @@ struct KeyOrderTests {
     #expect(window.usedKeys.isEmpty)
     #expect(!window.press(control))
     #expect(window.usedKeys.isEmpty)
+  }
+
+  @Test func onlyMissedKeysReturnToTyping() throws {
+    let window = try makeWindow()
+    #expect(window.press(Keys.w))
+    #expect(window.press(Keys.space))
+    window.typing = .editing
+    window.missed([Keys.space])
+    #expect(window.usedKeys == [Keys.w])
+    #expect(window.session.heldKeys == [Keys.w])
+    #expect(!window.press(Keys.space, isRepeat: true))
+    #expect(window.press(Keys.w, isRepeat: true))
+    #expect(window.lift(Keys.w))
+  }
+
+  @Test func anEmptyPollDoesNotAdvanceTheSession() throws {
+    let window = try makeWindow()
+    #expect(window.press(Keys.w))
+    var changes = 0
+    window.session.onChange = { changes += 1 }
+    window.missed([])
+    #expect(changes == 0)
+    #expect(window.usedKeys == [Keys.w])
+    #expect(window.session.heldKeys == [Keys.w])
+  }
+
+  @Test func aMissedToggleReleaseClearsTheSessionAndTheWindow() throws {
+    let window = try makeWindow()
+    #expect(window.press(Keys.grave))
+    #expect(!window.session.isEnabled)
+    window.missed([Keys.grave])
+    #expect(window.usedKeys.isEmpty)
+    #expect(!window.lift(Keys.grave))
+    #expect(!window.session.isEnabled)
   }
 
   @Test func theKeyboardIsNotAskedWhileSecureInputIsOn() {

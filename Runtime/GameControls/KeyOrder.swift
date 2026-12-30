@@ -101,6 +101,17 @@ public struct KeyOrder: Equatable, Sendable {
     isSecureInputOn ? [] : held.sorted().filter { !isDown($0) }
   }
 
+  /// Release the keys from one poll together. Recalculating between releases
+  /// can make a joystick turn or a turbo button tap once more.
+  @MainActor
+  public mutating func releaseMissedKeys(
+    _ codes: [UInt16], in session: ControlsSession, at time: Double
+  ) {
+    guard !codes.isEmpty else { return }
+    usedKeys.subtract(codes)
+    session.releaseKeys(codes, at: time)
+  }
+
   /// The window lost the keyboard and the session let go of everything.
   public mutating func reset() { usedKeys = [] }
 }
