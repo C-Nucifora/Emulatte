@@ -77,16 +77,18 @@ extension ControlEngine {
           waiting.append((index, body))
         }
       } else if states[index].finger != nil {
-        updateGesture(index, before: input)
+        // A controller report resolves capture before advancing the look stick.
+        if case .controller = input, case .mouseLook = profile.controls[index].kind { continue }
+        updateGesture(index)
       }
     }
     return waiting
   }
 
-  mutating func updateGesture(_ index: Int, before input: GameInput? = nil) {
+  mutating func updateGesture(_ index: Int, recenter: Bool = true) {
     switch profile.controls[index].kind {
     case .joystick(let body): updateJoystick(index, body)
-    case .mouseLook(let body): updateStickLook(index, body, before: input)
+    case .mouseLook(let body): updateStickLook(index, body, recenter: recenter)
     case .pinchRotate(let body): updatePinch(index, body)
     default: break
     }
@@ -180,10 +182,15 @@ extension ControlEngine {
     return true
   }
 
-  private mutating func updateStickLook(
-    _ index: Int, _ body: MouseLookControl, before input: GameInput?
-  ) {
-    guard let side = body.stick, let stick = deflection(of: side, deadZone: body.deadZone) else {
+  func lookStick(at index: Int, in state: ControllerState) -> Vector? {
+    guard case .mouseLook(let body) = profile.controls[index].kind, let side = body.stick else {
+      return nil
+    }
+    return deflection(of: side, deadZone: body.deadZone, in: state)
+  }
+
+  private mutating func updateStickLook(_ index: Int, _ body: MouseLookControl, recenter: Bool) {
+    guard let stick = lookStick(at: index, in: controller) else {
       states[index].isMoving = false
       if states[index].isStickEngaged {
         states[index].isStickEngaged = false
@@ -204,11 +211,6 @@ extension ControlEngine {
     }
     let seconds = min(now - states[index].moved, Self.longestStep)
     states[index].moved = now
-    // Finish the drag up to the edge, but don't start another touch on release.
-    let recenter =
-      if case .controller(let next) = input {
-        deflection(of: side, deadZone: body.deadZone, in: next) != nil
-      } else { true }
     drag(index, body, by: stick * (body.stickSpeed * height * seconds), recenter: recenter)
   }
 

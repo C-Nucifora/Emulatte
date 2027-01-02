@@ -444,8 +444,11 @@ public struct ControlEngine: Sendable {
     guard let index = mouseLookIndex, isOn != isMouseLookCaptured else { return }
     isMouseLookCaptured = isOn
     guard !isOn else { return }
-    liftFinger(index)
-    states[index].isStickEngaged = false
+    // Keep an ongoing stick drag. A new stick must wait for button presses.
+    if !states[index].isStickEngaged || lookStick(at: index, in: controller) == nil {
+      liftFinger(index)
+      states[index].isStickEngaged = false
+    }
     let fired = claims.filter { binding, claim in
       guard case .mouse = binding, case .fire = profile.controls[claim.index].kind else {
         return false
@@ -467,12 +470,10 @@ public struct ControlEngine: Sendable {
   }
 
   private mutating func update(controller state: ControllerState) {
-    let old = controller
-    controller = state
     var released: [InputBinding] = []
     var pressed: [InputBinding] = []
     for button in ControllerButton.allCases
-    where old.buttons.contains(button) != state.buttons.contains(button) {
+    where controller.buttons.contains(button) != state.buttons.contains(button) {
       if state.buttons.contains(button) {
         pressed.append(.controller(button))
       } else {
@@ -495,6 +496,15 @@ public struct ControlEngine: Sendable {
     // and releasing a diagonal never leaves just one direction held.
     let starts = pressed.compactMap { claim($0) }
     let ends = released.compactMap { claims.removeValue(forKey: $0) }
+
+    // Finish the old stick motion before lifting any buttons. The same report
+    // can toggle capture, so only stop at the edge if both inputs let go.
+    if let index = mouseLookIndex, states[index].isStickEngaged, states[index].finger != nil {
+      let toggles = starts.contains { $0.claim.index == index && !$0.wasHeld }
+      let captured = isMouseLookCaptured != toggles
+      updateGesture(index, recenter: captured || lookStick(at: index, in: state) != nil)
+    }
+    controller = state
 
     // A waiting gesture must not take a contact while other controls release.
     for claim in ends where !drivesGesture(claim) { finishRelease(claim) }
