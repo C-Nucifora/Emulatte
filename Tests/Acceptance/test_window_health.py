@@ -153,6 +153,8 @@ class WindowTransitionTests(unittest.TestCase):
         gate = Path(f"{self.trace}.refuse-launch")
         gate.touch()
         self.assertFalse(self.engine.request("launch", request)["ok"])
+        refused, = (e["refusedLaunch"] for e in self.events() if "refusedLaunch" in e)
+        self.assertEqual(refused, {key: request[key] for key in ("package", "activity", "display")})
         self.assertFalse(any("launched" in event for event in self.events()))
         self.assertIs(self.engine.screens[2], screen)
         gate.unlink()

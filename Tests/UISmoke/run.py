@@ -912,9 +912,12 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
         warning = "Cannot reopen Plum"
 
         def retry_advice():
-            shown = texts("Plum", presence=True)
-            return warning in shown and any("File > Reopen App" in text and "Refresh" in text
-                                            and "restart Android" not in text for text in shown)
+            # A partial scan can miss a separate instruction to restart Android.
+            shown = texts("Plum")
+            if warning not in shown or any("restart" in text.casefold() for text in shown):
+                return False
+            return any("File > Reopen App" in text and "Applications" in text and "Refresh" in text
+                       for text in shown)
 
         wait("Reopen explains how to refresh the app list", retry_advice)
         check_lease(session, port, owner)
@@ -926,6 +929,10 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
         refused = events()[refused_at:reopen_start]
         check(sum(e.get("request") == "launch" for e in refused) == 1
               and not any("launched" in e for e in refused), "Expected one refused reopen")
+        plum = library["Plum"]
+        target = dict(package=plum["package"], activity=plum["activity"], display=current["id"])
+        targets = [e["refusedLaunch"] for e in refused if "refusedLaunch" in e]
+        check(targets == [target], f"Expected one refused reopen of {target}, got {targets}")
         launch, = wait("File > Reopen App launched Plum",
                        lambda: [e for e in events()[reopen_start:] if "launched" in e])
         check(launch["launched"] == "Plum" and launch["port"] == port

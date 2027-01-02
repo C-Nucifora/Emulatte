@@ -264,8 +264,9 @@ sends Command-Delete.
   releases held keys and drops typing focus to protect the new target.
   The simulator then replaces the display with a new ID and no app.
   On the hosted Mac, the driver selects File > Reopen App in the running
-  launcher. The simulator refuses the first request. The alert offers a
-  retry and explains how to refresh the app list. The driver dismisses the
+  launcher. The simulator records the requested package, activity and new
+  display ID before refusing the first request. The driver checks the
+  whole alert for instructions to retry and refresh Applications. It dismisses the
   alert and selects Reopen App again. Plum launches once on the new ID and
   port. It keeps its display lease, PID, single window and resized dimensions.
   After Plum quits, opening it again restores the window size and Android
