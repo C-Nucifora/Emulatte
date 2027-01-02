@@ -145,7 +145,7 @@ extension ControlEngine {
       states[index].finger = self.down(at: center)
       states[index].moved = now
     }
-    guard let id = states[index].finger, let from = contacts[id] else {
+    guard let id = states[index].finger, let from = contacts[id]?.pixels else {
       // Every contact is taken. Try again on the next tick.
       states[index].isMoving = width > 0
       return
@@ -163,7 +163,7 @@ extension ControlEngine {
     // Match the contact clamp for rounding at the edge.
     let reached = Vector(
       x: min(max(goal.x, 0), width), y: min(max(goal.y, 0), height))
-    states[index].isMoving = contacts[id] != reached
+    states[index].isMoving = contacts[id]?.pixels != reached
   }
 
   // MARK: - Mouse-look
@@ -235,7 +235,7 @@ extension ControlEngine {
       if states[index].finger == nil {
         states[index].finger = down(at: center(of: body.region))
       }
-      guard let id = states[index].finger, let from = contacts[id] else { return }
+      guard let id = states[index].finger, let from = contacts[id]?.pixels else { return }
       // The share of the travel that fits inside the region.
       var share = 1.0
       if rest.x > 0 { share = min(share, (high.x - from.x) / rest.x) }
@@ -418,7 +418,7 @@ extension ControlEngine {
   private mutating func beginStep(_ index: Int) {
     guard let playback = states[index].playback else { return }
     switch playback.steps[playback.index] {
-    case .tap(let at, _): states[index].playbackFinger = down(at: pixels(at))
+    case .tap(let point, _): states[index].playbackFinger = tap(at: point)
     case .swipe(let from, _, _): states[index].playbackFinger = down(at: pixels(from))
     case .wait: break
     }

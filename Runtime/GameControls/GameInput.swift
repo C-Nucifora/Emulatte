@@ -146,6 +146,17 @@ public struct ContactUpdate: Equatable, Sendable {
   public var x: Double
   public var y: Double
 
+  /// Retain the original tap for ControlsSession. Multiplying by a new
+  /// display size and dividing back can shift a tap across a half step.
+  var tap: ControlPoint?
+
+  var pixels: Vector { Vector(x: x, y: y) }
+
+  // Public updates compare by contact, phase and pixel position as before.
+  public static func == (lhs: Self, rhs: Self) -> Bool {
+    lhs.id == rhs.id && lhs.phase == rhs.phase && lhs.x == rhs.x && lhs.y == rhs.y
+  }
+
   public init(id: Int, phase: ContactPhase, x: Double, y: Double) {
     self.id = id
     self.phase = phase

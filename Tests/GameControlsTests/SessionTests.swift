@@ -1,6 +1,10 @@
-import EngineClient
+#if canImport(CoreGraphics)
+  import CoreGraphics
+#endif
+import Foundation
 import Testing
 
+@testable import EngineClient
 @testable import GameControls
 @testable import PlayerInput
 
@@ -460,6 +464,34 @@ struct SessionTests {
     _ = lift(session, Keys.space)
     _ = press(session, Keys.space)
     #expect(sink.sent.last == [2: Spot(0.8, 0.5)])
+  }
+
+  @Test(arguments: [false, true])
+  func mappedTapMatchesItsHandleAfterRotation(landscape: Bool) throws {
+    let session = try makeSession([tapButton("jump", 0.25, 0.75, .key(Keys.space))])
+    let size = landscape ? CGSize(width: 1200, height: 840) : CGSize(width: 840, height: 1200)
+    session.setDisplaySize(width: size.height, height: size.width)
+    #expect(press(session, Keys.space))
+
+    // The long side fits 840 points. At 180 points the tap falls exactly
+    // halfway between engine steps 7021 and 7022. The bars are 26 points wide.
+    let bounds = landscape ? CGSize(width: 840, height: 640) : CGSize(width: 640, height: 840)
+    let handle = landscape ? CGPoint(x: 180, y: 173) : CGPoint(x: 173, y: 660)
+    let spot = landscape ? point(3.0 / 14, 0.75) : point(0.25, 3.0 / 14)
+    session.setDisplaySize(width: size.width, height: size.height)
+    let jump = tapButton("jump", spot.x, spot.y, .key(Keys.space))
+    try session.load(ControlProfile(name: "Turned", controls: [jump]))
+    _ = lift(session, Keys.space)
+    #expect(sink.sent == [[2: Spot(0.25, 0.75)], [:]])
+    #expect(press(session, Keys.space))
+
+    let mapping = TouchMapping(source: size, bounds: CGRect(origin: .zero, size: bounds))
+    let direct = try #require(mapping.contact(id: 2, at: handle))
+    let tap = try #require(sink.down[2])
+    let mapped = TouchContact(id: 2, x: tap.x, y: tap.y)
+    let expected = try EngineCommand.touch(display: 3, contacts: [direct]).encoded()
+    let actual = try EngineCommand.touch(display: 3, contacts: [mapped]).encoded()
+    #expect(actual == expected)
   }
 
   @Test func commandReleasesHeldKeysAndPassesThrough() throws {

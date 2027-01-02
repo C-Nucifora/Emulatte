@@ -80,7 +80,7 @@ public struct ControlEngine: Sendable {
   /// Which control each held input is driving.
   var claims: [InputBinding: Claim] = [:]
   var controller = ControllerState()
-  var contacts: [Int: Vector] = [:]
+  var contacts: [Int: ContactUpdate] = [:]
   var output: [ContactUpdate] = []
   private var reserved = 0
   private var pulledTriggers: Set<ControllerSide> = []
@@ -215,28 +215,36 @@ public struct ControlEngine: Sendable {
 
   /// A new finger, or nil when there is no display or no free contact. An
   /// existing finger is never displaced.
-  mutating func down(at point: Vector) -> Int? {
+  mutating func down(at point: Vector, tap: ControlPoint? = nil) -> Int? {
     guard width > 0, contacts.count + reserved < Self.contactLimit,
       let id = Self.contactIDs.first(where: { contacts[$0] == nil })
     else { return nil }
     let point = onDisplay(point)
-    contacts[id] = point
-    output.append(ContactUpdate(id: id, phase: .down, x: point.x, y: point.y))
+    var update = ContactUpdate(id: id, phase: .down, x: point.x, y: point.y)
+    update.tap = tap
+    contacts[id] = update
+    output.append(update)
     return id
+  }
+
+  mutating func tap(at point: ControlPoint) -> Int? {
+    down(at: pixels(point), tap: point)
   }
 
   var freeContacts: Int { Self.contactLimit - reserved - contacts.count }
 
   mutating func move(_ id: Int?, to point: Vector) {
     let point = onDisplay(point)
-    guard let id, let old = contacts[id], old != point else { return }
-    contacts[id] = point
-    output.append(ContactUpdate(id: id, phase: .move, x: point.x, y: point.y))
+    guard let id, let old = contacts[id], old.pixels != point else { return }
+    let update = ContactUpdate(id: id, phase: .move, x: point.x, y: point.y)
+    contacts[id] = update
+    output.append(update)
   }
 
   mutating func lift(_ id: Int?) {
-    guard let id, let point = contacts.removeValue(forKey: id) else { return }
-    output.append(ContactUpdate(id: id, phase: .up, x: point.x, y: point.y))
+    guard let id, var update = contacts.removeValue(forKey: id) else { return }
+    update.phase = .up
+    output.append(update)
   }
 
   mutating func liftFinger(_ index: Int) {
@@ -316,7 +324,7 @@ public struct ControlEngine: Sendable {
     let index = claim.index
     switch profile.controls[index].kind {
     case .tap(let body), .fire(let body):
-      if states[index].finger == nil { states[index].finger = down(at: pixels(body.at)) }
+      if states[index].finger == nil { states[index].finger = tap(at: body.at) }
     case .tilt(let body):
       if claim.role == .main {
         if !wasHeld { beginMouseTilt(index) }
@@ -386,7 +394,7 @@ public struct ControlEngine: Sendable {
 
   mutating func flip(_ index: Int, at point: ControlPoint) {
     if states[index].finger == nil {
-      states[index].finger = down(at: pixels(point))
+      states[index].finger = tap(at: point)
     } else {
       liftFinger(index)
     }

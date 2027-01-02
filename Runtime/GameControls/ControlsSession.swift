@@ -364,8 +364,8 @@ public final class ControlsSession {
       pending = [:]
     }
     for update in updates {
-      let x = update.x / width
-      let y = update.y / height
+      let x = update.tap?.x ?? update.x / width
+      let y = update.tap?.y ?? update.y / height
       switch update.phase {
       case .down:
         if hasLift { send() }
