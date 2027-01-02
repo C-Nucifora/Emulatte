@@ -58,7 +58,7 @@ final class FolderAccess {
     return Identity(info)
   }
 
-  private struct Node: Hashable {
+  private struct Node: Hashable, Sendable {
     let parent: String?
     let url: URL
     let identity: Identity
@@ -377,6 +377,46 @@ final class FolderAccess {
     base = Node(parent: nil, url: url, identity: Identity(info), directory: true)
     root = try base.entry(UUID().uuidString, info)
     nodes[root.id] = base
+  }
+
+  /// The socket can stay connected while Finder moves the folder or one of its parents.
+  /// Reuse the identity and access checks from guest requests so a replacement at
+  /// the old path never looks shared.
+  func watchRoot(
+    _ report: @escaping @MainActor @Sendable (Bool) -> Void
+  ) -> [any DispatchSourceFileSystemObject] {
+    let queue = DispatchQueue(label: "org.local.emulatte.shared-folder")
+    let registered = DispatchGroup()
+    let check: @Sendable () -> Void = { [anchor, base, id = root.id] in
+      let available = (try? Self.verify(anchor, base, id)) != nil
+      DispatchQueue.main.async { report(available) }
+    }
+    var watches: [any DispatchSourceFileSystemObject] = []
+    func watch(_ file: FileHandle) {
+      let source = DispatchSource.makeFileSystemObjectSource(
+        fileDescriptor: file.fileDescriptor, eventMask: [.rename, .delete, .revoke, .attrib],
+        queue: queue)
+      registered.enter()
+      source.setRegistrationHandler { registered.leave() }
+      source.setEventHandler(handler: check)
+      // Dispatch must release the descriptor before FileHandle closes it.
+      source.setCancelHandler { withExtendedLifetime(file) {} }
+      source.activate()
+      watches.append(source)
+    }
+    watch(anchor)
+    // A parent can already have moved while Android was connecting. Walk up
+    // from the open directory so the watch follows it back. Skip the root.
+    var directory = anchor
+    for _ in base.url.pathComponents.dropFirst(2) {
+      let flags = O_EVTONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW
+      guard let parent = try? Self.file(openat(directory.fileDescriptor, "..", flags)) else { break }
+      watch(parent)
+      directory = parent
+    }
+    // Catch a move made during the Android handshake or while installing the watches.
+    registered.notify(queue: queue, execute: check)
+    return watches
   }
 
   func stat(_ id: String) throws -> Entry {

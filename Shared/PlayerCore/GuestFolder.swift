@@ -96,16 +96,18 @@ extension GuestClient {
   public func shareFolder(
     _ folder: URL,
     onSaveWarning: @escaping @MainActor @Sendable (SaveWarning) -> Void = { _ in },
+    onAvailabilityChange: (@MainActor @Sendable (Bool) -> Void)? = nil,
     connected: @escaping @MainActor @Sendable () -> Void
   ) async throws {
     try await shareFolder(
       open: { _ in try FolderAccess(folder: folder) }, onSaveWarning: onSaveWarning,
-      connected: connected)
+      onAvailabilityChange: onAvailabilityChange, connected: connected)
   }
 
   func shareFolder(
     open: @escaping @Sendable (GuestSocket) throws -> FolderAccess,
     onSaveWarning: @escaping @MainActor @Sendable (SaveWarning) -> Void,
+    onAvailabilityChange: (@MainActor @Sendable (Bool) -> Void)? = nil,
     connected: @escaping @MainActor @Sendable () -> Void
   ) async throws {
     let socket = GuestSocket()
@@ -124,6 +126,8 @@ extension GuestClient {
             DispatchQueue.main.async {
               if !socket.isCancelled { connected() }
             }
+            let watches = onAvailabilityChange.map(files.watchRoot) ?? []
+            defer { for watch in watches { watch.cancel() } }
             try QueueDeadline.$schedule.withValue(schedule) {
               while !socket.isCancelled {
                 try autoreleasepool { try channel.serve(files) }

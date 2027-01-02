@@ -15,7 +15,7 @@ final class SharedFolder: ObservableObject {
   enum State: Equatable {
     case off, choosing
     case connecting(URL)
-    case sharing(URL)
+    case sharing(URL, available: Bool)
     case stopping(URL)
   }
 
@@ -100,7 +100,7 @@ final class SharedFolder: ObservableObject {
     task?.cancel()
     panel?.cancel(nil)
     switch state {
-    case .connecting(let folder), .sharing(let folder): state = .stopping(folder)
+    case .connecting(let folder), .sharing(let folder, _): state = .stopping(folder)
     case .off, .choosing, .stopping: break
     }
   }
@@ -139,6 +139,7 @@ final class SharedFolder: ObservableObject {
     do {
       try await record.guest.shareFolder(
         folder, onSaveWarning: { [weak self] warning in self?.onSaveWarning?(warning) },
+        onAvailabilityChange: { [weak self] in self?.availabilityChanged($0, run: run) },
         connected: { [weak self] in self?.connected(run) })
     } catch let save as GuestClient.UnconfirmedSave {
       // A newer share can already be active. Its status belongs to that share,
@@ -160,7 +161,13 @@ final class SharedFolder: ObservableObject {
   /// A late callback must not revive a folder that is stopping.
   private func connected(_ run: UUID) {
     guard run == self.run, case .connecting(let folder) = state else { return }
-    state = .sharing(folder)
+    state = .sharing(folder, available: true)
+  }
+
+  private func availabilityChanged(_ available: Bool, run: UUID) {
+    guard run == self.run, case .sharing(let folder, let previous) = state, available != previous
+    else { return }
+    state = .sharing(folder, available: available)
   }
 
   /// `stop()` dismisses the panel, which also completes this wait.
@@ -213,10 +220,9 @@ struct SharedFolderSection: View {
         row("Connecting to Android…", url: url, busy: true) {
           Button("Cancel", action: folder.stop)
         }
-      case .sharing(let url):
-        row(
-          session.phase == .paused ? "Shared, Android is paused" : "Shared with Android", url: url
-        ) {
+      case .sharing(let url, let available):
+        let shared = session.phase == .paused ? "Shared, Android is paused" : "Shared with Android"
+        row(available ? shared : "Folder unavailable", url: url) {
           Button("Stop Sharing", action: folder.stop)
         }
       case .stopping(let url):
@@ -293,7 +299,9 @@ struct SharedFolderSection: View {
       return session.ready
         ? "Choose one folder to use from Android’s file picker."
         : "Start or resume Android to share a folder."
-    case .sharing:
+    case .sharing(_, available: false):
+      return "Put the original folder back at the path above, or click Stop Sharing and choose a folder again."
+    case .sharing(_, available: true):
       return session.ready ? "Open the folder from the file picker in an Android app." : nil
     case .choosing, .connecting, .stopping:
       return nil

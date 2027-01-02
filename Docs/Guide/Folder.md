@@ -9,6 +9,8 @@ No folder is shared when a session starts. Choose one folder whose contents you 
 
 Android can read, change and add files in the folder and its subfolders. Changes affect the originals on your Mac. Android can't rename or delete them. Hidden files, links, executables and packages stay out of the share.
 
+If you move the folder, Emulatte shows **Folder unavailable**. Put the original folder back at the path shown in **Sharing** to resume. A new folder with the same name stays private. To share a different folder or reconnect a drive, click **Stop Sharing** and choose the folder again.
+
 When an Android app replaces a file, the original stays in place until the app syncs or closes the file. If a write fails before then, the original stays. Another Android app that tries to edit the file at the same time gets an error and can try again later.
 
 If the drive can't swap two files in one step, Emulatte refuses to replace a file that already contains data. The original stays in place. An Android app that saves only when it closes the file may still report success. If your Mac warns that Android couldn't replace the file, save under a new name in Android. You can still create files, write to empty files, append and edit in place.

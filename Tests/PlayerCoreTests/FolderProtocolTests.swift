@@ -10,6 +10,58 @@
 
   @Suite("Shared folder protocol", .timeLimit(.minutes(1)))
   struct FolderProtocolTests {
+    @Test(arguments: [false, true], [false, true])
+    func anIdleShareFollowsTheOriginalFolderAndItsParents(
+      duringAttach: Bool, moveParent: Bool
+    ) async throws {
+      try await withTemporaryFolder { folder in
+        let root = try selectedFolder(folder)
+        let parent = root.appending(path: "Parent")
+        let selected = parent.appending(path: "Shared")
+        let original = moveParent ? parent : selected
+        let away = root.appending(path: "Away")
+        try FileManager.default.createDirectory(at: selected, withIntermediateDirectories: true)
+        @Sendable func replace() throws {
+          let files = FileManager.default
+          try files.moveItem(at: original, to: away)
+          try files.createDirectory(at: selected, withIntermediateDirectories: true)
+        }
+        try await withGuest(
+          script: { guest in
+            _ = try guest.folderFrame()
+            if duringAttach { try replace() }
+            try guest.reply(#"{"v":1,"ok":true}"#)
+            try guest.waitForClose()
+          },
+          test: { client in
+            let (events, changes) = AsyncStream.makeStream(of: Bool.self)
+            let share = Task {
+              defer { changes.finish() }
+              try await client.shareFolder(
+                selected, onAvailabilityChange: { changes.yield($0) }, connected: {})
+            }
+            defer { share.cancel() }
+            try await bounded {
+              let files = FileManager.default
+              var updates = events.makeAsyncIterator()
+              // No requests from Android should be needed to update the sharing row.
+              try #require(await updates.next() == !duringAttach)
+              if !duringAttach {
+                try replace()
+                try #require(await updates.next() == false)
+              }
+              try files.removeItem(at: original)
+              try files.moveItem(at: away, to: original)
+              try #require(await updates.next() == true)
+              try files.removeItem(at: selected)
+              try #require(await updates.next() == false)
+              share.cancel()
+              await #expect(throws: CancellationError.self) { try await share.value }
+            }
+          })
+      }
+    }
+
     @Test func stoppingAnIdleShareClosesTheConnectionAndRetiresItsRoot() async throws {
       try await withTemporaryFolder { folder in
         let selected = try selectedFolder(folder)
