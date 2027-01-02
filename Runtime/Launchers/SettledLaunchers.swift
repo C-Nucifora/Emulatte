@@ -27,3 +27,38 @@ public struct SettledLaunchers: Sendable {
 
   public mutating func settle(_ app: LauncherApp) { settled.insert(app) }
 }
+
+/// Android supplies one icon per package. If a lookup fails, wait for the
+/// other activities in this refresh before falling back to the file on disk.
+package struct PendingLauncherIcons {
+  private struct Key: Hashable {
+    let owner: LauncherOwner
+    let package: String
+    let version: Int64
+
+    init(_ app: LauncherApp) {
+      owner = app.owner
+      package = app.package
+      version = app.versionCode
+    }
+  }
+
+  private var remaining: [Key: Int] = [:]
+  private var waiting: [Key: [LauncherApp]] = [:]
+
+  package init(_ apps: Set<LauncherApp>) {
+    for app in apps { remaining[Key(app), default: 0] += 1 }
+  }
+
+  /// A successful lookup supplies every waiting launcher. If all lookups
+  /// fail, each launcher keeps its own file.
+  package mutating func ready(_ app: LauncherApp, hasIcon: Bool) -> [LauncherApp] {
+    let key = Key(app)
+    remaining[key, default: 0] -= 1
+    if !hasIcon, remaining[key, default: 0] > 0 {
+      waiting[key, default: []].append(app)
+      return []
+    }
+    return (waiting.removeValue(forKey: key) ?? []) + [app]
+  }
+}

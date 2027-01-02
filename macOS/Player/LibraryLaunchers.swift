@@ -164,6 +164,8 @@ extension LibraryModel {
     guard let record = session.record else { return }
     let apps = session.library
     let owner = session.launcherOwner
+    // All activities sharing an icon must still belong to this installation.
+    let atStart = settled
     // A switch can cancel even the first icon lookup. Save this owner's claim now.
     let previousLedger = Self.launcherLedger
     var ledger: LauncherLedger
@@ -224,24 +226,28 @@ extension LibraryModel {
       }), !Task.isCancelled, record.id == session.record?.id else { return }
       // A previously skipped app may now fit, even if its icon hasn't changed.
       var changed = Set(settled.changed(in: named)).union(missing)
+      var pendingIcons = PendingLauncherIcons(changed)
       for (app, name) in zip(apps, named) {
         guard changed.remove(name) != nil else { continue }
-        let installation = settled.installation(of: app.package)
+        let installation = atStart.installation(of: app.package)
+        guard installation == settled.installation(of: app.package) else { continue }
         let icon = await icon(for: app)
         guard !Task.isCancelled, record.id == session.record?.id else { return }
         guard installation == settled.installation(of: app.package) else { continue }
-        // Opening it from the library makes one.
-        guard automatic.contains(name) else {
-          if icon != nil { settled.settle(name) }
-          continue
+        for target in pendingIcons.ready(name, hasIcon: icon != nil) {
+          // Opening it from the library makes one.
+          guard automatic.contains(target) else {
+            if icon != nil { settled.settle(target) }
+            continue
+          }
+          // If this fails, opening the app tries again and reports the reason.
+          guard let task = syncTask else { return }
+          let launcher = try? await makeLauncher(
+            target, icns: icon?.icns(for: target), isAutomatic: true, task: task)
+          guard !Task.isCancelled, record.id == session.record?.id else { return }
+          guard installation == settled.installation(of: app.package) else { break }
+          if icon != nil, launcher != nil { settled.settle(target) }
         }
-        // If this fails, opening the app tries again and reports the reason.
-        guard let task = syncTask else { return }
-        let launcher = try? await makeLauncher(
-          name, icns: icon?.icns(for: name), isAutomatic: true, task: task)
-        guard !Task.isCancelled else { return }
-        guard installation == settled.installation(of: app.package) else { continue }
-        if icon != nil, launcher != nil { settled.settle(name) }
       }
       let packages = Set(apps.map(\.package))
       icons = icons.filter { packages.contains($0.key) }

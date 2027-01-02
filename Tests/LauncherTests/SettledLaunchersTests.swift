@@ -1,12 +1,16 @@
 import AppLaunchers
+import Foundation
 import Testing
 
 @Suite("Settled launchers")
 struct SettledLaunchersTests {
   private var settled = SettledLaunchers()
 
-  private func app(_ name: String, label: String = "App", version: Int64 = 1) -> LauncherApp {
-    LauncherApp(owner: .attached, package: name, activity: ".Main", label: label, versionCode: version)
+  private func app(
+    _ name: String, activity: String = ".Main", label: String = "App", version: Int64 = 1,
+    owner: LauncherOwner = .attached
+  ) -> LauncherApp {
+    LauncherApp(owner: owner, package: name, activity: activity, label: label, versionCode: version)
   }
 
   @Test mutating func onlyChangedAppsNeedWork() {
@@ -48,5 +52,33 @@ struct SettledLaunchersTests {
   @Test mutating func appsWithoutAVersionAreAlwaysChecked() {
     settled.settle(app("notes", version: 0))
     #expect(settled.changed(in: [app("notes", version: 0)]) == [app("notes", version: 0)])
+  }
+
+  @Test func aLaterIconReachesTheFirstActivityOfThatVersion() {
+    let notes = app("notes", version: 2)
+    let edit = app("notes", activity: ".Edit", version: 2)
+    let share = app("notes", activity: ".Share", version: 2)
+    let maps = app("maps", version: 2)
+    let older = app("notes")
+    let other = app("notes", version: 2, owner: .instance(UUID()))
+    var pending = PendingLauncherIcons([notes, edit, share, maps, older, other])
+
+    #expect(pending.ready(notes, hasIcon: false).isEmpty)
+    #expect(pending.ready(maps, hasIcon: true) == [maps])
+    #expect(pending.ready(older, hasIcon: true) == [older])
+    #expect(pending.ready(other, hasIcon: true) == [other])
+    #expect(pending.ready(edit, hasIcon: true) == [notes, edit])
+    #expect(pending.ready(share, hasIcon: true) == [share])
+  }
+
+  @Test func failedLookupsLeaveEachLauncherToUseItsOwnIcon() {
+    let notes = app("notes")
+    let edit = app("notes", activity: ".Edit")
+    let maps = app("maps")
+    var pending = PendingLauncherIcons([notes, edit, maps])
+
+    #expect(pending.ready(notes, hasIcon: false).isEmpty)
+    #expect(pending.ready(maps, hasIcon: false) == [maps])
+    #expect(pending.ready(edit, hasIcon: false) == [notes, edit])
   }
 }

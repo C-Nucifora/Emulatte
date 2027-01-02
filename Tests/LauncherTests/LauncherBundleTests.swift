@@ -8,6 +8,33 @@
   extension LauncherFiles {
     @Suite("Launcher bundles")
     struct LauncherBundleTests {
+      @Test func aSecondActivityCanRefreshBothPinnedIcons() throws {
+        let read = notes()
+        let edit = LauncherApp(
+          owner: read.owner, package: read.package, activity: ".Edit", label: "Edit",
+          versionCode: read.versionCode)
+        let png = try drawPNG(128) { context, rect in
+          context.setFillColor(red: 0, green: 0.5, blue: 1, alpha: 1)
+          context.fill(rect)
+        }
+        let fresh = try LauncherIcon.icns(AndroidIcon(png: png, adaptive: true))
+        try withFolder { root in
+          let first = try make(in: root, read, icns: Data("old".utf8))
+          let second = try make(in: root, edit)
+          var pending = PendingLauncherIcons([read, edit])
+          for (app, icon) in [(read, nil), (edit, fresh)] {
+            for target in pending.ready(app, hasIcon: icon != nil) {
+              _ = try make(in: root, target, icns: icon)
+            }
+          }
+          for launcher in [first, second] {
+            let icon = launcher.url.appending(path: "Contents/Resources/AppIcon.icns")
+            let contents = try Data(contentsOf: icon)
+            #expect(contents == fresh)
+          }
+        }
+      }
+
       @Test func thePlistDescribesTheAndroidApp() throws {
         try withFolder { root in
           let app = try make(in: root, notes(label: "Work/Notes\n& Ideas"), icns: Data("icon".utf8))
