@@ -136,8 +136,47 @@ struct WindowPlacementTests {
     let front = try #require(first.restoredFrame(screens: screens, main: main, titleHeight: 28))
     let back = try #require(second.restoredFrame(screens: screens, main: main, titleHeight: 28))
     #expect(front == CGRect(x: -1120, y: 920, width: 1280, height: 828))
-    let placed = WindowGeometry.cascaded(back, among: [front], in: scaled.visible)
+    let placed = WindowGeometry.cascaded(
+      back, among: [(front, first.alwaysOnTop)], in: scaled.visible, titleHeight: 28,
+      alwaysOnTop: second.alwaysOnTop)
     #expect(placed == CGRect(x: -1120, y: 900, width: 1280, height: 828))
+  }
+
+  @Test func unpluggingADisplayKeepsThePhoneOutFromUnderAFloatingWindow() throws {
+    let desktop = WindowScreen(
+      id: "desktop", visible: CGRect(x: 76, y: 0, width: 1364, height: 864))
+    let large = WindowPlacement(
+      frame: CGRect(x: -1500, y: 120, width: 540, height: 988), screen: external,
+      lockedAspect: CGSize(width: 9, height: 16), alwaysOnTop: true)
+    let small = WindowPlacement(
+      frame: CGRect(x: -800, y: 200, width: 360, height: 668), screen: external, lockedAspect: nil)
+    let front = try #require(large.restoredFrame(screens: [desktop], main: desktop, titleHeight: 28))
+    let back = try #require(small.restoredFrame(screens: [desktop], main: desktop, titleHeight: 28))
+    #expect(front.contains(back))
+    let orders = [(back, front, small.alwaysOnTop), (front, back, large.alwaysOnTop)]
+    for (frame, other, floating) in orders {
+      let placed = WindowGeometry.cascaded(
+        frame, among: [(other, !floating)], in: desktop.visible, titleHeight: 28, alwaysOnTop: floating)
+      #expect(desktop.visible.contains(placed))
+      #expect(placed.size == frame.size)
+      #expect(placed.intersection(other).isEmpty)
+      let sameLevel = WindowGeometry.cascaded(
+        frame, among: [(other, floating)], in: desktop.visible, titleHeight: 28, alwaysOnTop: floating)
+      #expect(sameLevel == frame)
+    }
+  }
+
+  @Test func twoFloatingWindowsLeaveRoomToDragThePhone() {
+    let visible = CGRect(x: -1400, y: -870, width: 1364, height: 864)
+    let phone = CGRect(x: -898, y: -772, width: 360, height: 668)
+    let left = CGRect(x: -1078, y: -870, width: 360, height: 864)
+    let right = left.offsetBy(dx: left.width, dy: 0)
+    let placed = WindowGeometry.cascaded(
+      phone, among: [(right, true), (left, true)], in: visible, titleHeight: 28, alwaysOnTop: false)
+    #expect(visible.contains(placed))
+    #expect(placed.size == phone.size)
+    let width = WindowPlacement.reachableTitleWidth
+    #expect(placed.maxX - right.maxX >= width || left.minX - placed.minX >= width)
   }
 
   @Test func disconnectedScreenCentersAndFitsOnMain() {

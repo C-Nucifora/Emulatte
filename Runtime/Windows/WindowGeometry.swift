@@ -108,21 +108,75 @@ package enum WindowGeometry {
   /// About the height of a title bar, so every window below keeps one in reach.
   static let cascadeStep: CGFloat = 28
 
+  /// Two windows can land in the centre of the same screen after another is unplugged.
+  /// A normal window cannot come forward through a floating one, even when selected.
+  package static func cascaded(
+    _ frame: CGRect, among others: [(frame: CGRect, alwaysOnTop: Bool)], in visible: CGRect,
+    titleHeight: CGFloat, alwaysOnTop: Bool
+  ) -> CGRect {
+    let frames = others.map(\.frame)
+    let placed = cascaded(frame, among: frames, in: visible)
+    let floating = others.filter { $0.alwaysOnTop && $0.frame.intersects(visible) }
+      .map(\.frame).sorted { $0.minX < $1.minX }
+
+    // Look for a continuous drag area between the floating windows, from left to right.
+    func reachable(_ window: CGRect, below blockers: [CGRect]) -> Bool {
+      let title = window.divided(atDistance: titleHeight, from: .maxYEdge).slice
+      let bar = title.intersection(visible)
+      guard !bar.isEmpty, bar.height == titleHeight else { return false }
+      let width = min(window.width, WindowPlacement.reachableTitleWidth)
+      var start = bar.minX
+      for blocker in blockers where !blocker.intersection(bar).isEmpty {
+        if blocker.minX - start >= width { return true }
+        start = max(start, blocker.maxX)
+      }
+      return bar.maxX - start >= width
+    }
+
+    // Only protect bars that the user can reach before this window opens.
+    let neighbours = alwaysOnTop
+      ? others.filter { !$0.alwaysOnTop && reachable($0.frame, below: floating) }.map(\.frame)
+      : floating
+    func canPlace(_ candidate: CGRect) -> Bool {
+      if !alwaysOnTop { return reachable(candidate, below: floating) }
+      let blockers = (floating + [candidate]).sorted { $0.minX < $1.minX }
+      return neighbours.allSatisfy { reachable($0, below: blockers) }
+    }
+    guard !neighbours.isEmpty, !canPlace(placed) else { return placed }
+
+    // Try each edge and the corners where two windows leave a gap.
+    let xs = [placed.minX] + neighbours.flatMap { [$0.maxX, $0.minX - frame.width] }
+    let ys = [placed.minY] + neighbours.flatMap { [$0.minY - frame.height, $0.maxY] }
+    var reachableFrame: CGRect?
+    for y in ys {
+      for x in xs {
+        let rect = CGRect(origin: CGPoint(x: x, y: y), size: frame.size)
+        let candidate = position(rect, in: visible)
+        guard canPlace(candidate) else { continue }
+        if !sharesCorner(candidate, with: frames) { return candidate }
+        // An ordinary window can come to the front even if its corner overlaps.
+        if reachableFrame == nil { reachableFrame = candidate }
+      }
+    }
+    return reachableFrame ?? placed
+  }
+
+  private static func sharesCorner(_ rect: CGRect, with others: [CGRect]) -> Bool {
+    let clearance = cascadeStep / 2
+    return others.contains {
+      abs($0.minX - rect.minX) < clearance && abs($0.maxY - rect.maxY) < clearance
+    }
+  }
+
   /// Moves a new window down and to the right until its top left corner is clear
   /// of `others`. At the edge of the screen the next column starts at the top.
   package static func cascaded(_ frame: CGRect, among others: [CGRect], in visible: CGRect)
     -> CGRect
   {
     let clearance = cascadeStep / 2
-    func isTaken(_ rect: CGRect) -> Bool {
-      others.contains {
-        abs($0.minX - rect.minX) < clearance && abs($0.maxY - rect.maxY) < clearance
-      }
-    }
-
     var result = frame
     for _ in others {
-      guard isTaken(result) else { return result }
+      guard sharesCorner(result, with: others) else { return result }
       result.origin.x += cascadeStep
       result.origin.y -= cascadeStep
       if result.minY < visible.minY { result.origin.y = visible.maxY - result.height }
@@ -131,14 +185,14 @@ package enum WindowGeometry {
 
     // A full step can wrap back to an occupied corner. Any free window can slide
     // right and then down until it meets the screen edge or another title bar.
-    guard isTaken(result) else { return result }
+    guard sharesCorner(result, with: others) else { return result }
     let xs = [visible.maxX - frame.width] + others.map { $0.minX - clearance }
     let ys = [visible.minY] + others.map { $0.maxY + clearance - frame.height }
     for x in xs {
       for y in ys {
         let rect = CGRect(origin: CGPoint(x: x, y: y), size: frame.size)
         let candidate = position(rect, in: visible)
-        if !isTaken(candidate) { return candidate }
+        if !sharesCorner(candidate, with: others) { return candidate }
       }
     }
     return result

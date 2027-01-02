@@ -114,7 +114,9 @@ final class WindowHost: NSWindow, NSWindowRestoration, NSMenuDelegate {
     }
     if let visible = (screen ?? NSScreen.main)?.visibleFrame {
       setFrame(
-        WindowGeometry.cascaded(frame, among: Self.otherAppFrames(), in: visible), display: false)
+        WindowGeometry.cascaded(
+          frame, among: Self.otherAppFrames(), in: visible, titleHeight: titleHeight,
+          alwaysOnTop: alwaysOnTop), display: false)
     }
     placementStore = store
     Self.sizeMenu.submenu?.delegate = self
@@ -124,7 +126,7 @@ final class WindowHost: NSWindow, NSWindowRestoration, NSMenuDelegate {
 
   /// The Android app windows on screen. Each belongs to a process of its own, so
   /// AppKit's cascading never sees them. Window bounds need no permission.
-  private static func otherAppFrames() -> [CGRect] {
+  private static func otherAppFrames() -> [(frame: CGRect, alwaysOnTop: Bool)] {
     let windows =
       CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
       as? [[CFString: Any]] ?? []
@@ -139,8 +141,9 @@ final class WindowHost: NSWindow, NSWindowRestoration, NSMenuDelegate {
         let bounds = window[kCGWindowBounds] as? NSDictionary,
         let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary)
       else { return nil }
-      return CGRect(
+      let rect = CGRect(
         x: frame.minX, y: top - frame.maxY, width: frame.width, height: frame.height)
+      return (rect, layer == NSWindow.Level.floating.rawValue)
     }
   }
 
