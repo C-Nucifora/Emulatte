@@ -40,8 +40,11 @@ struct MicrophoneSharingTests {
     #expect(engine.orders.isEmpty)
     microphone.set(true)
     #expect(microphone.busy && !microphone.chosen)
-    microphone.setRunning(false)
+    // Check the pending stop even if a busy runner takes longer than its deadline.
+    let stop = ManualDeadline()
+    QueueDeadline.$schedule.withValue(stop.schedule) { microphone.setRunning(false) }
     #expect(engine.orders == [true, false])
+    #expect(stop.limit == EngineControl.replyTimeout)
     // The answer to the older order must not turn the switch on.
     await engine.answer(0)
     #expect(!microphone.chosen && !microphone.busy)
@@ -90,7 +93,12 @@ struct MicrophoneSharingTests {
     let microphone = microphone()
     let refusal = EngineError.rejected(command: "microphone", reason: "busy")
     microphone.set(true)
-    await engine.answer(0, .failure(refusal))
+    // Refusal also sends a stop. Its timeout would hide the original message.
+    let stop = ManualDeadline()
+    await QueueDeadline.$schedule.withValue(stop.schedule) {
+      await engine.answer(0, .failure(refusal))
+    }
+    #expect(stop.limit == EngineControl.replyTimeout)
     #expect(!microphone.chosen && !engine.recording)
     #expect(microphone.status.hasPrefix("Could not turn on the microphone."))
     #expect(!microphone.status.contains("engine") && !microphone.status.contains("busy"))
