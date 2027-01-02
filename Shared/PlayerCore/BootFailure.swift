@@ -2,6 +2,20 @@ import EngineClient
 import Foundation
 
 public enum BootFailure {
+  #if canImport(Darwin)
+    /// An app update can remove the activity a window was opened with. Only a
+    /// refusal of the launch itself calls for a refresh of the app list.
+    package static func reopenAdvice(_ error: any Error) -> String? {
+      let retry =
+        "Choose File > Reopen App to try again. If the app was updated, go to Applications in the Emulatte library, click Refresh and open the app from the list."
+      switch error {
+      case EngineError.connectionRefused(result: LinkRefusal.failed.rawValue): return retry
+      case GuestError.rejected: return "\(error.localizedDescription)\n\n\(retry)"
+      default: return nil
+      }
+    }
+  #endif
+
   /// A failed connection can also surface as a waiting update's notice.
   /// Keep command text, paths and protocol replies in development builds.
   package static func connection(

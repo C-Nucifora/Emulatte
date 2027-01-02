@@ -542,6 +542,8 @@ class WindowSimulator(Simulator):
             return {}
         if op == "launch":
             # The simulator serializes requests under its lock.
+            if Path(self.trace.name + ".refuse-launch").exists():
+                return dict(ok=False, error="The activity is no longer available")
             match = next((app for app in self.apps if app["package"] == req["package"]), None)
             if not match:
                 raise ValueError("Unknown package")

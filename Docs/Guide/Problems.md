@@ -6,6 +6,7 @@ Open **Android Runtime** in the library. If you closed the library, click Emulat
 | --- | --- |
 | An app is waiting or Android needs attention | Choose **Android > Show Android System** in the library. Unlock Android or answer the question there. If Android is paused, click **Resume**. |
 | An app window went blank after going back | Choose **File > Reopen App** in that window. |
+| **Reopen App** fails after an app update | Open **Applications** in the Emulatte library, click **Refresh** and open the app from the list. |
 | An app won't open from the Dock | If Emulatte is switching instances, wait for it to finish and try again. If you moved or copied the launcher, open the app from **Applications** in the library instead. |
 | A launcher belongs to an instance you removed or set aside | Choose **Move to Trash** to remove the launcher. If you restore the instance, open the app from the library to make a new launcher. |
 | **Emulatte couldn't read saved settings** | Click **Show in Finder**. [Check which settings changed](RecoveredSettings.md) before starting Android. |

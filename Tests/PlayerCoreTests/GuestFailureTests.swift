@@ -9,6 +9,20 @@
 
   @Suite("Guest connection failures", .timeLimit(.minutes(1)))
   struct GuestFailureTests {
+    @Test func aRefusedReopenSuggestsRefreshingTheAppList() throws {
+      let failed = EngineError.connectionRefused(result: LinkRefusal.failed.rawValue)
+      let advice = try #require(BootFailure.reopenAdvice(failed))
+      #expect(advice.contains("File > Reopen App"))
+      #expect(advice.contains("Applications") && advice.contains("Refresh"))
+      #expect(!advice.localizedCaseInsensitiveContains("restart"))
+      let rejection = GuestError.rejected("No such activity")
+      #expect(BootFailure.reopenAdvice(rejection) == "\(rejection.localizedDescription)\n\n\(advice)")
+      // Keep the specific messages for other failures, even on a retry.
+      #expect(BootFailure.reopenAdvice(GuestError.locked) == nil)
+      #expect(BootFailure.reopenAdvice(EngineError.disconnected) == nil)
+      #expect(BootFailure.reopenAdvice(EngineError.connectionRefused(result: LinkRefusal.noPanel.rawValue)) == nil)
+    }
+
     @Test func unavailableServiceOnlyNamesThePortInDevelopmentBuilds() {
       let failure = GuestError.unavailable
       let development = RuntimeLabels(development: true)

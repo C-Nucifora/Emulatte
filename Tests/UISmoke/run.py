@@ -897,12 +897,35 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
         owner = f"{record['id']}:{resized['pid']}"
         check_lease(session, port, owner)
         check(resized["copies"] == resized["count"] == 1, resized)
-        # The helper reads the trace length immediately before pressing the
-        # menu item. A launch during resize or menu opening must not count.
-        offset = int(tool("reopen", resized["pid"], bundles["Plum"], trace))
-        reopen_start = len(trace.read_bytes()[:offset].splitlines())
-        check(not any(e.get("request") == "launch" for e in events()[before_resize:reopen_start]),
+        def reopen():
+            # The helper records the trace length immediately before pressing the menu item.
+            offset = int(tool("reopen", resized["pid"], bundles["Plum"], trace))
+            return len(trace.read_bytes()[:offset].splitlines())
+
+        # An app update can remove this activity. The window must survive a
+        # refusal and wait for the person to retry on the same display.
+        refuse_launch = Path(str(trace) + ".refuse-launch")
+        refuse_launch.touch()
+        refused_at = reopen()
+        check(not any(e.get("request") == "launch" for e in events()[before_resize:refused_at]),
               "An app launched before the menu item was pressed")
+        warning = "Cannot reopen Plum"
+
+        def retry_advice():
+            shown = texts("Plum", presence=True)
+            return warning in shown and any("File > Reopen App" in text and "Refresh" in text
+                                            and "restart Android" not in text for text in shown)
+
+        wait("Reopen explains how to refresh the app list", retry_advice)
+        check_lease(session, port, owner)
+        tool("dismiss-alert", resized["pid"], warning, "OK")
+        wait("Plum can reopen again",
+             lambda: observations.command_state(tool, resized["pid"], "File", "Reopen App") == "enabled off")
+        refuse_launch.unlink()
+        reopen_start = reopen()
+        refused = events()[refused_at:reopen_start]
+        check(sum(e.get("request") == "launch" for e in refused) == 1
+              and not any("launched" in e for e in refused), "Expected one refused reopen")
         launch, = wait("File > Reopen App launched Plum",
                        lambda: [e for e in events()[reopen_start:] if "launched" in e])
         check(launch["launched"] == "Plum" and launch["port"] == port
@@ -1032,9 +1055,9 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
              and healthy(label, inspect(label)[0]))
     quit("Plum")
     if hosted:
-        # Count through close so a second, delayed launch cannot pass the wait.
-        attempts = sum(e.get("request") == "launch" for e in events()[before_resize:])
-        check(attempts == 1, f"Expected one Reopen App request, got {attempts}")
+        # Count through close so a delayed automatic retry cannot pass the wait.
+        attempts = sum(e.get("request") == "launch" for e in events()[reopen_start:])
+        check(attempts == 1, f"Expected one manual retry, got {attempts}")
     if send_input:
         profile.unlink()
         profile.parent.rmdir()

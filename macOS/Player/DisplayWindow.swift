@@ -376,6 +376,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     let changes = PanelChanges(guest: guest) { [control] in try await control.perform($0) }
     launchTask = Task { [weak self, index] in
       defer { self?.launchTask = nil }
+      var reopenDetail: String?
       do {
         var size: (PanelChanges.Size, rate: Int)?
         if let initial {
@@ -466,6 +467,9 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
               // Only a confirmed lock denial means launch has not taken effect.
               try await Task.sleep(for: .seconds(1))
               continue
+            } catch where initial == nil {
+              reopenDetail = BootFailure.reopenAdvice(error)
+              throw error
             }
             try Task.checkCancellation()
             self?.waitingForUnlock = false
@@ -518,7 +522,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
           self.launched = true
           self.updateMessage()
           self.resize()
-          self.showError(error, title: "Cannot reopen \(app.label)")
+          self.showError(error, title: "Cannot reopen \(app.label)", detail: reopenDetail)
         } else {
           self.present(error)
         }
@@ -755,12 +759,12 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     }
   }
 
-  private func showError(_ error: Error, title: String) {
+  private func showError(_ error: Error, title: String, detail: String? = nil) {
     guard !closing, window.attachedSheet == nil else { return }
     let alert = NSAlert()
     alert.messageText = title
     if managed { EngineLog.recordWindowFailure(error, in: runtime) }
-    alert.informativeText = BootFailure.connection(error, labels: .current)
+    alert.informativeText = detail ?? BootFailure.connection(error, labels: .current)
     alert.beginSheetModal(for: window)
   }
 

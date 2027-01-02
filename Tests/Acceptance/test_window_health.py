@@ -145,6 +145,22 @@ class WindowTransitionTests(unittest.TestCase):
         self.assertFalse(observations.subscription(self.events(), 1, cursor))
         self.assertTrue(observations.subscription(self.events(), 1, cursor, active=False))
 
+    def test_a_refused_reopen_leaves_the_same_display_for_a_manual_retry(self):
+        self.subscribe(2)
+        self.mode(2, "520 710 60")
+        screen = self.engine.screens[2]
+        request = dict(self.engine.apps[1], display=screen.display)
+        gate = Path(f"{self.trace}.refuse-launch")
+        gate.touch()
+        self.assertFalse(self.engine.request("launch", request)["ok"])
+        self.assertFalse(any("launched" in event for event in self.events()))
+        self.assertIs(self.engine.screens[2], screen)
+        gate.unlink()
+        self.engine.request("launch", request)
+        launched, = (event for event in self.events() if "launched" in event)
+        self.assertEqual((launched["launched"], launched["port"], launched["id"]),
+                         ("Plum", 2, screen.display))
+
     def test_reopening_needs_one_live_display_for_each_app(self):
         lime = dict(launched="Lime", port=2, id=41)
         plum = dict(launched="Plum", port=1, id=35)

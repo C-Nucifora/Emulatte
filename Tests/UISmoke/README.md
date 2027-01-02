@@ -264,9 +264,12 @@ sends Command-Delete.
   releases held keys and drops typing focus to protect the new target.
   The simulator then replaces the display with a new ID and no app.
   On the hosted Mac, the driver selects File > Reopen App in the running
-  launcher. Plum launches once on that ID and port. It keeps its display
-  lease, PID, single window and resized dimensions. After Plum quits,
-  opening it again restores the window size and Android display dimensions.
+  launcher. The simulator refuses the first request. The alert offers a
+  retry and explains how to refresh the app list. The driver dismisses the
+  alert and selects Reopen App again. Plum launches once on the new ID and
+  port. It keeps its display lease, PID, single window and resized dimensions.
+  After Plum quits, opening it again restores the window size and Android
+  display dimensions.
   The simulator holds the pause request until the driver chooses Resume
   Android. The manager sends one resume when the pause finishes.
 * On the hosted Mac, **Window > Always on Top** changes Plum's Accessibility
