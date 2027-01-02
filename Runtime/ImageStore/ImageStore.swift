@@ -154,17 +154,22 @@ public struct ImageStore: Sendable {
       try Task.checkCancellation()
       let fd = try storage.lock()
       defer { storage.unlock(fd) }
+      let folders = try InstallFolders(storage, rootFD: fd)
       let downloader = downloader(base)
       func report(_ step: ImageProgress.Step, _ done: Int = 0, _ total: Int = 0) {
         progress?.yield(ImageProgress(step: step, bytesDone: done, bytesTotal: total))
       }
-      try storage.prepare()
+      func finishStep(_ step: Checkpoint) throws {
+        try checkpoint(step)
+        try folders.check(published: step == .published)
+      }
       // After the rename, Staging may contain the previous installation.
       var published = false
-      defer { if !published { try? storage.remove(storage.stage) } }
-      try checkpoint(.prepared)
+      defer { if !published { folders.cleanUp(published: false) } }
+      try finishStep(.prepared)
       report(.manifest)
       let (manifest, old) = try await checkedManifest(downloader, allowDowngrade: allowDowngrade)
+      try folders.check()
       let release = manifest.release
       if let expecting, release != expecting { throw ImageStoreError.releaseChanged }
       let record = try manifest.record.encoded()
@@ -172,16 +177,18 @@ public struct ImageStore: Sendable {
       var checked = 0
       let rebuilding = try manifest.images.compactMap { image in
         try Task.checkCancellation()
+        try folders.check()
         let previous = old?.images.first { $0.name == image.name }
-        let plan = try storage.plan(image, replacing: previous) { count in
+        let plan = try folders.plan(image, replacing: previous) { count in
           report(.verifying, checked + count, total)
         }
         checked += image.size
         return plan
       }
       report(.checkingSpace)
+      try folders.check()
       var replacements = ChunkReplacements()
-      let missing = try storage.missing(for: rebuilding, replacements: &replacements)
+      let missing = try folders.missing(for: rebuilding, replacements: &replacements)
       try storage.checkSpace(
         images: rebuilding, missing: missing, record: record,
         available: freeSpace(storage.root))
@@ -190,47 +197,48 @@ public struct ImageStore: Sendable {
       var done = 0
       report(.downloading, 0, compressed)
       for chunk in missing {
-        try await storage.download(chunk, using: downloader, replacements: &replacements) { count in
+        try await folders.download(chunk, using: downloader, replacements: &replacements) { count in
           report(.downloading, done + count, compressed)
         }
         done += chunk.compressedSize
       }
-      try checkpoint(.downloaded)
+      try finishStep(.downloaded)
 
       let bytes = rebuilding.reduce(0) { $0 + $1.size }
       done = 0
       report(.assembling, 0, bytes)
       for image in rebuilding {
         try Task.checkCancellation()
-        try await storage.assemble(image, downloader: downloader, replacements: &replacements) { count in
+        try folders.check()
+        try await folders.assemble(image, downloader: downloader, replacements: &replacements) { count in
           report(.assembling, done + count, bytes)
         }
         done += image.size
       }
-      try checkpoint(.assembled)
+      try finishStep(.assembled)
 
       done = 0
       report(.verifying, 0, bytes)
       for image in rebuilding {
-        try storage.verify(image) { count in report(.verifying, done + count, bytes) }
+        try folders.verify(image) { count in report(.verifying, done + count, bytes) }
         done += image.size
       }
-      try checkpoint(.verified)
-      try storage.save(record)
-      try checkpoint(.recorded)
+      try finishStep(.verified)
+      try folders.save(record)
+      try finishStep(.recorded)
       try Task.checkCancellation()
       report(.publishing)
       do {
-        try storage.publish(rootFD: fd)
+        try folders.publish()
       } catch ImageStoreError.publicationUnconfirmed {
         published = true
         throw ImageStoreError.publicationUnconfirmed
       }
       published = true
-      try checkpoint(.published)
+      try finishStep(.published)
       // A crash or cleanup failure here leaves the old set in Staging.
-      try? storage.remove(storage.stage)
-      try? storage.remove(storage.cache)
+      folders.cleanUp(published: true)
+      try folders.check(published: true)
       report(.complete, total, total)
       return release
     } catch {

@@ -330,7 +330,7 @@ struct InstallTests {
     let storage = Storage(root: fixture.storeRoot)
     let fd = try storage.lock()
     defer { storage.unlock(fd) }
-    try storage.prepare()
+    let folders = try InstallFolders(storage, rootFD: fd)
     let incomplete = Data([0xfd, 0x37, 0x7a])
     let chunk = Manifest.Chunk(
       size: 1, compressedSize: incomplete.count, digest: SHA256.hash(data: incomplete).hex)
@@ -343,11 +343,11 @@ struct InstallTests {
     let server = Server(files: [url.lastPathComponent: incomplete])
     let downloader = Downloader(base: base, transport: server, backoff: { _ in })
     var replacements = ChunkReplacements()
-    let missing = try storage.missing(for: [image], replacements: &replacements)
+    let missing = try folders.missing(for: [image], replacements: &replacements)
     #expect(missing == [chunk])
-    try await storage.download(chunk, using: downloader, replacements: &replacements) { _ in }
+    try await folders.download(chunk, using: downloader, replacements: &replacements) { _ in }
     await #expect(throws: ImageStoreError.invalidXZ) {
-      try await storage.assemble(image, downloader: downloader, replacements: &replacements) { _ in }
+      try await folders.assemble(image, downloader: downloader, replacements: &replacements) { _ in }
     }
     let calls = await server.requests.chunks
     #expect(calls.count == (damagedCache ? 1 : 2))
@@ -409,7 +409,6 @@ struct InstallTests {
     let storage = Storage(root: fixture.storeRoot)
     let fd = try storage.lock()
     defer { storage.unlock(fd) }
-    try storage.prepare()
     switch entry {
     case .absent: break
     case .directory:
@@ -418,12 +417,13 @@ struct InstallTests {
     case .file:
       try Data([1]).write(to: storage.current)
     }
+    let folders = try InstallFolders(storage, rootFD: fd)
     try Data([2]).write(to: storage.stage.appending(path: "new"))
 
     // Cancel after assembly, at the point where an install publishes the staged images.
     let publication = Task {
       withUnsafeCurrentTask { $0?.cancel() }
-      try storage.publish(rootFD: fd)
+      try folders.publish()
     }
     await #expect(throws: CancellationError.self) { try await publication.value }
     #expect(try Data(contentsOf: storage.stage.appending(path: "new")) == Data([2]))
@@ -442,15 +442,15 @@ struct InstallTests {
     let storage = Storage(root: fixture.storeRoot)
     let fd = try storage.lock()
     defer { storage.unlock(fd) }
-    try storage.prepare()
     try FileManager.default.createDirectory(at: storage.current, withIntermediateDirectories: false)
-    try Data([1]).write(to: storage.current.appending(path: "old"))
-    try Data([2]).write(to: storage.stage.appending(path: "new"))
+    try Data([1]).write(to: storage.current.appending(path: "boot.img"))
+    let folders = try InstallFolders(storage, rootFD: fd)
+    try Data([2]).write(to: storage.stage.appending(path: "boot.img"))
     #expect(throws: ImageStoreError.publicationUnconfirmed) {
-      try storage.publish(rootFD: -1)
+      try folders.publish { _ in throw POSIXError(.EIO) }
     }
-    #expect(try Data(contentsOf: storage.current.appending(path: "new")) == Data([2]))
-    #expect(try Data(contentsOf: storage.stage.appending(path: "old")) == Data([1]))
+    #expect(try Data(contentsOf: storage.current.appending(path: "boot.img")) == Data([2]))
+    #expect(try Data(contentsOf: storage.stage.appending(path: "boot.img")) == Data([1]))
   }
 
   @Test func crashRecoveryAndRollback() async throws {
@@ -512,6 +512,137 @@ struct InstallTests {
     #expect(resumed.url?.lastPathComponent == server.firstChunk)
     #expect(resumed.value(forHTTPHeaderField: "Range") == "bytes=10-")
     try fixture.check(reopened, sequence: update ? 2 : 1)
+  }
+
+  @Test func retryDoesNotUseAReplacementDownloadFolder() async throws {
+    let fixture = try Fixture()
+    var server = try fixture.make()
+    server.interruptFirstDownload = true
+    let root = fixture.storeRoot
+    let moved = fixture.root.appending(path: "Moved")
+    let marker = root.appending(path: "Staging/keep")
+    var store = fixture.store(server)
+    store.backoff = { delay in
+      guard delay == .seconds(1) else { return }
+      let files = FileManager.default
+      try files.moveItem(at: root, to: moved)
+      try files.createDirectory(at: root.appending(path: "Chunks"), withIntermediateDirectories: true)
+      try files.createDirectory(at: root.appending(path: "Staging"), withIntermediateDirectories: false)
+      try Data([1]).write(to: marker)
+    }
+    await #expect(throws: ImageStoreError.destinationChanged) { try await store.install(from: base) }
+    #expect(await server.requests.chunks.count == 1)
+    #expect(try Data(contentsOf: marker) == Data([1]))
+
+    try FileManager.default.moveItem(at: root, to: fixture.root.appending(path: "Other"))
+    try FileManager.default.moveItem(at: moved, to: root)
+    server.interruptFirstDownload = false
+    server.requests = Requests()
+    let reopened = fixture.store(server)
+    _ = try await reopened.install(from: base)
+    let first = try #require(await server.requests.chunks.first)
+    #expect(first.value(forHTTPHeaderField: "Range") == "bytes=10-")
+    try fixture.check(reopened, sequence: 1)
+  }
+
+  @Test(arguments: [ImageStore.Checkpoint.recorded, .published], [false, true])
+  func movingTheDestinationNeverReportsSuccess(step: ImageStore.Checkpoint, wholeStore: Bool) async throws {
+    let fixture = try Fixture()
+    let server = try fixture.make()
+    let root = fixture.storeRoot
+    let name = step == .recorded ? "Staging" : "Images"
+    let folder = wholeStore ? root : root.appending(path: name)
+    let moved = fixture.root.appending(path: "Moved")
+    let marker = root.appending(path: name + "/keep")
+    var store = fixture.store(server)
+    store.checkpoint = { point in
+      guard point == step else { return }
+      try FileManager.default.moveItem(at: folder, to: moved)
+      try FileManager.default.createDirectory(
+        at: marker.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try Data([1]).write(to: marker)
+    }
+    let (events, sink) = AsyncStream.makeStream(of: ImageProgress.self)
+    await #expect(throws: ImageStoreError.destinationChanged) { try await store.install(from: base, progress: sink) }
+    for await event in events { #expect(event.step != .complete) }
+    #expect(try Data(contentsOf: marker) == Data([1]))
+
+    try FileManager.default.moveItem(at: folder, to: fixture.root.appending(path: "Other"))
+    try FileManager.default.moveItem(at: moved, to: folder)
+    let reopened = fixture.store(server)
+    if step == .recorded {
+      #expect(try reopened.installed() == nil)
+      let requests = await server.requests.chunks.count
+      _ = try await reopened.install(from: base)
+      #expect(await server.requests.chunks.count == requests)
+    }
+    try fixture.check(reopened, sequence: 1)
+  }
+
+  @Test(arguments: [ImageStore.Checkpoint.recorded, .published])
+  func aSwapLeavesOtherFoldersAlone(_ step: ImageStore.Checkpoint) async throws {
+    let fixture = try Fixture()
+    _ = try await fixture.store(fixture.make()).install(from: base)
+    var update = fixture.store(try fixture.make(2))
+    // The old images are in Images before the swap and Staging afterwards.
+    let folder = fixture.storeRoot.appending(path: step == .recorded ? "Images" : "Staging")
+    let moved = fixture.root.appending(path: "Moved")
+    let marker = folder.appending(path: "keep")
+    update.checkpoint = { point in
+      guard point == step else { return }
+      try FileManager.default.moveItem(at: folder, to: moved)
+      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+      try Data([1]).write(to: marker)
+    }
+    if step == .recorded {
+      await #expect(throws: ImageStoreError.destinationChanged) { try await update.install(from: base) }
+    } else {
+      _ = try await update.install(from: base)
+      try fixture.check(update, sequence: 2)
+    }
+    #expect(try Data(contentsOf: marker) == Data([1]))
+  }
+
+  @Test(arguments: [false, true])
+  func anUnexpectedFileAtPublicationSurvives(_ repairing: Bool) async throws {
+    let fixture = try Fixture()
+    var store = fixture.store(try fixture.make())
+    let current = store.images
+    if repairing {
+      try FileManager.default.createDirectory(at: fixture.storeRoot, withIntermediateDirectories: true)
+      try Data([1]).write(to: current)
+    }
+    store.checkpoint = { step in
+      if step == .recorded { try Data([2]).write(to: current, options: .atomic) }
+    }
+    await #expect(throws: ImageStoreError.destinationChanged) { try await store.install(from: base) }
+    #expect(try Data(contentsOf: current) == Data([2]))
+  }
+
+  @Test(arguments: ["Staging", "Staging/boot.img", "Chunks", "Images"])
+  func retryPreservesUnrelatedFiles(_ path: String) async throws {
+    let fixture = try Fixture()
+    let store = fixture.store(try fixture.make())
+    let folder = fixture.storeRoot.appending(path: path)
+    let marker = folder.appending(path: "keep")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    try Data([1]).write(to: marker)
+    await #expect(throws: ImageStoreError.destinationChanged) { try await store.install(from: base) }
+    #expect(try Data(contentsOf: marker) == Data([1]))
+    try FileManager.default.moveItem(at: folder, to: fixture.root.appending(path: "Moved"))
+    _ = try await store.install(from: base)
+    try fixture.check(store, sequence: 1)
+  }
+
+  @Test(arguments: ImageFiles.Folder.allCases)
+  func retryKeepsAFileThatReplacedAFolder(_ kind: ImageFiles.Folder) async throws {
+    let fixture = try Fixture()
+    let store = fixture.store(try fixture.make())
+    try FileManager.default.createDirectory(at: fixture.storeRoot, withIntermediateDirectories: true)
+    let file = kind.url(in: fixture.storeRoot)
+    try Data([1]).write(to: file)
+    await #expect(throws: ImageStoreError.destinationChanged) { try await store.install(from: base) }
+    #expect(try Data(contentsOf: file) == Data([1]))
   }
 
   @Test func unknownFreeSpaceStopsBeforeTheDownload() async throws {

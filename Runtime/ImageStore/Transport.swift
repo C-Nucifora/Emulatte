@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 import RecordIO
 
@@ -124,10 +125,15 @@ struct Downloader: Sendable {
     }
   }
 
-  func download(_ chunk: Manifest.Chunk, to url: URL, progress: (Int) -> Void) async throws {
-    let part = url.appendingPathExtension("part")
+  func download(
+    _ chunk: Manifest.Chunk, to url: URL, in folders: InstallFolders? = nil, progress: (Int) -> Void
+  ) async throws {
+    let fd = folders?.cache.fileDescriptor ?? AT_FDCWD
+    let name = folders == nil ? url.path : url.lastPathComponent
+    let part = name + ".part"
     try await retry(passingTries: DownloadRetry.chunkTries) {
-      let output = try openPartial(part)
+      try folders?.check()
+      let output = try openPartial(part, in: fd)
       defer { try? output.close() }
       let saved = Int(try output.seekToEnd())
       guard saved <= chunk.compressedSize else { throw ImageStoreError.damagedChunk }
@@ -168,7 +174,10 @@ struct Downloader: Sendable {
         throw ImageStoreError.damagedChunk
       }
       try output.synchronize()
-      try FileManager.default.moveItem(at: part, to: url)
+      try folders?.check()
+      guard renameatx_np(fd, part, fd, name, UInt32(RENAME_EXCL)) == 0 else {
+        throw FullDisk.isCause(errno) ? ImageStoreError.diskFull : ImageStoreError.storage
+      }
     }
   }
 

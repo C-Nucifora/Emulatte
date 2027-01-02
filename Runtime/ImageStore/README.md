@@ -121,15 +121,21 @@ release it cannot identify.
   from the start as bytes arrive. A second disconnect leaves the previous
   length intact unless the new transfer got farther. The installer checks
   the size and hash of the whole chunk before using it. It removes a link,
-  folder or pipe found under one of these names.
+  empty folder or pipe found under one of these names.
 - `Staging/` holds the next set. A folder lock allows one writer. The installer
   flushes and verifies every image, flushes the record and directory, then
   renames the directory or swaps it with `Images/` in one operation. Use a
   volume that supports atomic swaps and sparse files, such as APFS. Cancellation
   stops at the rename. Before that, cancellation or failure removes the staged
   images and keeps the chunks for a retry. After a swap the old set occupies
-  `Staging/`. The next install removes anything left there after a crash.
-  Success removes the cache and old set.
+  `Staging/`. The next install clears staged images left by a crash.
+  Success removes the cache and old set when possible.
+
+The installer holds the folders open and writes relative to them. If a folder
+moves during a download, put the original folder back before retrying. The
+installer checks the destination again before publishing. It refuses to clear
+unrelated files or nonempty subfolders on a retry. Move those items out of
+the installation folder first. Finder metadata can stay.
 
 If the rename fails, the current set stays in place. If the rename succeeds
 but flushing the parent folder fails, `publicationUnconfirmed` means the new

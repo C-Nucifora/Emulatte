@@ -245,6 +245,8 @@ public final class ImageSourceModel {
       return "Emulatte could not verify the installed release. Download it again to repair it."
     case .publicationUnconfirmed:
       return "Emulatte couldn’t confirm that it saved the Android system files. Check the disk and download Android again."
+    case .destinationChanged:
+      return failure.localizedDescription
     case .storage:
       return "Emulatte couldn’t save the Android system files. Check disk space and folder permissions, then try again."
     case .diskFull:

@@ -21,6 +21,7 @@ public enum ImageStoreError: LocalizedError, Equatable, Sendable {
   case busy
   case untrustedRecord
   case publicationUnconfirmed
+  case destinationChanged
   case storage
   case diskFull
   case freeSpaceUnknown
@@ -55,6 +56,8 @@ public enum ImageStoreError: LocalizedError, Equatable, Sendable {
       "The app could not confirm which Android images are installed. Install them again."
     case .publicationUnconfirmed:
       "The new images are in place, but the disk could not confirm the change. Check the disk and reinstall before use."
+    case .destinationChanged:
+      "The Android installation folder changed. Put the original folder back or move unrelated files out of it, then try again."
     case .storage: "The app could not read or save the Android images."
     case .diskFull:
       "There isn’t enough space available to save the Android system files. Free up space and try again."
