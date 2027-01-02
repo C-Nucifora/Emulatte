@@ -117,6 +117,27 @@ struct LibraryLayoutTests {
     }
   }
 
+  @Test(arguments: [false, true])
+  func aLateUninstallLeavesTheNewInstallationAlone(sameVersion: Bool) {
+    _ = NSApplication.shared
+    let model = LibraryModel(lock: nil)
+    let first = GuestApp(package: "test.app", activity: "Main", label: "Notes", versionCode: 1)
+    let next = GuestApp(package: "test.app", activity: "Main", label: "Notes", versionCode: 2)
+    let other = GuestApp(package: "test.other", activity: "Main", label: "Map")
+    model.session.setLibraryForLayoutTest(phase: .running, apps: [first])
+    let before = model.listedPackage(first.package)
+    if sameVersion { model.settled.installed(first.package) }
+    let updated = [other, sameVersion ? first : next]
+    model.session.setLibraryForLayoutTest(phase: .running, apps: updated)
+    model.applyRemoval(before)
+    #expect(model.session.library == updated)
+
+    let current = model.listedPackage(first.package)
+    model.session.setLibraryForLayoutTest(phase: .running, apps: Array(updated.reversed()))
+    model.applyRemoval(current)
+    #expect(model.session.library == [other])
+  }
+
   @Test func longRecoveryPathsFitWhenAndroidHasStopped() async throws {
     _ = NSApplication.shared
     let model = LibraryModel(lock: nil)

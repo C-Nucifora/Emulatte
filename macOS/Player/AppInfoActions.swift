@@ -3,6 +3,12 @@ import PlayerCore
 import SwiftUI
 
 struct AppManagement {
+  struct Package {
+    let name: String
+    let installation: Int
+    let activities: Set<GuestApp>
+  }
+
   struct Selection: Identifiable {
     enum Action { case info, forceStop, uninstall }
 
@@ -103,6 +109,7 @@ extension LibraryModel {
         return
       }
     }
+    let before = listedPackage(selection.app.package)
     appManagement.tasks[selection.id] = Task {
       let guest = selection.record.guest
       let package = selection.app.package
@@ -127,11 +134,7 @@ extension LibraryModel {
       guard session.record?.id == selection.record.id else { return }
       appManagement.tasks[selection.id] = nil
       if appManagement.sheet?.id == selection.id { appManagement.sheet = nil }
-      if removed {
-        packageDidChange(package)
-        session.removedPackage(package)
-        clearInstalledFlag(for: package)
-      }
+      if removed { applyRemoval(before) }
       if uninstall || removed {
         // A confirmation may have won the race with Cancel. Refresh in a fresh task.
         if session.ready { refresh() } else { appManagement.refreshOnResume = true }
@@ -143,6 +146,23 @@ extension LibraryModel {
       }
       session.pauseIfIdle()
     }
+  }
+
+  func listedPackage(_ package: String) -> AppManagement.Package {
+    .init(
+      name: package, installation: settled.installation(of: package),
+      activities: Set(session.library.lazy.filter { $0.package == package }))
+  }
+
+  func applyRemoval(_ before: AppManagement.Package) {
+    // Android can finish a reinstall while an older uninstall reply is in flight.
+    // Keep the newer listing and its receipts until the next refresh.
+    let current = listedPackage(before.name)
+    guard current.installation == before.installation,
+      current.activities.isEmpty || current.activities == before.activities else { return }
+    packageDidChange(before.name)
+    session.removedPackage(before.name)
+    clearInstalledFlag(for: before.name)
   }
 
   func clearInstalledFlag(for package: String) {
