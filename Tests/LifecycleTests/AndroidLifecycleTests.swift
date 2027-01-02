@@ -296,10 +296,15 @@ struct AndroidLifecycleTests {
   mutating func workAsksWithoutWindowsAndSaysWhatIsLost(_ ending: AndroidLifecycle.Ending) throws {
     state.phase = .running
     state.installing = .app
-    #expect(try #require(state.warning(before: ending)).detail.contains("still being installed"))
+    // Android can install the app or save the last file before its reply arrives.
+    let installing = try #require(state.warning(before: ending)).detail
+    #expect(installing.contains("Android may still finish"))
+    #expect(installing.contains("Check the installed version"))
     state.installing = .gameData
     let copying = try #require(state.warning(before: ending)).detail
-    #expect(copying.contains("without all of its data"))
+    #expect(copying.contains("The app stays installed"))
+    #expect(copying.contains("Some game data may be missing"))
+    #expect(copying.contains("restarts the copy"))
     #expect(!copying.contains("unsaved changes"))
     state.installing = nil
     state.transferring = true

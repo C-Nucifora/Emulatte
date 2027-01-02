@@ -132,10 +132,12 @@ public struct AndroidLifecycle {
       var losses: [String] = []
       switch installing {
       case .app:
-        losses.append("An app is still being installed. You will need to install it again.")
+        losses.append(
+          "Emulatte will stop waiting for the installer. Android may still finish an installation you confirmed. Check the installed version before trying again."
+        )
       case .gameData:
         losses.append(
-          "Game data is still being copied. The app stays installed without all of its data. You will need to install it again, and the copy starts from the beginning."
+          "The app stays installed. Some game data may be missing. Installing again restarts the copy."
         )
       case nil: break
       }
